@@ -41,9 +41,12 @@ jobs:
           # to say WHY it failed — the runner's log download is not always reachable, and
           # an annotation is.
           if ! node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")" > build.log 2>&1; then
-            summary=$(tail -c 1200 build.log | tr '\n' ' ' | tr -d '\r' | sed 's/%/%25/g')
-            echo "::error title=build failed::$summary"
-            cat build.log
+            # Say exactly which module is missing and what the folder looks like. A truncated
+            # MODULE_NOT_FOUND cost three runs; the facts are cheaper than the guesses.
+            echo "==== build.log ===="; cat build.log
+            echo "==== vendor tree ===="; find tools/handwriting-lab/dist/vendor -maxdepth 4 | head -40
+            missing=$(grep -o "Cannot find module '[^']*'" build.log | head -1)
+            echo "::error title=build failed::$missing"
             exit 1
           fi
           tail -5 build.log
