@@ -81,9 +81,12 @@ jobs:
             -d '{"username":"knowledge","password":"123456789"}' > login.json 2>&1 || report "login"
           grep -q '"ok":true' login.json || report "login returned $(cat login.json)"
 
+          # A Windows path in a JSON string needs its backslashes escaped; forward slashes
+          # are accepted by Windows and avoid the whole class of mistake.
+          DATADIR="$(printf '%s' "$RUNNER_TEMP/labdata" | tr '\\' '/')"
           curl -fsS -b jar.txt -c jar.txt -X POST http://127.0.0.1:4860/api/use-folder \
             -H 'Content-Type: application/json' \
-            -d "{\"dir\":\"$RUNNER_TEMP/labdata\"}" > folder.json 2>&1 || report "data folder"
+            -d "{\"dir\":\"$DATADIR\"}" > folder.json 2>&1 || report "data folder"
           grep -q '"ok":true' folder.json || report "data folder returned $(cat folder.json)"
 
           curl -fsS -b jar.txt "http://127.0.0.1:4860/api/lexicon/lookup?word=%D8%B6%D9%85%D8%A7%D9%86" > lookup.json 2>&1 || report "lookup"
