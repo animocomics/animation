@@ -5,9 +5,15 @@
  * What this can and cannot promise, said here rather than discovered later:
  *
  *   `--sea`  uses Node's own single-executable support. The `node` binary is copied and the
- *            panel is appended to it, so the result runs on Windows with nothing installed.
- *            This needs Node 20+ on the machine that BUILDS it, and the Windows `node.exe`
- *            — a Linux node binary cannot be turned into a Windows .exe.
+ *            panel is appended to it, so the result runs with nothing installed.
+ *            This needs Node 20+ on the machine that BUILDS it, and the target platform's
+ *            own binary: a Linux node cannot be turned into a Windows .exe. Give it the
+ *            Windows `node.exe` on Windows and you get `handwriting-lab.exe`.
+ *   `--sea-host`
+ *            builds the executable for the machine you are on. It runs here, on Linux, which
+ *            is the only way to prove the packaging works before a Windows binary exists:
+ *            if this produces a binary that serves the panel, the same steps on Windows
+ *            produce the .exe. It does not prove anything about Windows itself.
  *   `--dir`  writes the plain folder with `start-windows.bat`. This always works, needs
  *            Node installed on the operator's PC once, and is what to ship when the build
  *            machine is not Windows.
@@ -68,9 +74,20 @@ function buildDir() {
   console.log(`  → ${OUT}`);
 }
 
-function buildSea(windowsNode) {
-  if (!windowsNode || !fs.existsSync(windowsNode)) {
-    console.error("  --sea needs the path to a Windows node.exe (download it from nodejs.org).");
+function findPostject() {
+  const candidates = [
+    path.join(HERE, "..", "..", "node_modules", "postject", "dist", "cli.js"),
+    path.join(HERE, "node_modules", "postject", "dist", "cli.js"),
+    path.join(process.cwd(), "node_modules", "postject", "dist", "cli.js"),
+  ];
+  return candidates.find((file) => fs.existsSync(file)) || null;
+}
+
+function buildSea(runtimeBinary) {
+  const hostBuild = runtimeBinary === "--host";
+  const binary = hostBuild ? process.execPath : runtimeBinary;
+  if (!binary || !fs.existsSync(binary)) {
+    console.error("  --sea needs the path to the target platform's node binary (node.exe on Windows).");
     process.exit(1);
   }
   if (Number(process.versions.node.split(".")[0]) < 20) {
@@ -83,10 +100,17 @@ function buildSea(windowsNode) {
   // result is one file with no loose parts.
   const entry = path.join(OUT, "sea-entry.cjs");
   const panel = fs.readFileSync(path.join(OUT, "panel.html"), "utf8");
-  const server = fs.readFileSync(path.join(OUT, "server.cjs"), "utf8");
+  // A `#!` line is only valid at the very top of a script. Concatenating it into the middle
+  // of the entry makes the executable die with "Invalid or unexpected token".
+  const server = fs.readFileSync(path.join(OUT, "server.cjs"), "utf8").replace(/^#![^\n]*\n/, "");
+  // The word list travels inside the executable too: one file that cannot read Persian is
+  // not a deliverable, and a loose `data/` folder beside an .exe is exactly what gets lost.
+  const lexiconPath = findLexicon();
+  const lexicon = lexiconPath ? fs.readFileSync(lexiconPath, "utf8") : "";
   fs.writeFileSync(entry, [
-    "// Generated: the panel is embedded so the executable is a single file.",
+    "// Generated: the panel and the vocabulary are embedded so the executable is one file.",
     `const EMBEDDED_PANEL = ${JSON.stringify(panel)};`,
+    `globalThis.__HWLAB_LEXICON = ${JSON.stringify(lexicon)};`,
     server
       .replace('const PANEL = path.join(HERE, "panel.html");', "const PANEL = path.join(HERE, \"panel.html\");")
       .replace("res.end(fs.readFileSync(PANEL));", "res.end(EMBEDDED_PANEL);"),
@@ -96,9 +120,19 @@ function buildSea(windowsNode) {
   fs.writeFileSync(seaConfig, JSON.stringify({ main: entry, output: path.join(OUT, "sea-prep.blob"), disableExperimentalSEAWarning: true }, null, 2));
   execFileSync(process.execPath, ["--experimental-sea-config", seaConfig], { stdio: "inherit" });
 
-  const target = path.join(OUT, `${NAME}.exe`);
-  fs.copyFileSync(windowsNode, target);
-  execFileSync(process.execPath, [path.join(path.dirname(process.execPath), "node_modules", "postject", "dist", "cli.js"), target, "NODE_SEA_BLOB", path.join(OUT, "sea-prep.blob"), "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"], { stdio: "inherit" });
+  const target = path.join(OUT, hostBuild ? NAME : `${NAME}.exe`);
+  fs.copyFileSync(binary, target);
+
+  // postject injects the blob into the copied binary. It is looked up next to this file —
+  // not next to the `node` binary — because that is where npm actually installs it.
+  const postject = findPostject();
+  if (!postject) {
+    fs.rmSync(target, { force: true });
+    console.error("\n  postject is not installed. Run this once, then build again:");
+    console.error("    npm i --no-save postject\n");
+    process.exit(1);
+  }
+  execFileSync(process.execPath, [postject, target, "NODE_SEA_BLOB", path.join(OUT, "sea-prep.blob"), "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"], { stdio: "inherit" });
   fs.rmSync(entry, { force: true });
   fs.rmSync(seaConfig, { force: true });
   fs.rmSync(path.join(OUT, "sea-prep.blob"), { force: true });
@@ -107,7 +141,9 @@ function buildSea(windowsNode) {
 }
 
 const args = process.argv.slice(2);
-if (args.includes("--sea")) {
+if (args.includes("--sea-host")) {
+  buildSea("--host");
+} else if (args.includes("--sea")) {
   buildSea(args[args.indexOf("--sea") + 1]);
 } else {
   buildDir();

@@ -100,9 +100,22 @@ function saveSettings(patch) {
 
 // ────────────────────────────────────────────────────────────── the vocabulary
 
+const EMBEDDED_LEXICON = typeof globalThis.__HWLAB_LEXICON === "string" ? globalThis.__HWLAB_LEXICON : "";
+
 let LEXICON = null;
 function lexicon() {
   if (LEXICON) return LEXICON;
+  // A single-file build has no `data/` folder beside it. build-exe.cjs embeds the word list
+  // into the executable and hands it over here, so the .exe is not a panel that cannot read.
+  if (typeof EMBEDDED_LEXICON === "string" && EMBEDDED_LEXICON.length) {
+    const words = new Set();
+    for (const line of EMBEDDED_LEXICON.split("\n")) {
+      const word = normaliseWord(line);
+      if (word) words.add(word);
+    }
+    LEXICON = { words, file: "embedded", bytes: EMBEDDED_LEXICON.length };
+    return LEXICON;
+  }
   const candidates = [
     loadSettings().lexiconPath,
     path.join(dataDir(), "lexicon", "fa-words.txt"),
