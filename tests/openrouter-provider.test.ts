@@ -326,3 +326,28 @@ test("a blocked Google IP is not reported as a broken key", async () => {
   // The same status with a JSON key error must still be an auth failure.
   assert.equal(geminiRefusal(403, '{"error":{"message":"API key not valid. Please pass a valid API key."}}').reason, "auth");
 });
+
+test("the lexicon is evidence: it ranks candidates and never rejects a word", async () => {
+  const { loadLexicon, lookUp, rankCandidates } = await import("../lib/server/lexicon");
+  const { words } = loadLexicon();
+  if (words.size === 0) return; // the list is data, not code; absent in a bare checkout
+  assert.ok(words.size > 50_000, `expected a real list, got ${words.size}`);
+  // The operator's two readings are BOTH real words — a list cannot choose between them.
+  // Only the subject glossary can, and only because this course is about ضمان.
+  assert.equal(lookUp("ضمان"), "known");
+  assert.equal(lookUp("بیان"), "known");
+  assert.deepEqual(rankCandidates(["بیان", "ضمان"]), ["بیان", "ضمان"], "the reader's own order wins on a tie");
+  assert.deepEqual(rankCandidates(["بیان", "ضمان"], ["ضمان"]), ["ضمان", "بیان"], "the subject's words outrank ordinary ones");
+  // A reading that is not Persian at all is outranked, but still returned: unknown is not wrong.
+  assert.deepEqual(rankCandidates(["قققق", "ضمان"]), ["ضمان", "قققق"]);
+  assert.equal(lookUp("قققق"), "unknown");
+});
+
+test("the lexicon is read once, not per word", async () => {
+  const { loadLexicon } = await import("../lib/server/lexicon");
+  const first = loadLexicon();
+  const started = Date.now();
+  const second = loadLexicon();
+  assert.equal(second.words, first.words, "the same Set must be reused");
+  assert.ok(Date.now() - started < 50, "a cached read must be instant");
+});
