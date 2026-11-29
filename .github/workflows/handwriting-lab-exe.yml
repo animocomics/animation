@@ -1,0 +1,73 @@
+name: Build the handwriting lab (.exe)
+
+# Builds the Windows executable from source on a real Windows runner.
+#
+# This exists because a Windows binary cannot be produced anywhere else: the single-file
+# packaging copies a `node.exe` and injects the panel and the vocabulary into it. Building it
+# here means the operator downloads a ready .exe instead of installing Node and building it
+# themselves — and the build log is the evidence that it was really produced, not claimed.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/handwriting-lab/**'
+      - '.github/workflows/handwriting-lab-exe.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'animocomics/animation'
+    runs-on: windows-latest
+    steps:
+      - name: Check out the branch this was triggered from
+        uses: actions/checkout@v4
+
+      - name: Use Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install the injector
+        run: npm i --no-save postject
+
+      - name: Build the single .exe
+        shell: bash
+        run: node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")"
+
+      - name: Prove the .exe starts, logs in and reads the vocabulary
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Copied to an empty folder: if it needed a loose file, this would fail here.
+          mkdir -p "$RUNNER_TEMP/labtest"
+          cp tools/handwriting-lab/dist/handwriting-lab.exe "$RUNNER_TEMP/labtest/"
+          cd "$RUNNER_TEMP/labtest"
+          HWLAB_PORT=4860 HWLAB_BOOT="$RUNNER_TEMP/boot.json" ./handwriting-lab.exe > lab.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4860/api/health > health.json 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat health.json
+          curl -fsS -c jar.txt -X POST http://127.0.0.1:4860/api/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"knowledge","password":"123456789"}'
+          curl -fsS -c jar.txt -X POST http://127.0.0.1:4860/api/use-folder \
+            -H 'Content-Type: application/json' \
+            -d "{\"dir\":\"$RUNNER_TEMP/labdata\"}"
+          curl -fsS -b jar.txt "http://127.0.0.1:4860/api/lexicon/lookup?word=%D8%B6%D9%85%D8%A7%D9%86" | tee lookup.json
+          grep -q '"verdict":"known"' lookup.json
+          curl -fsS -b jar.txt http://127.0.0.1:4860/ | grep -q 'آزمایشگاه دستخط'
+          cat lab.log
+
+      - name: Keep the .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: handwriting-lab-windows
+          path: tools/handwriting-lab/dist/handwriting-lab.exe
+          if-no-files-found: error
+          retention-days: 90
