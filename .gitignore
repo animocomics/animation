@@ -27,3 +27,6 @@ data/
 # Deployment archives are built, not committed (GitHub warns over 50 MB)
 /nomreh-deploy-*.zip
 /nomreh-direct-*.zip
+
+# built lab bundle (contains a copy of the lexicon; rebuild with npm run hwlab:pack)
+tools/handwriting-lab/dist/

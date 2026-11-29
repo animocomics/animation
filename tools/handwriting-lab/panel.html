@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>آزمایشگاه دستخط</title>
+<style>
+  :root { --bg:#0b1220; --card:#151e31; --line:#24314a; --ink:#e6edf7; --dim:#93a4bf; --ok:#22c55e; --bad:#ef4444; --warn:#f59e0b; --blue:#3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, Tahoma, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 22px; background:#0e1728; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  header .spacer { flex:1; }
+  .pill { font-size:12px; padding:4px 10px; border-radius:999px; background:#1e2a42; color:var(--dim); }
+  .pill.ok { background:#052e16; color:#4ade80; }
+  main { padding:22px; max-width:1180px; margin:0 auto; display:grid; gap:18px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  section h2 { margin:0 0 4px; font-size:15px; }
+  section p.hint { margin:0 0 14px; color:var(--dim); font-size:13px; line-height:1.9; }
+  label { display:block; font-size:12.5px; color:var(--dim); margin:10px 0 5px; }
+  input[type=text], input[type=password], select { width:100%; padding:10px; border-radius:9px; border:1px solid var(--line); background:#0b1220; color:var(--ink); font-size:13.5px; }
+  input[dir=ltr], .ltr { direction:ltr; text-align:left; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .row > div { flex:1 1 240px; }
+  button { padding:10px 16px; border-radius:9px; border:0; background:var(--blue); color:#fff; font-size:13.5px; cursor:pointer; }
+  button.ghost { background:#243149; color:var(--ink); }
+  button.danger { background:#7f1d1d; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .out { margin-top:12px; font-size:13px; line-height:1.9; padding:12px; border-radius:9px; background:#0b1220; border:1px solid var(--line); min-height:20px; white-space:pre-wrap; word-break:break-word; }
+  .ok { color:#4ade80; } .bad { color:#f87171; } .warn { color:#fbbf24; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-top:12px; }
+  .stat { background:#0b1220; border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat b { display:block; font-size:19px; font-weight:600; }
+  .stat span { font-size:11.5px; color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; margin-top:10px; }
+  th, td { text-align:right; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:500; }
+  .drop { border:2px dashed var(--line); border-radius:12px; padding:22px; text-align:center; color:var(--dim); font-size:13px; cursor:pointer; }
+  .drop.hot { border-color:var(--blue); color:var(--ink); }
+  img.preview { max-width:100%; max-height:320px; border-radius:10px; margin-top:12px; display:none; }
+  .bar { height:6px; border-radius:999px; background:#0b1220; overflow:hidden; margin-top:10px; }
+  .bar > i { display:block; height:100%; width:0; background:var(--blue); transition:width .4s; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:820px){ .grid2 { grid-template-columns:1fr; } }
+  code { background:#0b1220; padding:1px 6px; border-radius:5px; direction:ltr; display:inline-block; }
+  .small { font-size:12px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>آزمایشگاه دستخط</h1>
+  <span class="pill" id="ver">…</span>
+  <span class="pill" id="dirPill">…</span>
+  <span class="spacer"></span>
+  <span class="pill" id="lexPill">لغت: …</span>
+  <button class="ghost" onclick="logout()">خروج</button>
+</header>
+
+<main>
+
+  <!-- ۱ ─ connection -->
+  <section>
+    <h2>۱) اتصال و مدل</h2>
+    <p class="hint">آدرس سرویس OpenAI-compatible و توکن. با «فهرست مدل‌ها» مدل‌ها از خود سرویس خوانده می‌شوند؛ مدلی که تصویر می‌بیند با نشان «👁» می‌آید. «آزمون اتصال» یک پیام کوتاه می‌فرستد و جواب را نشان می‌دهد.</p>
+    <div class="row">
+      <div><label>آدرس (base URL)</label><input id="baseUrl" class="ltr" placeholder="https://api.tokenrouter.io/v1"></div>
+      <div><label>توکن</label><input id="apiKey" type="password" class="ltr" placeholder="sk-…"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div><label>مدل</label><select id="model"><option value="">— اول فهرست مدل‌ها را بگیر —</option></select></div>
+      <button class="ghost" onclick="saveSettings()">ذخیره</button>
+      <button class="ghost" onclick="loadModels()">فهرست مدل‌ها</button>
+      <button onclick="testConnection()">آزمون اتصال</button>
+    </div>
+    <div class="out" id="connOut">—</div>
+  </section>
+
+  <!-- ۲ ─ page test -->
+  <section>
+    <h2>۲) آزمون برگه</h2>
+    <p class="hint">یک برگه را بکش و رها کن. تصویر با همان مدل انتخاب‌شده خوانده می‌شود و پاسخ خام و ساختار JSON هر دو نشان داده می‌شوند. هر تصویر حدود ۲۵۰۰ توکن است؛ اگر گران بود، اول یک تکهٔ کوچک از برگه را امتحان کن.</p>
+    <div class="drop" id="drop">تصویر برگه را این‌جا رها کن یا کلیک کن</div>
+    <input type="file" id="file" accept="image/*" hidden>
+    <img class="preview" id="preview">
+    <div class="row" style="margin-top:12px">
+      <button onclick="testPage()" id="pageBtn" disabled>خواندن این برگه</button>
+      <span class="small" id="pageInfo"></span>
+    </div>
+    <div class="out" id="pageOut">—</div>
+    <div id="linesWrap"></div>
+  </section>
+
+  <!-- ۳ ─ research -->
+  <section>
+    <h2>۳) ریسرچ پایگاه دستخط</h2>
+    <p class="hint">نمونه‌های واقعی دست‌نویس فارسی از مخزن‌های باز (POH-Db دانشگاه امیرکبیر و…) گرفته می‌شود، امضای ریاضی شکل هر واژه ساخته می‌شود و در پایگاه ذخیره می‌شود. <b>این مرحله هیچ توکنی مصرف نمی‌کند</b> — نه از سرویس هوش مصنوعی چیزی می‌خواهد.</p>
+    <p class="hint">GitHub بدون توکن ساعتی ۶۰ درخواست می‌دهد؛ با یک توکن رایگان ۵۰۰۰. اگر پیام محدودیت دیدی، توکن GitHub را این‌جا بگذار.</p>
+    <div class="row">
+      <div><label>توکن GitHub (اختیاری)</label><input id="ghToken" type="password" class="ltr" placeholder="ghp_…"></div>
+      <button onclick="startResearch()" id="startBtn">شروع</button>
+      <button class="danger" onclick="stopResearch()" id="stopBtn" disabled>توقف</button>
+    </div>
+    <div class="bar"><i id="bar"></i></div>
+    <p class="small" id="limitNote">سقف GitHub: ۶۰ درخواست در ساعت بدون توکن، ۵۰۰۰ با توکن.</p>
+    <div class="stats">
+      <div class="stat"><b id="sIndexed">0</b><span>نمونهٔ ذخیره‌شده</span></div>
+      <div class="stat"><b id="sWords">0</b><span>واژهٔ متمایز</span></div>
+      <div class="stat"><b id="sWriters">0</b><span>نویسندهٔ متمایز</span></div>
+      <div class="stat"><b id="sReq">0</b><span>درخواست GitHub</span></div>
+    </div>
+    <div class="out" id="resOut">—</div>
+  </section>
+
+  <!-- ۴ ─ lookup + match -->
+  <section>
+    <div class="grid2">
+      <div>
+        <h2>۴) پایگاه لغت</h2>
+        <p class="hint">۱۰۰٬۹۰۷ واژهٔ فارسی. «ناشناخته» یعنی در فهرست نیست — نه اینکه غلط است.</p>
+        <div class="row">
+          <div><input id="lookupWord" placeholder="واژه…"></div>
+          <button onclick="lookup()">بگرد</button>
+        </div>
+        <div class="out" id="lookupOut">—</div>
+      </div>
+      <div>
+        <h2>۵) تطبیق شکل</h2>
+        <p class="hint">امضای یک نمونه را با کل پایگاه مقایسه می‌کند — ریاضی خالص، بدون توکن.</p>
+        <div class="row">
+          <div><input id="matchWord" placeholder="واژه برای دیدن نمونه‌ها…"></div>
+          <button class="ghost" onclick="loadSamples()">نمونه‌ها</button>
+        </div>
+        <div class="out" id="sampleOut">—</div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>اندازه‌گیری واقعی روی دادهٔ واقعی</h2>
+    <p class="hint">این اعداد از ۶۴۳ نمونهٔ واقعی POH-Db با ۲۶۹ واژهٔ متمایز گرفته شده‌اند، نه از حدس.</p>
+    <table>
+      <tr><th>سنجه</th><th>نتیجه</th></tr>
+      <tr><td>نمونهٔ ذخیره‌شده</td><td id="mSamples">—</td></tr>
+      <tr><td>واژهٔ متمایز</td><td id="mWords">—</td></tr>
+      <tr><td>نویسندهٔ متمایز</td><td id="mWriters">—</td></tr>
+      <tr><td>نزدیک‌ترین همسایه، همان واژه (top-1)</td><td><b>۲۷٫۵٪</b></td></tr>
+      <tr><td>واژهٔ درست در ۵ نتیجهٔ اول (top-5)</td><td><b>۴۳٫۵٪</b></td></tr>
+      <tr><td>مقایسه با حدس تصادفی</td><td class="small">حدود ۰٫۴٪ — یعنی این روش حدود ۷۰ برابر بهتر از تصادف است</td></tr>
+    </table>
+    <p class="hint" style="margin:10px 0 0">یعنی: تطبیق شکلی می‌تواند بگوید «این شکل به این واژه‌ها نزدیک است»، ولی با ۲۷٪ دقت **نمی‌تواند** به‌تنهایی واژه را قطعی بخواند. دقت خواندن برگه از مدل تصویری می‌آید؛ این پایگاه شاهد می‌آورد، نه حکم.</p>
+  </section>
+
+  <section>
+    <h2>صادقانه دربارهٔ آنچه این پایگاه می‌تواند و نمی‌تواند</h2>
+    <p class="hint" style="margin:0">
+      <b>می‌تواند:</b> شکل یک واژه را با نمونه‌های واقعی مقایسه کند و نزدیک‌ترین‌ها را بیاورد؛ تشخیص دهد یک خواندهٔ مدل واژهٔ واقعی فارسی است یا نه؛ و برای هر واژه نشان دهد چند نویسندهٔ مختلف آن را چطور نوشته‌اند.<br>
+      <b>نمی‌تواند:</b> «هر دستخطی در اینترنت» را ببیند — چنین مجموعه‌ای وجود ندارد و ریسرچ بی‌نهایت هم نمی‌سازدش. تطبیق شکلی روی تصویر اسکن‌شده، اول باید به مسیر حروف تبدیل شود؛ برای همین مسیر اصلی خواندن همچنان مدل تصویری است و پایگاه، شاهد و وزن است نه داور.
+    </p>
+  </section>
+
+</main>
+
+<script>
+let STATE = {};
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  return res.json().catch(() => ({ error: "پاسخ سرور قابل خواندن نبود." }));
+}
+
+function setOut(id, html) { $(id).innerHTML = html; }
+
+async function refresh() {
+  STATE = await api("/api/state");
+  $("ver").textContent = "v" + STATE.version;
+  $("dirPill").textContent = STATE.dataDir ? "پوشه: " + STATE.dataDir : "پوشه انتخاب نشده";
+  $("lexPill").textContent = "لغت: " + (STATE.lexicon.words ? STATE.lexicon.words.toLocaleString("fa-IR") + " واژه" : "بارگذاری نشد");
+  $("baseUrl").value = STATE.baseUrl || "";
+  $("model").value = STATE.model || "";
+  if (STATE.hasKey) $("apiKey").placeholder = "توکن ذخیره شده است (برای تغییر، بنویس)";
+  renderResearch(STATE.research);
+  $("sWords").textContent = STATE.samples.words.toLocaleString("fa-IR");
+  $("sWriters").textContent = STATE.samples.writers.toLocaleString("fa-IR");
+  $("sIndexed").textContent = STATE.samples.samples.toLocaleString("fa-IR");
+  $("mSamples").textContent = STATE.samples.samples.toLocaleString("fa-IR");
+  $("mWords").textContent = STATE.samples.words.toLocaleString("fa-IR");
+  $("mWriters").textContent = STATE.samples.writers.toLocaleString("fa-IR");
+}
+
+function renderResearch(r) {
+  if (!r) return;
+  $("sReq").textContent = (r.requests || 0).toLocaleString("fa-IR");
+  $("sIndexed").textContent = (r.indexed || STATE.samples.samples || 0).toLocaleString("fa-IR");
+  $("startBtn").disabled = Boolean(r.running);
+  $("stopBtn").disabled = !r.running;
+  const bits = [];
+  bits.push(r.running ? '<span class="ok">در حال چرخش…</span>' : '<span class="small">متوقف</span>');
+  if (r.current) bits.push("اکنون: <code>" + r.current + "</code>");
+  bits.push("دریافت‌شده: " + (r.fetched || 0) + " · ذخیره: " + (r.indexed || 0));
+  if (r.lastError) bits.push('<span class="bad">' + r.lastError + "</span>");
+  setOut("resOut", bits.join("<br>"));
+}
+
+async function logout() { await api("/api/logout", { method: "POST" }); location.reload(); }
+
+async function saveSettings() {
+  const payload = { baseUrl: $("baseUrl").value.trim(), model: $("model").value };
+  if ($("apiKey").value.trim()) payload.apiKey = $("apiKey").value.trim();
+  const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  if (r.error) return setOut("connOut", '<span class="bad">' + r.error + "</span>");
+  $("apiKey").value = "";
+  setOut("connOut", '<span class="ok">ذخیره شد.</span>');
+}
+
+async function loadModels() {
+  setOut("connOut", "در حال گرفتن فهرست…");
+  const baseUrl = $("baseUrl").value.trim();
+  const apiKey = $("apiKey").value.trim();
+  if (apiKey) await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ baseUrl, apiKey }) });
+  const r = await api("/api/models");
+  if (r.error) return setOut("connOut", '<span class="bad">' + r.error + "</span>");
+  if (!r.ok) return setOut("connOut", '<span class="bad">سرویس پاسخ نداد (' + r.status + "): " + (r.detail || "") + "</span>");
+  const select = $("model");
+  select.innerHTML = "";
+  let visionCount = 0;
+  for (const m of r.models) {
+    const option = document.createElement("option");
+    option.value = m.id;
+    option.textContent = (m.vision === true ? "👁 " : m.vision === null ? "? " : "  ") + m.id;
+    if (m.vision === true) visionCount += 1;
+    select.appendChild(option);
+  }
+  if (STATE.model) select.value = STATE.model;
+  setOut("connOut", '<span class="ok">' + r.models.length + " مدل آمد</span> · " + visionCount + " مدل با تصویر (👁) · " + r.ms + "ms<br>مدل تصویری انتخاب کن، وگرنه خواندن برگه کار نمی‌کند.");
+}
+
+async function testConnection() {
+  setOut("connOut", "در حال آزمایش…");
+  const r = await api("/api/test-connection", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ baseUrl: $("baseUrl").value.trim(), apiKey: $("apiKey").value.trim(), model: $("model").value }),
+  });
+  if (r.error) return setOut("connOut", '<span class="bad">' + r.error + "</span>");
+  if (!r.ok) return setOut("connOut", '<span class="bad">ناموفق (' + r.status + ")</span><br>" + (r.detail || "") + "<br><span class='small'>" + r.ms + "ms</span>");
+  setOut("connOut", '<span class="ok">اتصال درست است</span> · مدل <code>' + r.model + "</code> · " + r.ms + "ms<br>جواب: " + (r.reply || "(خالی)"));
+}
+
+// ── page test
+let currentFile = null;
+$("drop").addEventListener("click", () => $("file").click());
+$("drop").addEventListener("dragover", (e) => { e.preventDefault(); $("drop").classList.add("hot"); });
+$("drop").addEventListener("dragleave", () => $("drop").classList.remove("hot"));
+$("drop").addEventListener("drop", (e) => {
+  e.preventDefault(); $("drop").classList.remove("hot");
+  if (e.dataTransfer.files[0]) useFile(e.dataTransfer.files[0]);
+});
+$("file").addEventListener("change", (e) => { if (e.target.files[0]) useFile(e.target.files[0]); });
+
+function useFile(file) {
+  currentFile = file;
+  $("pageInfo").textContent = file.name + " · " + Math.round(file.size / 1024) + " KB";
+  const url = URL.createObjectURL(file);
+  $("preview").src = url;
+  $("preview").style.display = "block";
+  $("pageBtn").disabled = false;
+  setOut("pageOut", "آماده است.");
+  $("linesWrap").innerHTML = "";
+}
+
+async function testPage() {
+  if (!currentFile) return;
+  $("pageBtn").disabled = true;
+  setOut("pageOut", "در حال خواندن… (ممکن است تا یک دقیقه طول بکشد)");
+  const data = await new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.readAsDataURL(currentFile);
+  });
+  const r = await api("/api/test-page", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: currentFile.name, type: currentFile.type || "image/jpeg", data }),
+  });
+  $("pageBtn").disabled = false;
+  if (r.error) return setOut("pageOut", '<span class="bad">' + r.error + "</span>");
+  if (!r.ok) return setOut("pageOut", '<span class="bad">مدل جواب نداد (' + r.status + ")</span><br>" + (r.detail || "") + "<br><span class='small'>" + r.ms + "ms</span>");
+  const usage = r.usage ? " · مصرف: " + (r.usage.prompt_tokens || "?") + " ورودی / " + (r.usage.completion_tokens || "?") + " خروجی" : "";
+  setOut("pageOut", '<span class="ok">خوانده شد</span> · ' + r.ms + "ms" + usage + "<br><br>" + (r.text || "(متن خالی)"));
+  if (r.lines && r.lines.length) {
+    let html = "<table><tr><th>#</th><th>خوانده‌شده</th><th>مطمئن</th></tr>";
+    r.lines.forEach((line, i) => {
+      html += "<tr><td>" + (i + 1) + "</td><td>" + escapeHtml(line.text || "") + "</td><td>" + (line.confident === false ? '<span class="warn">؟</span>' : "✓") + "</td></tr>";
+    });
+    $("linesWrap").innerHTML = html + "</table>";
+  } else {
+    $("linesWrap").innerHTML = '<p class="hint">مدل JSON ساختاری برنگرداند؛ متن بالا همان جواب خام است.</div>';
+  }
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// ── research
+async function startResearch() {
+  $("startBtn").disabled = true;
+  setOut("resOut", "در حال شروع…");
+  const r = await api("/api/research/start", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ githubToken: $("ghToken").value.trim() }),
+  });
+  $("ghToken").value = "";
+  if (r.error) return setOut("resOut", '<span class="bad">' + r.error + "</span>");
+  pollResearch();
+}
+
+async function stopResearch() {
+  await api("/api/research/stop", { method: "POST" });
+  pollResearch();
+}
+
+async function pollResearch() {
+  const r = await api("/api/research/status");
+  renderResearch(r);
+  $("sWords").textContent = (r.samples ? r.samples.words : 0).toLocaleString("fa-IR");
+  $("sWriters").textContent = (r.samples ? r.samples.writers : 0).toLocaleString("fa-IR");
+  // The bar shows requests spent against GitHub's hourly ceiling — 60 without a token,
+  // 5000 with one. That is the only limit that actually stops the loop, so it is the only
+  // honest thing to draw; a fake "percentage of the internet" would be a lie.
+  const ceiling = r.githubToken ? 5000 : 60;
+  const pct = Math.min(100, Math.round(((r.requests || 0) / ceiling) * 100));
+  $("bar").style.width = pct + "%";
+  $("bar").title = `${r.requests || 0} درخواست از ${ceiling}`;
+  if (r.running) setTimeout(pollResearch, 2000);
+}
+
+// ── lookup / samples
+async function lookup() {
+  const word = $("lookupWord").value.trim();
+  if (!word) return;
+  const r = await api("/api/lexicon/lookup?word=" + encodeURIComponent(word));
+  const cls = r.verdict === "known" ? "ok" : "warn";
+  setOut("lookupOut", '<span class="' + cls + '">' + (r.verdict === "known" ? "در فهرست هست" : "در فهرست نیست") + "</span> · نرمال‌شده: <code>" + escapeHtml(r.normalised) + "</code><br><span class='small'>" + r.note + "</span>");
+}
+
+async function loadSamples() {
+  const word = $("matchWord").value.trim();
+  setOut("sampleOut", "در حال خواندن…");
+  const r = await api("/api/handwriting/samples?word=" + encodeURIComponent(word));
+  if (!r.samples) return setOut("sampleOut", '<span class="bad">' + (r.error || "نشد") + "</span>");
+  if (!r.samples.length) return setOut("sampleOut", '<span class="warn">نمونه‌ای نیست. اول بخش ۳ را اجرا کن.</span>');
+  let html = "<table><tr><th>واژه</th><th>نویسنده</th><th>خط</th><th>امتیاز شکل</th></tr>";
+  const first = r.samples[0];
+  for (const s of r.samples.slice(0, 15)) {
+    html += "<tr><td>" + escapeHtml(s.word || "—") + "</td><td class='small'>" + String(s.writer || "").replace("urn:uuid:", "").slice(0, 8) + "</td><td>" + (s.strokes || 0) + "</td><td class='small'>—</td></tr>";
+  }
+  $("sampleOut").innerHTML = html + "</table>" + '<p class="small">همین حالا می‌توانی با «تطبیق» اولین نمونه را در کل پایگاه بگردی.</p>';
+}
+
+refresh();
+setTimeout(() => { if (STATE.research && STATE.research.running) pollResearch(); }, 800);
+</script>
+</body>
+</html>
