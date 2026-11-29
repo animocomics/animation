@@ -64,6 +64,9 @@ function buildDir() {
   const files = [];
   (function walk(dir) {
     for (const name of fs.readdirSync(dir)) {
+      // `vendor` holds the injector used to build the single file; it is not part of the
+      // thing the operator runs.
+      if (name === "vendor") continue;
       const full = path.join(dir, name);
       if (fs.statSync(full).isDirectory()) walk(full);
       else files.push(full);
@@ -74,7 +77,12 @@ function buildDir() {
   console.log(`  → ${OUT}`);
 }
 
-const POSTJECT = { version: "1.0.0-alpha.6", sha256: "d1447b53e87d49ddaf7fb3350c870afafa72760eca47f6d5cce4cefd537e7d92" };
+// postject's CLI needs `commander`; unpacking only the first archive left it with a
+// MODULE_NOT_FOUND that looked like a packaging failure on the runner.
+const VENDOR = [
+  { name: "postject", version: "1.0.0-alpha.6", sha256: "d1447b53e87d49ddaf7fb3350c870afafa72760eca47f6d5cce4cefd537e7d92", entry: "package/dist/cli.js" },
+  { name: "commander", version: "9.5.0", sha256: "b64948bf68db38c26002a1a4b63b8ecb9a80e497e308fdaccbb179cf05142f52", entry: "package/index.js" },
+];
 
 function findPostject() {
   const candidates = [
@@ -86,31 +94,45 @@ function findPostject() {
 }
 
 async function ensurePostject() {
-  const vendored = path.join(OUT, "postject", "package", "dist", "cli.js");
-  if (fs.existsSync(vendored)) return vendored;
   const installed = findPostject();
   if (installed) return installed;
 
-  const tarball = `https://registry.npmjs.org/postject/-/postject-${POSTJECT.version}.tgz`;
-  console.log(`  postject: fetching ${POSTJECT.version}`);
-  try {
-    const response = await fetch(tarball, { signal: AbortSignal.timeout(120000) });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
-    if (digest !== POSTJECT.sha256) throw new Error(`checksum mismatch: ${digest}`);
-    // A .tgz is a tar archive with a gzip wrapper; Node can strip the wrapper natively.
-    const tar = require("node:zlib").gunzipSync(bytes);
-    const out = path.join(OUT, "postject");
-    fs.mkdirSync(out, { recursive: true });
-    extractTar(tar, out);
-    if (!fs.existsSync(vendored)) throw new Error("archive did not contain dist/cli.js");
-    return vendored;
-  } catch (error) {
-    console.error(`\n  could not obtain postject: ${String(error.message || error)}`);
-    console.error(`  download ${tarball} and unpack it into ${path.dirname(vendored)}\n`);
-    return null;
+  // Two packages, unpacked side by side: postject requires commander by name, so node's own
+  // resolution finds it in the sibling folder without any node_modules layout.
+  const vendorDir = path.join(OUT, "vendor");
+  const entry = path.join(vendorDir, "postject", VENDOR[0].entry);
+  if (fs.existsSync(entry)) return entry;
+
+  for (const pkg of VENDOR) {
+    const target = path.join(vendorDir, pkg.name);
+    if (fs.existsSync(path.join(target, pkg.entry))) continue;
+    const tarball = `https://registry.npmjs.org/${pkg.name}/-/${pkg.name}-${pkg.version}.tgz`;
+    console.log(`  ${pkg.name}: fetching ${pkg.version}`);
+    try {
+      const response = await fetch(tarball, { signal: AbortSignal.timeout(120000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+      if (digest !== pkg.sha256) throw new Error(`checksum mismatch: ${digest}`);
+      // A .tgz is a tar archive with a gzip wrapper; Node can strip the wrapper natively.
+      extractTar(require("node:zlib").gunzipSync(bytes), target);
+      if (!fs.existsSync(path.join(target, pkg.entry))) throw new Error(`archive did not contain ${pkg.entry}`);
+    } catch (error) {
+      console.error(`\n  could not obtain ${pkg.name}: ${String(error.message || error)}`);
+      console.error(`  download ${tarball} and unpack it into ${target}\n`);
+      return null;
+    }
   }
+
+  // postject looks for its dependency from its own folder, so plain node resolution needs a
+  // `node_modules` beside it. A copy rather than a symlink: junctions are Windows-only and
+  // symlinks need privileges on Windows, and neither should decide whether the build works.
+  const sibling = path.join(vendorDir, "node_modules", "commander");
+  if (!fs.existsSync(sibling)) {
+    fs.mkdirSync(path.dirname(sibling), { recursive: true });
+    fs.cpSync(path.join(vendorDir, "commander"), sibling, { recursive: true });
+  }
+  return path.join(vendorDir, "postject", VENDOR[0].entry);
 }
 
 /** Minimal tar reader: ustar headers, regular files only — enough for an npm tarball. */
