@@ -74,6 +74,8 @@ function buildDir() {
   console.log(`  → ${OUT}`);
 }
 
+const POSTJECT = { version: "1.0.0-alpha.6", sha256: "d1447b53e87d49ddaf7fb3350c870afafa72760eca47f6d5cce4cefd537e7d92" };
+
 function findPostject() {
   const candidates = [
     path.join(HERE, "..", "..", "node_modules", "postject", "dist", "cli.js"),
@@ -83,7 +85,55 @@ function findPostject() {
   return candidates.find((file) => fs.existsSync(file)) || null;
 }
 
-function buildSea(runtimeBinary) {
+async function ensurePostject() {
+  const vendored = path.join(OUT, "postject", "package", "dist", "cli.js");
+  if (fs.existsSync(vendored)) return vendored;
+  const installed = findPostject();
+  if (installed) return installed;
+
+  const tarball = `https://registry.npmjs.org/postject/-/postject-${POSTJECT.version}.tgz`;
+  console.log(`  postject: fetching ${POSTJECT.version}`);
+  try {
+    const response = await fetch(tarball, { signal: AbortSignal.timeout(120000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+    if (digest !== POSTJECT.sha256) throw new Error(`checksum mismatch: ${digest}`);
+    // A .tgz is a tar archive with a gzip wrapper; Node can strip the wrapper natively.
+    const tar = require("node:zlib").gunzipSync(bytes);
+    const out = path.join(OUT, "postject");
+    fs.mkdirSync(out, { recursive: true });
+    extractTar(tar, out);
+    if (!fs.existsSync(vendored)) throw new Error("archive did not contain dist/cli.js");
+    return vendored;
+  } catch (error) {
+    console.error(`\n  could not obtain postject: ${String(error.message || error)}`);
+    console.error(`  download ${tarball} and unpack it into ${path.dirname(vendored)}\n`);
+    return null;
+  }
+}
+
+/** Minimal tar reader: ustar headers, regular files only — enough for an npm tarball. */
+function extractTar(buffer, destination) {
+  let offset = 0;
+  while (offset + 512 <= buffer.length) {
+    const header = buffer.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+    const sizeField = header.subarray(124, 136).toString("utf8").replace(/\0.*$/, "").trim();
+    const size = parseInt(sizeField, 8) || 0;
+    const type = String.fromCharCode(header[156] || 48);
+    const target = path.join(destination, name);
+    if (type === "0" || type === "\0") {
+      if (!target.startsWith(path.resolve(destination))) throw new Error(`unsafe path in archive: ${name}`);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, buffer.subarray(offset + 512, offset + 512 + size));
+    }
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+}
+
+async function buildSea(runtimeBinary) {
   const hostBuild = runtimeBinary === "--host";
   const binary = hostBuild ? process.execPath : runtimeBinary;
   if (!binary || !fs.existsSync(binary)) {
@@ -123,13 +173,15 @@ function buildSea(runtimeBinary) {
   const target = path.join(OUT, hostBuild ? NAME : `${NAME}.exe`);
   fs.copyFileSync(binary, target);
 
-  // postject injects the blob into the copied binary. It is looked up next to this file —
-  // not next to the `node` binary — because that is where npm actually installs it.
-  const postject = findPostject();
+  // postject injects the blob into the copied binary.
+  //
+  // It is fetched straight from the npm registry, verified against a pinned sha256, and
+  // unpacked into the build folder. No `npm install`: this repository sets
+  // `ignore-scripts=true` and a CI runner checks out the code with no dependencies at all,
+  // and a build that only works on a machine where somebody ran npm first is not a build.
+  const postject = await ensurePostject();
   if (!postject) {
     fs.rmSync(target, { force: true });
-    console.error("\n  postject is not installed. Run this once, then build again:");
-    console.error("    npm i --no-save postject\n");
     process.exit(1);
   }
   execFileSync(process.execPath, [postject, target, "NODE_SEA_BLOB", path.join(OUT, "sea-prep.blob"), "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"], { stdio: "inherit" });
@@ -142,9 +194,9 @@ function buildSea(runtimeBinary) {
 
 const args = process.argv.slice(2);
 if (args.includes("--sea-host")) {
-  buildSea("--host");
+  buildSea("--host").catch((error) => { console.error(error); process.exit(1); });
 } else if (args.includes("--sea")) {
-  buildSea(args[args.indexOf("--sea") + 1]);
+  buildSea(args[args.indexOf("--sea") + 1]).catch((error) => { console.error(error); process.exit(1); });
 } else {
   buildDir();
   console.log("\n  To get a single .exe, run this on a Windows machine with Node 20+:");

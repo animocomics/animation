@@ -33,9 +33,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install the injector
-        run: npm i --no-save postject
-
       - name: Build the single .exe
         shell: bash
         run: node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")"
