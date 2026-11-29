@@ -36,15 +36,17 @@ jobs:
       - name: Build the single .exe
         shell: bash
         run: |
-          set -o pipefail
-          node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")" 2>&1 | tee build.log
-          status=${PIPESTATUS[0]}
-          if [ "$status" -ne 0 ]; then
-            # The runner's log download is not always reachable; an annotation is.
-            summary=$(tail -c 900 build.log | tr '\n' ' ' | sed 's/%/%25/g')
+          # `shell: bash` here runs with -e, so a bare pipeline would abort before the
+          # failure could be reported. The `if !` guard keeps the step alive long enough
+          # to say WHY it failed — the runner's log download is not always reachable, and
+          # an annotation is.
+          if ! node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")" > build.log 2>&1; then
+            summary=$(tail -c 1200 build.log | tr '\n' ' ' | tr -d '\r' | sed 's/%/%25/g')
             echo "::error title=build failed::$summary"
+            cat build.log
+            exit 1
           fi
-          exit "$status"
+          tail -5 build.log
 
       - name: Prove the .exe starts, logs in and reads the vocabulary
         shell: bash
