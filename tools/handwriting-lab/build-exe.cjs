@@ -117,6 +117,7 @@ async function ensurePostject() {
       // A .tgz is a tar archive with a gzip wrapper; Node can strip the wrapper natively.
       extractTar(require("node:zlib").gunzipSync(bytes), target);
       if (!fs.existsSync(path.join(target, pkg.entry))) throw new Error(`archive did not contain ${pkg.entry}`);
+      console.log(`    ${pkg.name} unpacked: ${fs.readdirSync(target).join(", ")}`);
     } catch (error) {
       console.error(`\n  could not obtain ${pkg.name}: ${String(error.message || error)}`);
       console.error(`  download ${tarball} and unpack it into ${target}\n`);
@@ -206,7 +207,14 @@ async function buildSea(runtimeBinary) {
     fs.rmSync(target, { force: true });
     process.exit(1);
   }
-  execFileSync(process.execPath, [postject, target, "NODE_SEA_BLOB", path.join(OUT, "sea-prep.blob"), "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"], { stdio: "inherit" });
+  // Module resolution from the vendored CLI answered MODULE_NOT_FOUND on Windows while the
+  // same layout worked on Linux. The resolution path is therefore stated explicitly instead
+  // of relying on the walk up the directory tree.
+  const vendorModules = path.join(OUT, "vendor", "node_modules");
+  execFileSync(process.execPath, [postject, target, "NODE_SEA_BLOB", path.join(OUT, "sea-prep.blob"), "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"], {
+    stdio: "inherit",
+    env: { ...process.env, NODE_PATH: [vendorModules, process.env.NODE_PATH].filter(Boolean).join(path.delimiter) },
+  });
   fs.rmSync(entry, { force: true });
   fs.rmSync(seaConfig, { force: true });
   fs.rmSync(path.join(OUT, "sea-prep.blob"), { force: true });
