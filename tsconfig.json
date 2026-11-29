@@ -37,8 +37,6 @@
   ],
   "exclude": [
     "node_modules",
-    "open-next.config.ts",
-    "lib/server/cloudflare.ts",
-    "tests/cloudflare-seed.test.ts"
+    "open-next.config.ts"
   ]
 }

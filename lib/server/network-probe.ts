@@ -81,13 +81,13 @@ function tlsConnect(address: string, hostname: string, timeout = 6000): Promise<
 }
 
 export async function inspectAddresses(hostname: string): Promise<AddressReport> {
-  const [systemAddresses, cloudflare, google] = await Promise.all([
+  const [systemAddresses, cloudflareDns, googleDns] = await Promise.all([
     systemResolve(hostname),
     publicResolve(hostname, "1.1.1.1"),
     publicResolve(hostname, "8.8.8.8"),
   ]);
 
-  const publicSet = new Set([...cloudflare.addresses, ...google.addresses]);
+  const publicSet = new Set([...cloudflareDns.addresses, ...googleDns.addresses]);
   const mismatch = systemAddresses.length > 0 && publicSet.size > 0 && !systemAddresses.some((address) => publicSet.has(address));
 
   // Try the system answer first, then one public answer that the system did not
@@ -111,7 +111,7 @@ export async function inspectAddresses(hostname: string): Promise<AddressReport>
   return {
     hostname,
     systemAddresses,
-    publicAddresses: [cloudflare, google],
+    publicAddresses: [cloudflareDns, googleDns],
     mismatch,
     connects,
   };

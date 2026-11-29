@@ -44,7 +44,7 @@ export async function probeGeminiKey(options: { apiKey: string; timeoutMs?: numb
       verdict: "network",
       models: 0,
       detail: timeout
-        ? `به Google Gemini نرسیدیم (${Math.round(timeoutMs / 1000)} ثانیه بدون پاسخ). اگر سرور در ایران است، این همان بلاک کشور است که با NOMREH_GEMINI_BASE_URL حل می‌شود.`
+        ? `به Google Gemini نرسیدیم (${Math.round(timeoutMs / 1000)} ثانیه بدون پاسخ). این شکست شبکه است، نه کلید: بسته‌ها یا بیرون نمی‌روند یا برنمی‌گردند.`
         : `به Google Gemini نرسیدیم: ${message.slice(0, 140)}`,
     };
   }

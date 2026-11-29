@@ -203,15 +203,14 @@ export function geminiRefusal(status: number, serviceDetail = ""): ProviderError
   if (isGoogleHtmlRefusal(status, detail)) {
     return new ProviderError(
       "Google این سرور را از سمت خودش رد کرد (صفحهٔ HTML «client does not have permission»). " +
-        "این محدودیت IP است، نه کلید: گوگل محدودهٔ IP بسیاری از سرورهای اجاره‌ای را می‌بندد، و همان کلید از یک شبکهٔ دیگر جواب می‌دهد. " +
-        "تنها راه: درخواست از یک مسیر خروجی دیگر برود (NOMREH_GEMINI_BASE_URL → یک Worker رایگان؛ docs/gemini-relay-cloudflare-fa.md).",
+        "این محدودیت IP است، نه کلید: گوگل محدودهٔ IP بسیاری از سرورهای اجاره‌ای را می‌بندد، و همان کلید از یک شبکهٔ دیگر جواب می‌دهد.",
       400,
       "ip-blocked",
     );
   }
   if (isGoogleHtmlRefusal(status, detail)) {
     return new ProviderError(
-      "Google این سرور را از سمت خودش رد کرد (صفحهٔ HTML، نه JSON). این محدودیت IP است، نه کلید — گوگل محدودهٔ IP بسیاری از سرورهای اجاره‌ای را می‌بندد و همان کلید از شبکهٔ دیگر جواب می‌دهد. راه: مسیر خروجی دیگر (NOMREH_GEMINI_BASE_URL → Worker رایگان).",
+      "Google این سرور را از سمت خودش رد کرد (صفحهٔ HTML، نه JSON). این محدودیت IP است، نه کلید — گوگل محدودهٔ IP بسیاری از سرورهای اجاره‌ای را می‌بندد و همان کلید از شبکهٔ دیگر جواب می‌دهد.",
       400,
       "ip-blocked",
     );
@@ -1187,15 +1186,14 @@ async function callInkling(input: ProviderCallInput): Promise<ProviderCallResult
 }
 
 /**
- * Gemini's host, overridable for a host that must reach it through a permitted
- * egress (a domain-limited local proxy) instead of directly. Without the variable
- * this is exactly the documented Google endpoint, so nothing changes by default.
+ * Gemini's host. One owner, so the read, the model list and the connection test can never
+ * disagree about where Gemini is.
  */
-export function geminiBaseUrl(): string {
-  return String(process.env.NOMREH_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-}
+export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 
-const GEMINI_BASE_URL = geminiBaseUrl();
+export function geminiBaseUrl(): string {
+  return GEMINI_BASE_URL;
+}
 
 /**
  * How many tokens of detail Gemini is allowed to take from each page image.

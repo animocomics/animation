@@ -51,12 +51,9 @@ const TARGETS = [
   { group: "ir", label: "آپارات", host: "www.aparat.com", path: "/", note: "مرجع مقصد ایرانی" },
   { group: "foreign", label: "GitHub API", host: "api.github.com", path: "/", note: "مرجع مقصد خارجی" },
   { group: "foreign", label: "OpenAI", host: "api.openai.com", path: "/v1/models", note: "مرجع مقصد خارجی" },
-  // The Gemini country block is not a code problem, so the fix is wherever the egress
-  // is allowed. These two rows answer the question the operator actually asks after
-  // building a relay: did the request reach Google through it, or die before leaving?
-  // No key is sent, so both cost nothing: a 400 "API key not valid" is the proof we want.
-  { group: "gemini", label: "Google Gemini (مستقیم)", host: "generativelanguage.googleapis.com", path: "/v1beta/models", note: "از ایران معمولاً بلاک است" },
-  { group: "gemini", label: "Gemini relay", host: "", path: "/v1beta/models", note: "آدرس NOMREH_GEMINI_BASE_URL" },
+  // No key is sent, so this row costs nothing: a 400 "API key not valid" is the proof
+  // that the request reached Google at all.
+  { group: "gemini", label: "Google Gemini", host: "generativelanguage.googleapis.com", path: "/v1beta/models", note: "بدون کلید؛ ۴۰۰ خودِ گوگل یعنی رسیدیم" },
 ];
 
 function lookup(host) {
@@ -173,28 +170,6 @@ function line(ok, text) {
 async function main() {
   const args = process.argv.slice(2);
 
-  // The relay target has no fixed hostname: it is whatever the operator deployed.
-  // Reading it from the environment means one command checks the exact address the
-  // app will use, not a copy that can drift from it.
-  const relayBase = String(process.env.NOMREH_GEMINI_BASE_URL || "").trim();
-  const relayTarget = TARGETS.find((target) => target.group === "gemini" && target.host === "");
-  if (relayTarget) {
-    if (relayBase) {
-      try {
-        const parsed = new URL(relayBase);
-        relayTarget.host = parsed.hostname;
-        relayTarget.port = parsed.port ? Number(parsed.port) : 443;
-        relayTarget.path = `${parsed.pathname.replace(/\/+$/, "")}/v1beta/models`;
-        relayTarget.note = `همان آدرسی که برنامه استفاده می‌کند`;
-      } catch {
-        relayTarget.host = "";
-      }
-    }
-    if (!relayTarget.host) {
-      const index = TARGETS.indexOf(relayTarget);
-      if (index >= 0) TARGETS.splice(index, 1);
-    }
-  }
   // A one-service check, because the operator usually needs to know about one provider
   // at the moment it fails, not about all of them.
   const only = args.includes("--openrouter") ? "ai-openrouter"

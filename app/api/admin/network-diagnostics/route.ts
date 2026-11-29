@@ -204,12 +204,13 @@ export async function GET(request: Request) {
   const targets = only ? TARGETS.filter((item) => item.label.toLowerCase().includes(only.toLowerCase())) : TARGETS;
   const selected = targets.length ? targets : TARGETS;
 
-  // Raw IPs so a DNS problem cannot masquerade as a routing problem. 1.1.1.1 and
-  // 8.8.8.8 are neutral; the provider IP shows whether the block is destination
-  // specific, and port 80 shows whether only 443 is filtered.
+  // Raw IPs so a DNS problem cannot masquerade as a routing problem. The resolver
+  // addresses are here only as neutral public endpoints, not as services the app uses;
+  // the provider IP shows whether the block is destination specific, and port 80 shows
+  // whether only 443 is filtered.
   const matrixTargets: Array<[string, number]> = [
-    ["1.1.1.1", 443],
-    ["1.1.1.1", 80],
+    ["9.9.9.9", 443],
+    ["9.9.9.9", 80],
     ["8.8.8.8", 53],
     ["213.176.6.243", 443],
     ["213.176.6.243", 80],

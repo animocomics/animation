@@ -33,9 +33,8 @@ interface ProviderModelRecord {
 
 const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
   openai: "https://api.openai.com/v1/models",
-  // Filled by HOST_DRIVEN_DISCOVERY so a relay (NOMREH_GEMINI_BASE_URL) is honoured here
-  // too: a model list fetched straight from Google while grading goes through the relay
-  // would describe a different account's reachability.
+  // Resolved through HOST_DRIVEN_DISCOVERY like the read, so the list and the grading call
+  // always describe the same host.
   gemini: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
   deepseek: "https://api.deepseek.com/models",
   minimax: "https://api.minimax.io/v1/models",

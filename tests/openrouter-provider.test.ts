@@ -295,15 +295,17 @@ test("Gemini's country block and a bad key are told apart", async () => {
   assert.equal(geminiRefusal(404, "models/gemini-9 is not found").reason, "model-not-found");
 });
 
-test("the relay host is used for reading, for the model list and for the connection test", async () => {
-  // A relay that only the grading call honours is worse than none: the model list and the
-  // test button would still hit Google directly and disagree with the read.
+test("reading, the model list and the connection test share one Gemini host", async () => {
+  // They disagreed once: the list and the test button each had their own copy of Google's
+  // address, so a change to one silently left the other pointing somewhere else.
   const providers = readFileSync(new URL("../lib/server/providers.ts", import.meta.url), "utf8");
   const models = readFileSync(new URL("../lib/server/provider-models.ts", import.meta.url), "utf8");
   const testRoute = readFileSync(new URL("../app/api/provider/test/route.ts", import.meta.url), "utf8");
   assert.match(providers, /export function geminiBaseUrl/, "one owner for the Gemini host");
-  assert.match(models, /gemini: \(\) => `\$\{geminiBaseUrl\(\)\}/, "discovery must follow the relay");
-  assert.match(testRoute, /geminiBaseUrl\(\)/, "the test button must follow the relay");
+  assert.match(models, /gemini: \(\) => `\$\{geminiBaseUrl\(\)\}/, "discovery must use the shared host");
+  assert.match(testRoute, /geminiBaseUrl\(\)/, "the test button must use the shared host");
+  const googleLiteral = /generativelanguage\.googleapis\.com/g;
+  assert.equal((models.match(googleLiteral) || []).length, 1, "only the fallback URL may name the host directly");
 });
 
 test("one sheet's real token cost is stated, so a free tier can be planned", async () => {
