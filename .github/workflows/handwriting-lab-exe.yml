@@ -54,7 +54,12 @@ jobs:
       - name: Prove the .exe starts, logs in and reads the vocabulary
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          report() {
+            echo "::error title=exe proof failed at: $1::$(tail -c 700 lab.log 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')"
+            cat lab.log 2>/dev/null || true
+            exit 1
+          }
           # Copied to an empty folder: if it needed a loose file, this would fail here.
           mkdir -p "$RUNNER_TEMP/labtest"
           cp tools/handwriting-lab/dist/handwriting-lab.exe "$RUNNER_TEMP/labtest/"
@@ -64,16 +69,24 @@ jobs:
             if curl -fsS http://127.0.0.1:4860/api/health > health.json 2>/dev/null; then break; fi
             sleep 1
           done
-          cat health.json
+          grep -q '"ok":true' health.json 2>/dev/null || report "health (the process did not answer)"
+
           curl -fsS -c jar.txt -X POST http://127.0.0.1:4860/api/login \
             -H 'Content-Type: application/json' \
-            -d '{"username":"knowledge","password":"123456789"}'
-          curl -fsS -c jar.txt -X POST http://127.0.0.1:4860/api/use-folder \
+            -d '{"username":"knowledge","password":"123456789"}' > login.json 2>&1 || report "login"
+          grep -q '"ok":true' login.json || report "login returned $(cat login.json)"
+
+          curl -fsS -b jar.txt -c jar.txt -X POST http://127.0.0.1:4860/api/use-folder \
             -H 'Content-Type: application/json' \
-            -d "{\"dir\":\"$RUNNER_TEMP/labdata\"}"
-          curl -fsS -b jar.txt "http://127.0.0.1:4860/api/lexicon/lookup?word=%D8%B6%D9%85%D8%A7%D9%86" | tee lookup.json
-          grep -q '"verdict":"known"' lookup.json
-          curl -fsS -b jar.txt http://127.0.0.1:4860/ | grep -q 'آزمایشگاه دستخط'
+            -d "{\"dir\":\"$RUNNER_TEMP/labdata\"}" > folder.json 2>&1 || report "data folder"
+          grep -q '"ok":true' folder.json || report "data folder returned $(cat folder.json)"
+
+          curl -fsS -b jar.txt "http://127.0.0.1:4860/api/lexicon/lookup?word=%D8%B6%D9%85%D8%A7%D9%86" > lookup.json 2>&1 || report "lookup"
+          grep -q '"verdict":"known"' lookup.json || report "lookup returned $(cat lookup.json)"
+
+          curl -fsS -b jar.txt http://127.0.0.1:4860/ > panel.html 2>&1 || report "panel"
+          grep -q 'آزمایشگاه دستخط' panel.html || report "panel has no title"
+          echo "the .exe starts, logs in, stores a folder, and reads the vocabulary from inside itself"
           cat lab.log
 
       - name: Keep the .exe as a build artefact
