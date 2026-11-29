@@ -80,8 +80,8 @@ function buildDir() {
 // postject's CLI needs `commander`; unpacking only the first archive left it with a
 // MODULE_NOT_FOUND that looked like a packaging failure on the runner.
 const VENDOR = [
-  { name: "postject", version: "1.0.0-alpha.6", sha256: "d1447b53e87d49ddaf7fb3350c870afafa72760eca47f6d5cce4cefd537e7d92", entry: "package/dist/cli.js" },
-  { name: "commander", version: "9.5.0", sha256: "b64948bf68db38c26002a1a4b63b8ecb9a80e497e308fdaccbb179cf05142f52", entry: "package/index.js" },
+  { name: "postject", version: "1.0.0-alpha.6", sha256: "d1447b53e87d49ddaf7fb3350c870afafa72760eca47f6d5cce4cefd537e7d92", entry: "dist/cli.js" },
+  { name: "commander", version: "9.5.0", sha256: "b64948bf68db38c26002a1a4b63b8ecb9a80e497e308fdaccbb179cf05142f52", entry: "index.js" },
 ];
 
 function findPostject() {
@@ -115,7 +115,7 @@ async function ensurePostject() {
       const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
       if (digest !== pkg.sha256) throw new Error(`checksum mismatch: ${digest}`);
       // A .tgz is a tar archive with a gzip wrapper; Node can strip the wrapper natively.
-      extractTar(require("node:zlib").gunzipSync(bytes), target);
+      extractTar(require("node:zlib").gunzipSync(bytes), target, 1);
       if (!fs.existsSync(path.join(target, pkg.entry))) throw new Error(`archive did not contain ${pkg.entry}`);
       console.log(`    ${pkg.name} unpacked: ${fs.readdirSync(target).join(", ")}`);
     } catch (error) {
@@ -136,17 +136,27 @@ async function ensurePostject() {
   return path.join(vendorDir, "postject", VENDOR[0].entry);
 }
 
-/** Minimal tar reader: ustar headers, regular files only — enough for an npm tarball. */
-function extractTar(buffer, destination) {
+/**
+ * Minimal tar reader: ustar headers, regular files only — enough for an npm tarball.
+ *
+ * `strip` drops leading path components. An npm tarball wraps everything in `package/`, and
+ * keeping that wrapper puts `package.json` one level too deep for node's resolver: the
+ * vendored `commander` was present but unresolvable, which on Windows looked exactly like
+ * a missing dependency. On Linux it "worked" only because the repository's own
+ * node_modules happened to be further up the tree.
+ */
+function extractTar(buffer, destination, strip = 0) {
   let offset = 0;
   while (offset + 512 <= buffer.length) {
     const header = buffer.subarray(offset, offset + 512);
     if (header.every((byte) => byte === 0)) break;
-    const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+    const rawName = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+    const name = rawName.split("/").slice(strip).join("/");
     const sizeField = header.subarray(124, 136).toString("utf8").replace(/\0.*$/, "").trim();
     const size = parseInt(sizeField, 8) || 0;
     const type = String.fromCharCode(header[156] || 48);
     const target = path.join(destination, name);
+    if (!name) { offset += 512 + Math.ceil(size / 512) * 512; continue; }
     if (type === "0" || type === "\0") {
       if (!target.startsWith(path.resolve(destination))) throw new Error(`unsafe path in archive: ${name}`);
       fs.mkdirSync(path.dirname(target), { recursive: true });
