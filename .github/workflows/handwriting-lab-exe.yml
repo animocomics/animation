@@ -35,7 +35,16 @@ jobs:
 
       - name: Build the single .exe
         shell: bash
-        run: node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")"
+        run: |
+          set -o pipefail
+          node tools/handwriting-lab/build-exe.cjs --sea "$(node -p "process.execPath")" 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # The runner's log download is not always reachable; an annotation is.
+            summary=$(tail -c 900 build.log | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::error title=build failed::$summary"
+          fi
+          exit "$status"
 
       - name: Prove the .exe starts, logs in and reads the vocabulary
         shell: bash
