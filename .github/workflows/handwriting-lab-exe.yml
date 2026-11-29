@@ -12,12 +12,13 @@ on:
   push:
     branches:
       - main
+      - 'arena/**'
     paths:
       - 'tools/handwriting-lab/**'
       - '.github/workflows/handwriting-lab-exe.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -64,10 +65,21 @@ jobs:
           curl -fsS -b jar.txt http://127.0.0.1:4860/ | grep -q 'آزمایشگاه دستخط'
           cat lab.log
 
-      - name: Keep the .exe
+      - name: Keep the .exe as a build artefact
         uses: actions/upload-artifact@v4
         with:
           name: handwriting-lab-windows
           path: tools/handwriting-lab/dist/handwriting-lab.exe
           if-no-files-found: error
           retention-days: 90
+
+      # An artefact needs a GitHub login to download. A release asset is one link anyone can
+      # open, which is the only form that is actually usable from outside.
+      - name: Publish it as a release download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete handwriting-lab --yes --cleanup-tag 2>/dev/null || true
+          gh release create handwriting-lab             tools/handwriting-lab/dist/handwriting-lab.exe             --title "Handwriting Lab"             --notes "Local Windows panel. Run the .exe, log in as knowledge / 123456789, choose a data folder. The vocabulary (100,807 Persian words) is inside the file. Built from ${{ github.sha }} on a Windows runner."
