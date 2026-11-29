@@ -56,7 +56,12 @@ jobs:
         run: |
           set -uo pipefail
           report() {
-            echo "::error title=exe proof failed at: $1::$(tail -c 700 lab.log 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')"
+            echo "::error title=exe proof failed at: $1::$(tail -c 500 lab.log 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')"
+            echo "==== process still running? ===="
+            ps -W 2>/dev/null | grep -i handwriting || ps 2>/dev/null | grep -i handwriting || echo "(no process)"
+            echo "==== can the port be reached? ===="
+            curl -v --max-time 8 http://127.0.0.1:4860/api/health 2>&1 | tail -12 || true
+            echo "==== lab.log ===="
             cat lab.log 2>/dev/null || true
             exit 1
           }
