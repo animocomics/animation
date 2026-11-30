@@ -8,24 +8,32 @@ name: Read the three photographs (live, TokenRouter)
 # something a person asks for, not something a push triggers overnight.
 
 on:
+  # A push to the branch that carries the bench runs it too, with the defaults below. That way the
+  # operator does not have to find the Actions tab and fill a form: a run happens because the code
+  # that measures arrived, which is the moment the measurement is worth making.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - tools/reading-bench/**
+      - .github/workflows/reading-bench.yml
   workflow_dispatch:
     inputs:
       vision_model:
         description: "Model that reads the page image (must see images)"
         required: true
-        default: "gemini-2.5-flash"
+        default: "auto"
       review_model:
         description: "Free text model that reviews the words (no image is sent to it)"
         required: true
-        default: "deepseek/deepseek-v4.1-flash-1017-free"
+        default: "auto"
       modes:
         description: "Modes: A whole page, B equal bands, C line crops, D line crops upscaled"
         required: true
-        default: "A,B,C,D"
+        default: "A,B,C"
       images:
         description: "Comma-separated image paths in the repository"
         required: true
-        default: ".reads/0fbceb1c5fee45358cf3f8228ab54129.jpg,.reads/233405_300.jpg,.reads/357025_274.jpg"
+        default: "auto"
 
 permissions:
   contents: read
@@ -86,10 +94,10 @@ jobs:
         run: |
           set -euo pipefail
           node tools/reading-bench/live-reading.cjs \
-            --images "${{ inputs.images }}" \
-            --vision-model "${{ inputs.vision_model }}" \
-            --review-model "${{ inputs.review_model }}" \
-            --modes "${{ inputs.modes }}" \
+            --images "${{ inputs.images || 'auto' }}" \
+            --vision-model "${{ inputs.vision_model || 'auto' }}" \
+            --review-model "${{ inputs.review_model || 'auto' }}" \
+            --modes "${{ inputs.modes || 'A,B,C' }}" \
             --out report.md
 
       - name: Put the report on the run page and keep it as an artifact
