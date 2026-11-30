@@ -54,4 +54,13 @@ fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
 fs.rmSync(path.join(ROOT, "package-lock.json"), { force: true });
 console.log(changes.join("\n") || "nothing to change");
 // Install without scripts: the canvas package's postinstall would fetch the wrong binary.
-execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: ROOT, stdio: "inherit" });
+//
+// `npm` on Windows is `npm.cmd`, and execFile does not resolve `.cmd` — it fails with ENOENT
+// before npm ever runs, which reads like a dependency problem and is not one. Asking the shell
+// to run it is the only portable way to call the npm that ships with Node.
+const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+execFileSync(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
+  cwd: ROOT,
+  stdio: "inherit",
+  shell: process.platform === "win32",
+});

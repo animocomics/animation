@@ -53,7 +53,10 @@ jobs:
           set -o pipefail
           if ! node tools/platform-exe/windows-deps.cjs > install.log 2>&1; then
             echo "==== install.log ===="; tail -60 install.log
-            echo "::error title=install failed::see the log above"
+            # The annotation is the only part of the log that survives an unreachable runner, so
+            # it carries the error itself rather than a pointer to it.
+            reason=$(grep -m1 -iE "npm (err|error)|EBADPLATFORM|ENOENT|error TS" install.log | tr '\n' ' ' | cut -c1-300)
+            echo "::error title=install failed::${reason:-exit code 1, no error line}"
             exit 1
           fi
           grep -v "^│" install.log | tail -8
