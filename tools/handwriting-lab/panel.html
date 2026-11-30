@@ -148,6 +148,7 @@
         <div class="row">
           <div><input id="matchWord" placeholder="واژه برای دیدن نمونه‌ها…"></div>
           <button class="ghost" onclick="loadSamples()">نمونه‌ها</button>
+          <button class="ghost" onclick="matchNewest()">تطبیق آخرین نمونه</button>
         </div>
         <div class="out" id="sampleOut">—</div>
       </div>
@@ -156,16 +157,18 @@
 
   <section>
     <h2>اندازه‌گیری واقعی روی دادهٔ واقعی</h2>
-    <p class="hint">این اعداد از ۹۱۳ نمونهٔ واقعی POH-Db گرفته شده‌اند، نه از حدس. دقت با بزرگی واژگان پایین می‌آید: روی ۲۶۹ واژه ۲۷٫۵٪ بود و روی ۴۲۰ واژه به ۱۹٪ رسید — همان چیزی که از یک سنجهٔ شکلی انتظار می‌رود.</p>
+    <p class="hint">این اعداد با اعتبارسنجی متقاطع روی ۲۰ نویسنده اندازه‌گیری شده‌اند: ۱٬۷۸۶ پرسش از ۴۲۰ واژهٔ متمایز، و هر بار نوشتهٔ یک نفر به‌کل از پایگاه کنار گذاشته می‌شود. حدس تصادفی ۰٫۲۴٪ است.</p>
     <table>
       <tr><th>سنجه</th><th>نتیجه</th></tr>
       <tr><td>نمونهٔ ذخیره‌شده</td><td id="mSamples">—</td></tr>
       <tr><td>واژهٔ متمایز</td><td id="mWords">—</td></tr>
       <tr><td>نویسندهٔ متمایز</td><td id="mWriters">—</td></tr>
       <tr><td>جست‌وجوی یک نمونه در کل پایگاه</td><td><b>۰٫۷ میلی‌ثانیه</b> برای ۹۱۳ نمونه — بدون توکن</td></tr>
-      <tr><td>نزدیک‌ترین همسایه، همان واژه (top-1)</td><td><b>۱۹٪</b> روی ۴۲۰ واژه (۲۷٫۵٪ روی ۲۶۹ واژه)</td></tr>
-      <tr><td>واژهٔ درست در ۵ نتیجهٔ اول (top-5)</td><td><b>۳۰٪</b> روی ۴۲۰ واژه (۴۳٫۵٪ روی ۲۶۹ واژه)</td></tr>
-      <tr><td>مقایسه با حدس تصادفی</td><td class="small">۰٫۲۴٪ — یعنی حدود ۸۰ برابر بهتر از تصادف</td></tr>
+      <tr><td>نزدیک‌ترین همسایه، همان واژه (top-1)</td><td><b>۲۱٫۵٪</b> روی ۴۲۰ واژه، با اعتبارسنجی متقاطع</td></tr>
+      <tr><td>واژهٔ درست در ۵ نتیجهٔ اول (top-5)</td><td><b>۳۱٪</b> — همان اندازه‌گیری</td></tr>
+      <tr><td>وقتی پایگاه می‌گوید «همین است»</td><td><b>۸۲٪</b> درست — ولی فقط برای ۱۰٪ از شکل‌ها چنین می‌گوید</td></tr>
+      <tr><td>وقتی مطمئن نیست</td><td>جواب نمی‌دهد: ۶۴٪ شکل‌ها «تطبیق مطمئن پیدا نشد» می‌گیرند</td></tr>
+      <tr><td>مقایسه با حدس تصادفی</td><td class="small">۰٫۲۴٪ — حدود ۹۰ برابر بهتر از تصادف، ولی هنوز نه خواندن</td></tr>
     </table>
     <p class="hint" style="margin:10px 0 0">یعنی: تطبیق شکلی می‌تواند بگوید «این شکل به این واژه‌ها نزدیک است»، ولی با این دقت **نمی‌تواند** به‌تنهایی واژه را قطعی بخواند. دقت خواندن برگه از مدل تصویری می‌آید؛ این پایگاه شاهد می‌آورد، نه حکم.</p>
   </section>
@@ -359,6 +362,27 @@ async function lookup() {
   const r = await api("/api/lexicon/lookup?word=" + encodeURIComponent(word));
   const cls = r.verdict === "known" ? "ok" : "warn";
   setOut("lookupOut", '<span class="' + cls + '">' + (r.verdict === "known" ? "در فهرست هست" : "در فهرست نیست") + "</span> · نرمال‌شده: <code>" + escapeHtml(r.normalised) + "</code><br><span class='small'>" + r.note + "</span>");
+}
+
+/**
+ * Ask the base what the newest sample says, and show its verdict — including "no reliable
+ * match", which is a real answer and the one that keeps the panel honest.
+ */
+async function matchNewest() {
+  setOut("sampleOut", "در حال تطبیق…");
+  const r = await api("/api/handwriting/match", { method: "POST", body: JSON.stringify({ id: "@last" }) });
+  if (r.error) return setOut("sampleOut", '<span class="bad">' + escapeHtml(r.error) + "</span>");
+  const v = r.verdict || { verdict: "none" };
+  let head;
+  if (v.verdict === "match") head = '<p class="ok"><b>' + escapeHtml(v.word) + "</b> — داخل آستانهٔ اطمینان (فاصلهٔ " + v.distance + ")</p>";
+  else if (v.verdict === "candidate") head = '<p class="warn">نامزد بازبینی: «' + escapeHtml(v.word) + "» — به آستانهٔ اطمینان نرسیده، پس خواندن اعلام نمی‌شود (فاصلهٔ " + v.distance + ")</p>";
+  else head = '<p class="warn">تطبیق مطمئن پیدا نشد — پایگاه به‌جای حدس‌زدن جواب نمی‌دهد' + (v.distance ? " (نزدیک‌ترین فاصله " + v.distance + ")" : "") + "</p>";
+  let html = head + "<table><tr><th>فاصله</th><th>واژه</th><th>نویسنده</th><th>همان نمونه؟</th></tr>";
+  for (const m of (r.matches || []).slice(0, 8)) {
+    html += "<tr><td class='small'>" + m.distance + "</td><td>" + escapeHtml(m.word || "—") + "</td><td class='small'>" + String(m.writer || "").replace("urn:uuid:", "").slice(0, 8) + "</td><td>" + (m.sameWriter ? "بله" : "خیر") + "</td></tr>";
+  }
+  html += "</table><p class='small'>آستانه‌ها: اطمینان زیر " + r.sureDistance + "، بازبینی زیر " + r.reviewDistance + " · " + r.compared + " نمونه در " + r.ms + "ms</p>";
+  $("sampleOut").innerHTML = html;
 }
 
 async function loadSamples() {

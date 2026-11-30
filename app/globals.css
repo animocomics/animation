@@ -1507,3 +1507,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 }
 .kb-agent-log .kb-badge.ok { border-color: var(--mint-strong); background: var(--mint); }
 .kb-agent-log .kb-badge.warn { border-color: var(--amber); }
+
+/* The base's own verdict, above the distance table: a ranked list with no decision invites
+   the reader to treat rank 1 as the answer. */
+.kb-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 16px; margin: 12px 0; border-radius: var(--radius-sm); background: var(--surface-soft); border: 1px solid var(--line); }
+.kb-verdict-word { font-size: 22px; color: var(--brand-dark); }

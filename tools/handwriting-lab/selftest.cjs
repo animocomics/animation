@@ -167,6 +167,17 @@ async function main() {
     const nearSameWord = (match.json && match.json.matches ? match.json.matches.slice(0, 3) : []).filter((m) => m.word === "الف" && m.sameWriter === false);
     check("same word from another writer is among the nearest", nearSameWord.length > 0, nearSameWord.length ? `distance ${nearSameWord[0].distance}` : "not found");
 
+    const verdictMatch = await request("POST", "/api/handwriting/match", { id: "test:1" }, cookie);
+    check("a match returns a verdict, not just a table", Boolean(verdictMatch.json && verdictMatch.json.verdict && verdictMatch.json.verdict.verdict), JSON.stringify(verdictMatch.json && verdictMatch.json.verdict));
+
+    // A signature unlike anything in the base must be declined rather than answered.
+    // A vertical line at mid-width: unlike the stored sine wave and its inversion, and far
+    // by the very measure the gate uses, so declining is the only correct answer.
+    const far = Array.from({ length: 64 }, (_, i) => [0.5, Math.round((i / 63) * 1000) / 1000]);
+    far.aspect = 1;
+    const decline = await request("POST", "/api/handwriting/match", { sig: far, aspect: 1, strokes: 40 }, cookie);
+    check("a shape unlike anything is declined, not guessed", Boolean(decline.json && decline.json.verdict && decline.json.verdict.verdict === "none"), JSON.stringify(decline.json && decline.json.verdict));
+
     const emptyMatch = await request("POST", "/api/handwriting/match", {}, cookie);
     check("matcher refuses an empty request with a reason", emptyMatch.status === 400 && Boolean(emptyMatch.json && emptyMatch.json.error));
 
@@ -184,7 +195,9 @@ async function main() {
 
     const pageHtml = await request("GET", "/", undefined, cookie);
     check("panel is served to a logged-in session", pageHtml.status === 200 && pageHtml.text.includes("آزمایشگاه دستخط"));
-    check("panel states the measured accuracy, not a promise", pageHtml.text.includes("۱۹٪") && pageHtml.text.includes("۴۲۰ واژه"));
+    check("panel states the measured accuracy, not a promise", pageHtml.text.includes("۲۱٫۵٪") && pageHtml.text.includes("۴۲۰ واژه"));
+    check("panel says how often it is right when it claims a match", pageHtml.text.includes("۸۲٪"));
+    check("panel offers a match that reports a verdict", pageHtml.text.includes("تطبیق آخرین نمونه"));
     check("panel offers the model as a researcher and says it spends tokens", pageHtml.text.includes("مدل خودش ریسرچ کند") && pageHtml.text.includes("توکن مصرف می‌کند"));
 
     const logout = await request("POST", "/api/logout", {}, cookie);

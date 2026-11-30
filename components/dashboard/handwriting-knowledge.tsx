@@ -22,7 +22,7 @@ import { faNumber } from "../../lib/utils";
 type Status = {
   stats: { samples: number; words: number; writers: number; corpora: number; bytes: number };
   topWords?: Array<{ word: string; samples: number }>;
-  accuracy: { queries: number; top1: number; top5: number; words: number; chance: number; ms: number };
+  accuracy: { queries: number; top1: number; top5: number; words: number; chance: number; ms: number; sure?: number; sureCorrect?: number };
   crawl: {
     running: boolean;
     stopped: boolean;
@@ -50,7 +50,13 @@ type Evidence = {
 };
 
 type Match = { distance: number; word: string; writer: string; id: string; sameWriter: boolean | null };
+type Verdict =
+  | { verdict: "match"; word: string; distance: number; samples: number; writers: number; siblings: Array<{ word: string; distance: number }> }
+  | { verdict: "candidate"; word: string; distance: number; siblings: Array<{ word: string; distance: number }> }
+  | { verdict: "none"; distance: number; siblings: Array<{ word: string; distance: number }> };
+
 type MatchAnswer = {
+  verdict?: Verdict;
   scanned: number;
   ms: number;
   query: { word: string; writer: string; id: string };
@@ -114,6 +120,7 @@ export function HandwritingKnowledge() {
   const [evidenceError, setEvidenceError] = useState("");
   const [match, setMatch] = useState<MatchAnswer | null>(null);
   const [matchId, setMatchId] = useState("");
+  const [selfTest, setSelfTest] = useState<{ expected: string; got: string; correct: boolean; distance: number } | null>(null);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
   const pollTimer = useRef<number | null>(null);
@@ -210,7 +217,16 @@ export function HandwritingKnowledge() {
     setMatchId(id);
     setError("");
     try {
-      setMatch(await readJson<MatchAnswer>(await fetch("/api/kb/match", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, limit: 8 }) })));
+      const body = { id, limit: 8 };
+      const answer = await readJson<MatchAnswer>(await fetch("/api/kb/match", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+      setMatch(answer);
+      /*
+       * A sample searched against its own base is a self-test, not a reading: the answer is
+       * supposed to be its own word, and saying so is the only useful thing this screen can
+       * report about it. Presenting it as "the model identified this word" would be a
+       * measurement dressed up as a reading.
+       */
+      setSelfTest(answer.query.word && answer.verdict && "word" in answer.verdict ? { expected: answer.query.word, got: answer.verdict.word, correct: answer.query.word === answer.verdict.word, distance: answer.verdict.distance } : null);
     } catch (reason) {
       setMatch(null);
       setError(reason instanceof Error ? reason.message : "تطبیق ناموفق بود.");
@@ -316,6 +332,9 @@ export function HandwritingKnowledge() {
                 <div className="kb-accuracy-row"><span>نزدیک‌ترین همسایه همان واژه است (top-1)</span><strong>{faNumber(accuracy.top1, 1)}٪</strong></div>
                 <div className="kb-accuracy-row"><span>واژهٔ درست در ۵ نتیجهٔ اول (top-5)</span><strong>{faNumber(accuracy.top5, 1)}٪</strong></div>
                 <div className="kb-accuracy-row"><span>حدس تصادفی روی {faNumber(accuracy.words)} واژه</span><strong className="kb-muted">{faNumber(accuracy.chance, 2)}٪</strong></div>
+                {typeof accuracy.sureCorrect === "number" ? (
+                  <div className="kb-accuracy-row"><span>وقتی پایگاه می‌گوید «همین است»، چند بار درست است — و برای چه سهمی از شکل‌ها چنین می‌گوید</span><strong>{faNumber(accuracy.sureCorrect, 1)}٪ · {faNumber(accuracy.sure ?? 0, 1)}٪ از شکل‌ها</strong></div>
+                ) : null}
                 <div className="kb-accuracy-row"><span>پرسش‌های آزموده‌شده</span><strong>{faNumber(accuracy.queries)}</strong></div>
               </>
             ) : (
@@ -327,7 +346,8 @@ export function HandwritingKnowledge() {
           </div>
           <p className="kb-footnote">
             این عدد دربارهٔ <strong>دستخط دیده‌نشده</strong> چیزی نمی‌گوید؛ فقط می‌گوید پایگاه تا چه
-            اندازه با خودش سازگار است. برای همین هیچ‌جا جای خواندن مدل را نمی‌گیرد.
+            اندازه با خودش سازگار است. برای همین پایگاه وقتی مطمئن نیست جواب نمی‌دهد — و هیچ‌جا
+            جای خواندن مدل را نمی‌گیرد.
           </p>
         </article>
 
@@ -454,6 +474,45 @@ export function HandwritingKnowledge() {
               </span>
               {match.sameWordCount !== null && <span className="kb-badge">{faNumber(match.sameWordCount)} نتیجه با واژهٔ یکسان</span>}
             </div>
+            {selfTest ? (
+              <div className={`kb-verdict ${selfTest.correct ? "" : "kb-mismatch"}`}>
+                <span className={`kb-badge ${selfTest.correct ? "ok" : "warn"}`}>
+                  {selfTest.correct ? "خودآزمایی: همان واژه" : "خودآزمایی: واژهٔ دیگر"}
+                </span>
+                <span className="kb-muted">
+                  این نمونه در پایگاه با واژهٔ «{selfTest.expected}» ثبت شده و جست‌وجو «{selfTest.got}» را نزدیک‌ترین یافت
+                  {selfTest.correct ? "" : " — یعنی همین شکل هم با اختلاف کم به واژهٔ دیگری نزدیک است"}. فاصله: {faNumber(selfTest.distance, 3)}
+                </span>
+              </div>
+            ) : null}
+            {match.verdict ? (
+              <div className="kb-verdict">
+                {match.verdict.verdict === "match" ? (
+                  <>
+                    <span className="kb-badge ok">واژهٔ شناسایی‌شده</span>
+                    <strong className="kb-verdict-word">{match.verdict.word}</strong>
+                    <span className="kb-muted">
+                      فاصلهٔ {faNumber(match.verdict.distance, 3)} — داخل آستانهٔ اطمینان؛ در پایگاه {faNumber(match.verdict.samples)} نمونه از {faNumber(match.verdict.writers)} نویسنده.
+                    </span>
+                  </>
+                ) : match.verdict.verdict === "candidate" ? (
+                  <>
+                    <span className="kb-badge warn">نامزدِ بازبینی، نه خواندن</span>
+                    <strong className="kb-verdict-word">{match.verdict.word}</strong>
+                    <span className="kb-muted">
+                      فاصلهٔ {faNumber(match.verdict.distance, 3)} — به آستانهٔ اطمینان نرسیده، پس خواندن اعلام نمی‌شود.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="kb-badge warn">تطبیق مطمئن پیدا نشد</span>
+                    <span className="kb-muted">
+                      نزدیک‌ترین شکل فاصلهٔ {faNumber(match.verdict.distance, 3)} دارد؛ پایگاه به‌جای حدس‌زدن جواب نمی‌دهد.
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : null}
             <div className="kb-table-wrap">
               <table className="data-table kb-table">
                 <thead>

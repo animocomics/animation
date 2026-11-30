@@ -12,7 +12,7 @@ export const runtime = "nodejs";
  * The measurement is cached for a few minutes because it is a full search per query, and it
  * must never become the reason a page feels slow.
  */
-const accuracyCache: { at: number; value: ReturnType<typeof measureAccuracy> } = { at: 0, value: { queries: 0, top1: 0, top5: 0, words: 0, chance: 0, ms: 0 } };
+const accuracyCache: { at: number; value: ReturnType<typeof measureAccuracy> } = { at: 0, value: { queries: 0, top1: 0, top5: 0, words: 0, chance: 0, ms: 0, sure: 0, sureCorrect: 0 } };
 
 export async function GET(request: Request) {
   try {

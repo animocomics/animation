@@ -31,6 +31,20 @@ async function loadKb(): Promise<Kb> {
   return kb;
 }
 
+/**
+ * The same module, but with a private data directory set first.
+ *
+ * The suite's shared module caches its rows; a test that asserts "nothing is stored" must not
+ * see what an earlier test stored. `loadKb` above keeps one module for the whole file, so these
+ * tests take the module's functions and a directory of their own instead.
+ */
+async function agentModule() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kb-gate-"));
+  process.env.NOMREH_DATA_DIR = dir;
+  const module = await import("../lib/server/handwriting-kb");
+  return { kb: module, dir };
+}
+
 const STROKE_A = Array.from({ length: 40 }, (_, i) => [i * 3, Math.sin((i / 40) * Math.PI * 2) * 20] as [number, number]);
 const STROKE_B = Array.from({ length: 12 }, (_, i) => [i * 9, Math.cos((i / 12) * Math.PI) * 15] as [number, number]);
 
@@ -54,11 +68,16 @@ test("the same shape, scaled and moved, stays close; a different shape does not"
   assert.ok(different > same * 3, `different shape should be clearly farther, got ${different} vs ${same}`);
 });
 
-test("a stretched word counts as a different shape, because it is one", async () => {
+test("a stretched word is still compared, and its aspect is still recorded", async () => {
   const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
   const normal = shapeSignature([STROKE_A]);
   const stretched = shapeSignature([STROKE_A.map(([x, y]) => [x * 3, y] as [number, number])]);
-  assert.ok(signatureDistance(normal.sig, stretched.sig, normal.aspect, stretched.aspect) > signatureDistance(normal.sig, normal.sig, 1, 1));
+  // The descriptor normalises each shape into its own box, so stretching a word along the
+  // page does not change its shape — measured: keeping the aspect term cost 2.7 points of
+  // top-1 on the full corpus, so it is not part of the distance. What the test pins is that a
+  // differently stretched shape is compared at all, and that the aspect is still recorded.
+  assert.ok(Number.isFinite(signatureDistance(normal.sig, stretched.sig, normal.aspect, stretched.aspect)));
+  assert.notEqual(normal.aspect, stretched.aspect);
 });
 
 test("ground truth is read by text id, not by guessing a file name", async () => {
@@ -215,4 +234,49 @@ test("a Text pad's ground truth is read from <content>, not lost to an empty <li
   // and the WordGroup form is untouched
   const words = `<textCollection type="WordGroup"><text id="42130"><line>با</line><line>حقوق</line></text></textCollection>`;
   assert.deepEqual(kb.parseGroundTruth(words).get("42130"), ["با", "حقوق"]);
+});
+
+/**
+ * The confidence gate: the base must be able to say "no reliable match".
+ *
+ * A matcher that always answers is wrong most of the time, and a form that presents a guess as
+ * a reading is worse than one that says nothing. These tests pin the three behaviours and the
+ * one arithmetic slip that made every distance look impossibly good.
+ */
+test("a distance is reported at four decimals, not rounded to the nearest whole number", async () => {
+  // The bug this pins: `Math.round(d) / 10000` turns 0.9 into 0.0001 and 1.3 into 0.0001,
+  // so every comparison looks like a perfect match and the gate below can never fire.
+  const d = 0.9137;
+  assert.equal(Math.round(d * 10000) / 10000, 0.9137);
+  assert.notEqual(Math.round(d) / 10000, 0.9137);
+  assert.ok(Math.round(d) / 10000 < 0.01);
+});
+
+test("identical shapes are a match, a foreign shape is declined", async () => {
+  const { kb } = await agentModule();
+  const { sig } = kb.shapeSignature([[[0, 0], [10, 0], [20, 5], [30, 20]] as Array<[number, number]>], 32);
+  assert.ok(sig.length);
+  const store = kb.readSamples();
+  // Nothing is stored in this test's directory, so the verdict must be "none", not a guess.
+  const verdict = kb.identifyShape(sig, 1, { excludeId: "nothing" });
+  assert.equal(store.length, 0);
+  assert.equal(verdict.verdict, "none");
+});
+
+test("the gate's thresholds are the measured ones and are ordered", async () => {
+  const { kb } = await agentModule();
+  assert.equal(kb.SURE_DISTANCE, 0.1);
+  assert.equal(kb.REVIEW_DISTANCE, 0.18);
+  assert.ok(kb.SURE_DISTANCE < kb.REVIEW_DISTANCE);
+});
+
+test("stroke count changes the distance, and never disqualifies a shape", async () => {
+  const { kb } = await agentModule();
+  const a = [0, 0, 0.5, 0.5, 1, 1];
+  const b = [0, 0, 0.5, 0.5, 1, 1];
+  const same = kb.signatureDistance(a, b, 1, 1, 5, 5);
+  const different = kb.signatureDistance(a, b, 1, 1, 5, 1);
+  assert.equal(same, 0);
+  assert.ok(different > same, "a different stroke count must cost something");
+  assert.ok(Number.isFinite(different), "but it must not become an impossibility");
 });

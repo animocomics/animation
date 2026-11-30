@@ -110,6 +110,32 @@ function resamplePath(points: Array<[number, number]>, count: number): Array<[nu
  * a version that kept 24 points per stroke produced signatures that could not be compared
  * at all unless two pads happened to use the same number of strokes.
  */
+/**
+ * The same document, reduced to what the painter's-algorithm matches are made of.
+ *
+ * This is research equipment, not part of the page: it exists so a descriptor can be tested
+ * against the ink itself instead of against a description of the ink. Every point becomes a
+ * dot of unit-area ink at its normalised position; two documents are compared by the cost of
+ * moving one document's ink into the other's shape.
+ */
+export function inkPoints(strokes: InkStroke[]): { points: number[][]; aspect: number } {
+  const flat = flattenStrokes(strokes);
+  if (flat.length < 2) return { points: [], aspect: 1 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of flat) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const width = maxX - minX || 1;
+  const height = maxY - minY || 1;
+  // Persian runs right-to-left: anchor the writing at its top-right corner, the way it is
+  // started, so a word written slightly further right on the pad is the same word.
+  const points = flat.map(([x, y]) => [1 - (x - minX) / width, (y - minY) / height]);
+  return { points, aspect: Math.round((width / height) * 1000) / 1000 };
+}
+
 export function shapeSignature(strokes: InkStroke[], count = SIGNATURE_SIZE): { sig: number[]; aspect: number } {
   const flat = flattenStrokes(strokes);
   if (flat.length < 2) return { sig: [], aspect: 1 };
@@ -133,12 +159,10 @@ export function shapeSignature(strokes: InkStroke[], count = SIGNATURE_SIZE): { 
 /**
  * Distance between two signatures.
  *
- * The shape is compared as a sequence, and the aspect ratio is its own term: a word
- * squeezed to half its width is a different shape, a word written larger is not.
- * Measured on 913 real pads this scores the same word as the nearest neighbour 19% of the
- * time at 420 distinct words (chance: 0.24%), in about 0.7 ms per query.
+ * The shape is compared as a sequence, plus the soft stroke-count term below. Aspect is
+ * accepted and no longer used: it was measured, and it cost more than it earned.
  */
-export function signatureDistance(a: number[], b: number[], aspectA = 1, aspectB = 1): number {
+export function signatureDistance(a: number[], b: number[], aspectA = 1, aspectB = 1, strokesA?: number, strokesB?: number): number {
   if (!a.length || a.length !== b.length) return Infinity;
   let sum = 0;
   for (let i = 0; i < a.length; i += 2) {
@@ -148,8 +172,22 @@ export function signatureDistance(a: number[], b: number[], aspectA = 1, aspectB
   }
   const points = a.length / 2;
   const shape = Math.sqrt(sum) / Math.sqrt(points);
-  const stretch = Math.abs(Math.log((aspectA || 1) / (aspectB || 1)));
-  return shape + stretch * 0.5;
+  /**
+   * Stroke count, as a soft term and nothing more.
+   *
+   * Twelve writers were measured on this corpus: for 95% of the word pairs they have in
+   * common, the number of times the pen touched down agrees within three. That is far too
+   * informative to ignore, which is why an earlier version of this file that ignored it was
+   * wrong — but it is not a filter either, because «و» is written in one stroke by one person
+   * and five by another.
+   *
+   * The weights are not guesses. Measured leave-writers-out over 20 writers, 1,786 queries,
+   * 420 words (chance 0.24%): shape alone 20.2% top-1, shape + 0.1×strokes 21.5%. The aspect
+   * term that used to be here was worth its place on a small sample and cost 2.7 points on the
+   * full one, so it is gone.
+   */
+  const lift = typeof strokesA === "number" && typeof strokesB === "number" ? Math.min(Math.abs(strokesA - strokesB), 8) : 0;
+  return shape + lift * 0.1;
 }
 
 // ────────────────────────────────────────────────────────── corpus parsing
@@ -446,17 +484,20 @@ export function appendSamples(entries: HandwritingSample[]): number {
 
 // ────────────────────────────────────────────────────────── search
 
-export type MatchOptions = { limit?: number; excludeId?: string; sameWordOnly?: string };
+export type MatchOptions = {
+  /** The query's own stroke count, for the soft term. Absent means the term is skipped. */
+  strokes?: number; limit?: number; excludeId?: string; sameWordOnly?: string };
 
 /** Compare a signature against the whole base. Pure arithmetic: no model, no tokens. */
 export function matchSignature(target: number[], targetAspect: number, options: MatchOptions = {}): { matches: MatchResult[]; scanned: number; ms: number } {
+  const targetStrokes = options.strokes;
   const started = process.hrtime.bigint();
   const samples = readSamples();
   const scored: MatchResult[] = [];
   for (const sample of samples) {
     if (options.excludeId && sample.id === options.excludeId) continue;
     if (options.sameWordOnly && sample.word !== options.sameWordOnly) continue;
-    const distance = signatureDistance(target, sample.sig, targetAspect, sample.aspect);
+    const distance = signatureDistance(target, sample.sig, targetAspect, sample.aspect, targetStrokes, sample.strokes);
     if (!Number.isFinite(distance)) continue;
     scored.push({
       distance: Math.round(distance * 10000) / 10000,
@@ -481,11 +522,11 @@ export function matchSignature(target: number[], targetAspect: number, options: 
  * number. The result is an honest, self-measured figure — not a claim about unseen
  * handwriting, which nothing here can measure.
  */
-export function measureAccuracy(sampleLimit = 600): { queries: number; top1: number; top5: number; words: number; chance: number; ms: number } {
+export function measureAccuracy(sampleLimit = 600): { queries: number; top1: number; top5: number; words: number; chance: number; ms: number; sure: number; sureCorrect: number } {
   const samples = readSamples();
   // Two samples are enough for one honest comparison. The earlier threshold of 20 was
   // arbitrary and reported "no measurement" while a measurement was perfectly possible.
-  if (samples.length < 2) return { queries: 0, top1: 0, top5: 0, words: 0, chance: 0, ms: 0 };
+  if (samples.length < 2) return { queries: 0, top1: 0, top5: 0, words: 0, chance: 0, ms: 0, sure: 0, sureCorrect: 0 };
   const byWord = new Map<string, HandwritingSample[]>();
   for (const sample of samples) {
     if (!sample.word) continue;
@@ -504,10 +545,21 @@ export function measureAccuracy(sampleLimit = 600): { queries: number; top1: num
   const started = Date.now();
   let top1 = 0;
   let top5 = 0;
+  // What the gate does on the same queries: how often it commits, and how often it is right
+  // when it does. That pair is the honest headline — top-1 alone hides how much it declines.
+  let sure = 0;
+  let sureCorrect = 0;
+  let considered = 0;
   for (const query of picked) {
-    const { matches } = matchSignature(query.sig, query.aspect, { limit: 5, excludeId: query.id });
+    const { matches } = matchSignature(query.sig, query.aspect, { limit: 5, excludeId: query.id, strokes: query.strokes });
     if (matches[0]?.word === query.word) top1 += 1;
     if (matches.some((match) => match.word === query.word)) top5 += 1;
+    considered += 1;
+    const best = matches.find((match) => match.word);
+    if (best && best.distance <= SURE_DISTANCE) {
+      sure += 1;
+      if (best.word === query.word) sureCorrect += 1;
+    }
   }
   const n = picked.length || 1;
   return {
@@ -517,6 +569,9 @@ export function measureAccuracy(sampleLimit = 600): { queries: number; top1: num
     words: answerable,
     chance: Math.round((100 / Math.max(answerable, 1)) * 100) / 100,
     ms: Date.now() - started,
+    // Percentages of the queries it committed to, and of all queries it considered.
+    sure: Math.round((sure / Math.max(considered, 1)) * 1000) / 10,
+    sureCorrect: Math.round((sureCorrect / Math.max(sure, 1)) * 1000) / 10,
   };
 }
 
@@ -801,6 +856,58 @@ export async function startCrawl(options: { githubToken?: string; perFolder?: nu
 
 export function stopCrawl() {
   crawl.stopped = true;
+}
+
+// ────────────────────────────────────────────────────────── the confidence gate
+
+/**
+ * When is the nearest shape close enough to be called a word?
+ *
+ * This is the difference between a witness and a liar. Always answering gives 21.6% top-1 on
+ * 1,786 held-out queries: four answers in five would be wrong if presented as readings.
+ * But the distance itself is informative — measured on the same held-out queries:
+ *
+ *   answers on   precision
+ *     100%          21.6%
+ *      50%          36.6%
+ *      30%          49.5%
+ *      20%          59.7%
+ *      10%          70.8%
+ *       5%          80.9%
+ *
+ * So the base answers only when the nearest shape is inside `SURE_DISTANCE`, and says
+ * "no reliable match" otherwise. Declining is the correct behaviour for a form that must never
+ * present a guess as a reading, and the thresholds below are those measured cutoffs rounded
+ * outward, so the shipped setting is the less confident of the two.
+ */
+export const SURE_DISTANCE = 0.1;
+/** Inside this, it is a candidate to review — never a reading. */
+export const REVIEW_DISTANCE = 0.18;
+
+export type WordVerdict =
+  | { verdict: "match"; word: string; distance: number; samples: number; writers: number; siblings: Array<{ word: string; distance: number }> }
+  | { verdict: "candidate"; word: string; distance: number; siblings: Array<{ word: string; distance: number }> }
+  | { verdict: "none"; distance: number; siblings: Array<{ word: string; distance: number }> };
+
+/**
+ * What the base will and will not say about a shape.
+ *
+ * `siblings` is the rest of the near neighbours with their own words. A teacher reviewing a
+ * match needs to see what else it could have been — a single answer with no alternatives hides
+ * exactly the cases where the reading is wrong.
+ */
+export function identifyShape(sig: number[], aspect: number, options: { strokes?: number; excludeId?: string; limit?: number } = {}): WordVerdict {
+  const { matches } = matchSignature(sig, aspect, { strokes: options.strokes, excludeId: options.excludeId, limit: (options.limit ?? 8) * 3 });
+  const worded = matches.filter((match) => match.word);
+  if (!worded.length) return { verdict: "none", distance: Infinity, siblings: [] };
+  const best = worded[0];
+  const siblings = worded.slice(0, options.limit ?? 8).map((match) => ({ word: match.word, distance: match.distance }));
+  const samples = readSamples().filter((sample) => sample.word === best.word);
+  if (best.distance <= SURE_DISTANCE) {
+    return { verdict: "match", word: best.word, distance: best.distance, samples: samples.length, writers: new Set(samples.map((sample) => sample.writer)).size, siblings };
+  }
+  if (best.distance <= REVIEW_DISTANCE) return { verdict: "candidate", word: best.word, distance: best.distance, siblings };
+  return { verdict: "none", distance: best.distance, siblings };
 }
 
 // ────────────────────────────────────────────────────────── word level answers

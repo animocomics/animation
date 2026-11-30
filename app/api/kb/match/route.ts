@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
-import { matchSignature, readSamples, SIGNATURE_SIZE } from "@/lib/server/handwriting-kb";
+import { identifyShape, matchSignature, readSamples, SIGNATURE_SIZE } from "@/lib/server/handwriting-kb";
 
 export const runtime = "nodejs";
 
@@ -40,11 +40,16 @@ export async function POST(request: Request) {
     }
     if (!target || !target.length) return NextResponse.json({ error: "شناسه یا امضای نمونه لازم است." }, { status: 400 });
 
-    const result = matchSignature(target, aspect, { limit: input.limit ?? 10, excludeId: query.id || undefined });
+    const strokes = input.id ? samples.find((sample) => sample.id === input.id)?.strokes : undefined;
+    const result = matchSignature(target, aspect, { limit: input.limit ?? 10, excludeId: query.id || undefined, strokes });
+    // The verdict the base is willing to give, which is not the same as the nearest neighbour:
+    // a distance table with no decision invites the reader to treat rank 1 as the answer.
+    const verdict = identifyShape(target, aspect, { strokes, excludeId: query.id || undefined, limit: 5 });
     const nearest = result.matches[0] ?? null;
     return NextResponse.json({
       ...result,
       query,
+      verdict,
       nearestSameWriter: query.writer && nearest ? nearest.writer === query.writer : null,
       sameWordCount: query.word ? result.matches.filter((match) => match.word === query.word).length : null,
       matches: result.matches.map((match) => ({ ...match, sameWriter: query.writer ? match.writer === query.writer : null })),
