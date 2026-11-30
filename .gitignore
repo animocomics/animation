@@ -32,3 +32,4 @@ data/
 tools/handwriting-lab/dist/
 tools/platform-exe/dist/
 .kbwork/
+.cache/
