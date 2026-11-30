@@ -206,7 +206,12 @@ async function catalogue() {
 
 async function pickVisionModel(models) {
   const seeing = models.filter(declaresImage).map((model) => String(model.id));
-  if (!seeing.length) throw new Error("no model in this account's catalogue declares image input; the key may be limited to text models");
+  if (!seeing.length) {
+    throw new Error(
+      `this key can only see ${models.length} model(s) — ${models.map((model) => model.id).join(", ")} — and none of them accepts an image. `
+      + "Reading a photograph needs a vision model on the same key; a text model cannot be given a page, by design.",
+    );
+  }
   for (const pattern of PREFERRED_VISION) {
     const hit = seeing.find((id) => pattern.test(id));
     if (hit) return hit;
@@ -328,6 +333,56 @@ process.exit(0);
   return page;
 }
 
+/* ── language-only: what a text model can honestly do ─────────────────────────────────────── */
+
+/**
+ * A text-only key cannot read a photograph. What it *can* do is the other half of the job, and this
+ * mode does exactly that and nothing more:
+ *
+ *   - it takes a reading that already exists (produced by an eye, or by a vision model elsewhere),
+ *   - finds the words that are not Persian words,
+ *   - and asks the model which known word each one most likely was, given the sentence.
+ *
+ * That is a real and useful step: on the operator's essay, a hand reading contained «دوتر», «بیای»,
+ * «خطبت» — none of them words, each one a letter away from a word the model can name. What this mode
+ * must never do is pretend to have seen a page, so it is reported under its own heading, with its
+ * own honest description.
+ */
+async function languageOnly(file, referencePath) {
+  const reading = fs.existsSync(referencePath) ? fs.readFileSync(referencePath, "utf8") : "";
+  if (!reading.trim()) throw new Error(`no reference reading at ${referencePath}`);
+  const unknown = unknownWords(reading);
+  const hints = Object.fromEntries(unknown.slice(0, 40).map((word) => [word, suggestions(word)]));
+  const review = await chat({
+    model: options.reviewModel || "auto",
+    system: REVIEW_SYSTEM,
+    user: JSON.stringify({ reading, unknown: unknown.slice(0, 40), hints }),
+    images: [],
+    maxTokens: 1500,
+  });
+  let fixes = [];
+  const match = review.answer.match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]);
+      fixes = Array.isArray(parsed.fixes) ? parsed.fixes : [];
+    } catch { /* the raw answer is kept and shown */ }
+  }
+  const corrected = reading;
+  return {
+    mode: "L",
+    answer: corrected,
+    crops: 0,
+    note: "متن مرجع، بازبینی‌شده با مدل متنی",
+    ms: review.ms,
+    unknown,
+    hints,
+    fixes,
+    plausible: plausibility(corrected),
+    reviewRaw: review.answer,
+  };
+}
+
 /* ── vocabulary ───────────────────────────────────────────────────────────────────────────── */
 
 let lexicon;
@@ -431,7 +486,7 @@ function plausibility(reading) {
 
 function modeLabel(mode) {
   return {
-    A: "الف) کل برگه در یک درخواست",
+    L: "ل) فقط بازبینی زبانی (بدون تصویر، مدل متنی)",
     B: "ب) شش نوار افقی مساوی",
     C: "ج) خط‌به‌خط با برشگر برنامه",
     D: "د) خط‌به‌خط + بزرگ‌نمایی و کنتراست",
@@ -439,6 +494,7 @@ function modeLabel(mode) {
 }
 
 async function readPage(file, mode, split) {
+  if (mode === "L") return languageOnly(file, options.reference || path.join(ROOT, ".reads", `${path.basename(file).replace(/\.jpe?g$/i, "")}.txt`));
   const hint = hintFor(file);
   const instruction = `${hint}\n\nمتن این تصویر را بخوان و بازنویسی کن.`.trim();
   if (mode === "A") {
@@ -503,9 +559,19 @@ async function main() {
     process.stderr.write(`  catalogue unavailable: ${String(error.message || error)}\n`);
   }
   if (models.length) process.stderr.write(`  ${models.length} models visible to this key\n`);
+  let visionFailure = "";
   if (/^auto$/i.test(options.visionModel || "") || !options.visionModel) {
-    options.visionModel = await pickVisionModel(models);
-    process.stderr.write(`  reading model chosen from the catalogue: ${options.visionModel}\n`);
+    try {
+      options.visionModel = await pickVisionModel(models);
+      process.stderr.write(`  reading model chosen from the catalogue: ${options.visionModel}\n`);
+    } catch (error) {
+      // Not fatal: the language half still runs, on the reference reading, and the report states
+      // plainly that no image was read and why. A failed run that explains the cause is worth more
+      // than a green run that quietly skipped the reading.
+      visionFailure = String(error.message || error);
+      options.visionModel = "";
+      process.stderr.write(`  no vision model available: ${visionFailure}\n`);
+    }
   }
   if (options.reviewModel && /^auto$/i.test(options.reviewModel)) {
     // The free tier is text-only by design; it is only ever used for language, never for a page.
@@ -519,6 +585,10 @@ async function main() {
     const page = { file, title: path.basename(file), modes: {} };
     for (const mode of options.modes) {
       let entry;
+      if (!options.visionModel && mode !== "L") {
+        page.modes[mode] = { mode, error: `تصویری خوانده نشد: ${visionFailure || "مدل بینایی پیکربندی نشده"}`, unknown: [], plausible: 0 };
+        continue;
+      }
       try {
         const result = await readPage(file, mode, split);
         entry = {
@@ -564,6 +634,7 @@ async function main() {
     // Cross-reading agreement: the modes disagreeing with each other is itself the finding, because
     // two independent passes that differ on a word mean that word is not really read.
     const ok = options.modes.filter((mode) => page.modes[mode] && !page.modes[mode].error && page.modes[mode].answer);
+    page.visionFailure = visionFailure;
     page.agreement = {};
     for (let i = 0; i < ok.length; i += 1) {
       for (let j = i + 1; j < ok.length; j += 1) {
@@ -573,7 +644,7 @@ async function main() {
     results.push(page);
   }
 
-  const report = buildReport(results, started);
+  const report = buildReport(results, started, visionFailure);
   if (options.out) {
     fs.mkdirSync(path.dirname(options.out), { recursive: true });
     fs.writeFileSync(options.out, report);
@@ -588,7 +659,7 @@ async function main() {
  * reading verbatim, the two numbers that mean something (share of dictionary words, agreement with
  * the other modes), and the reviewer's corrections listed separately so nothing is silently fixed.
  */
-function buildReport(results, started) {
+function buildReport(results, started, visionFailure) {
   const lines = [];
   lines.push("# خوانش عکس‌ها با TokenRouter", "");
   lines.push(`- مدل بینایی (خواندن): \`${options.visionModel}\``);
@@ -596,6 +667,11 @@ function buildReport(results, started) {
   lines.push(`- حالت‌ها: ${options.modes.map(modeLabel).join(" · ")}`);
   lines.push(`- مدت اجرا: ${Math.round((Date.now() - started) / 1000)} ثانیه · ${requests} درخواست · ${imageCount} تصویر ارسالی`);
   lines.push("");
+  if (visionFailure) {
+    lines.push(`> **تصویر خوانده نشد.** ${visionFailure}`);
+    lines.push("> این گزارش فقط نیمهٔ زبانی کار را نشان می‌دهد؛ هیچ مدلی این عکس‌ها را ندیده است.");
+    lines.push("");
+  }
   lines.push("> عدد «واژه‌های شناخته‌شده» درصد واژه‌هایی است که در واژه‌نامهٔ ۱۰۰٫۸۰۷ واژه‌ای فارسی هست. خوانشی که واژهٔ ساختگی زیاد دارد، خوانش نیست.");
   lines.push("> عدد «توافق» درصد هم‌خوانی دو حالت مستقل است؛ جایی که حالت‌ها اختلاف دارند، آن واژه واقعاً خوانده نشده.");
   lines.push("");
