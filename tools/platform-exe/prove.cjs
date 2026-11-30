@@ -99,6 +99,25 @@ async function main() {
     try { parsed = JSON.parse(status.body); } catch { /* reported below */ }
     check("knowledge base API answers", status.status === 200 && parsed && typeof parsed.stats === "object", `HTTP ${status.status}`);
 
+    // The vocabulary travels inside the file; if it did not, every reading would be reported
+    // as unknown. «ضمان» is the operator's own ground-truth word, so it is the word asked for.
+    const evidence = await request(`${base}/api/kb/evidence?word=${encodeURIComponent("ضمان")}`, { headers: { cookie: teacher.cookie } });
+    let evidenceJson = null;
+    try { evidenceJson = JSON.parse(evidence.body); } catch { /* reported below */ }
+    check(
+      "the 100,807-word vocabulary shipped inside the file",
+      evidence.status === 200 && evidenceJson?.inLexicon === true && Number(evidenceJson?.lexiconSize) > 100000,
+      `inLexicon=${evidenceJson?.inLexicon}, lexiconSize=${evidenceJson?.lexiconSize}`,
+    );
+
+    // The review pass is the point of this release: prove the running file has it, not a build
+    // that predates it.
+    check(
+      "the base's learned vocabulary is present",
+      status.status === 200 && parsed?.vocabulary !== undefined && typeof parsed.vocabulary.sheetsNeeded === "number",
+      `vocabulary=${JSON.stringify(parsed?.vocabulary ?? null).slice(0, 80)}`,
+    );
+
     const agent = await request(`${base}/api/kb/agent`, { headers: { cookie: teacher.cookie } });
     check("research agent is present", agent.status === 200 && agent.body.includes("rounds"), `HTTP ${agent.status}`);
 
