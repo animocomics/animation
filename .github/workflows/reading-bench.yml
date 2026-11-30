@@ -84,8 +84,11 @@ jobs:
             const list = JSON.parse(require("node:fs").readFileSync("models.json", "utf8")).data || [];
             const ids = list.map((m) => m.id);
             console.log(`models visible: ${ids.length}`);
-            for (const id of ids.filter((id) => /gemini|claude|qwen|kimi|gpt|glm|pixtral|mistral|lama|deepseek/i.test(id)).slice(0, 60)) console.log("  " + id);
+            for (const id of ids.slice(0, 80)) console.log("  " + id);
             require("node:fs").writeFileSync("models.txt", ids.join("\n"));
+            // Model ids are not secrets, and knowing exactly which models a key can see is the
+            // difference between "the key is wrong" and "this account has no vision model".
+            console.log(`::notice::models visible to this key (${ids.length}): ${ids.slice(0, 40).join(", ").slice(0, 700)}`);
           '
 
       - name: Read the pages in every mode
