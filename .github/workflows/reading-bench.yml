@@ -203,7 +203,10 @@ jobs:
             git checkout -q -B reading-report
             mkdir -p .reads/report
             cp report.md .reads/report/report.md
-            git add -f .reads/report/report.md
+            # The raw answer the free model gave to a real page, kept beside the report: it is the
+            # evidence for the claim "a text model cannot read a photograph".
+            [ -f probe-image.txt ] && cp probe-image.txt .reads/report/probe-image.txt
+            git add -f .reads/report/report.md .reads/report/probe-image.txt
             git commit -q -m "Reading report: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "nothing new"
             if git push --force origin HEAD:reading-report 2> push.err; then
               echo "report committed to reading-report"
@@ -224,4 +227,5 @@ jobs:
           path: |
             report.md
             models.txt
+            probe-image.txt
           if-no-files-found: warn
