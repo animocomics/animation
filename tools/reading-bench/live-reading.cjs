@@ -358,7 +358,10 @@ async function languageOnly(file, referencePath) {
     system: REVIEW_SYSTEM,
     user: JSON.stringify({ reading, unknown: unknown.slice(0, 40), hints }),
     images: [],
-    maxTokens: 1500,
+    // A reasoning model writes its thinking first and the JSON last. At 1500 tokens the free model
+    // spent the whole budget thinking and returned no JSON at all, which reads as "no corrections"
+    // when in truth nothing was decided. 6000 leaves room for the thinking and the answer.
+    maxTokens: 6000,
   });
   let fixes = [];
   const match = review.answer.match(/\{[\s\S]*\}/);
@@ -615,7 +618,7 @@ async function main() {
               system: REVIEW_SYSTEM,
               user: JSON.stringify({ reading: result.answer, unknown: entry.unknown.slice(0, 40), hints: entry.hints || {} }),
               images: [],
-              maxTokens: 1200,
+              maxTokens: 6000,
             });
             entry.reviewRaw = review.answer;
             entry.reviewMs = review.ms;
@@ -709,6 +712,7 @@ function buildReport(results, started, visionFailure) {
         }
         lines.push("");
       }
+      if (entry.reviewFinish === "length") lines.push("بازبین به سقف توکن رسید و پاسخ کامل نشد (فقط فکر کرد).", "");
       if (entry.reviewError) lines.push(`بازبین خطا داد: ${entry.reviewError}`, "");
       else if (!entry.fixes || !entry.fixes.length) {
         lines.push("بازبین هیچ اصلاحی پیشنهاد نداد" + (entry.reviewRaw ? ` (پاسخ: ${String(entry.reviewRaw).slice(0, 200)})` : " (پاسخ خالی)"), "");
