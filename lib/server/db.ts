@@ -4,8 +4,19 @@ import path from "path";
 import { Database, type DatabaseConnection } from "./sqlite";
 import { hashPassword } from "./password";
 
-export const DATA_DIRECTORY = process.env.NOMREH_DATA_DIR || path.join(process.cwd(), "data");
-mkdirSync(DATA_DIRECTORY, { recursive: true });
+const dataDirectory = () => process.env.NOMREH_DATA_DIR || path.join(process.cwd(), "data");
+mkdirSync(dataDirectory(), { recursive: true });
+
+/**
+ * The data directory, resolved on every use.
+ *
+ * It used to be a constant captured at import. Anything that changed
+ * `NOMREH_DATA_DIR` afterwards — a test isolating itself, a tool pointing one run
+ * elsewhere — kept writing to the directory the process started with, and the failure
+ * looked like a store that had lost its rows.
+ */
+export const DATA_DIRECTORY = dataDirectory();
+export const dataDirectoryPath = dataDirectory;
 
 interface NomrehGlobal {
   __nomrehDatabase?: DatabaseConnection;

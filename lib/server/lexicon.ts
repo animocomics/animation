@@ -66,6 +66,11 @@ export function normaliseWord(word: string): string {
 
 export type LexiconVerdict = "known" | "unknown";
 
+/** The same question as `lookUp`, as a boolean, for the code that writes to the base. */
+export function hasWord(word: string): boolean {
+  return lookUp(word) === "known";
+}
+
 /** Is this a word the vocabulary knows? Unknown never means wrong. */
 export function lookUp(word: string): LexiconVerdict {
   const { words } = loadLexicon();

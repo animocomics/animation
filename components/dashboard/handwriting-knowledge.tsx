@@ -1,7 +1,8 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, BookOpenCheck, BrainCircuit, CircleDot, Database, Download, Gauge, Play, RefreshCw, Search, Square, Timer, UsersRound, Zap } from "lucide-react";
+import { AlertTriangle, BookOpenCheck, BrainCircuit, CircleDot, Database, Download, Gauge, Play, RefreshCw, Search, Square, Timer, UsersRound, Zap, Bot,
+} from "lucide-react";
 import { faNumber } from "../../lib/utils";
 
 /**
@@ -89,10 +90,25 @@ function InkShape({ sig, aspect, label }: { sig: number[]; aspect: number; label
   );
 }
 
+type AgentLog = { at: number; kind: "accept" | "reject" | "same" | "round" | "error"; text: string };
+
+type AgentAnswer = {
+  accepted: number;
+  rejected: number;
+  inputTokens: number;
+  outputTokens: number;
+  log: AgentLog[];
+  audit: Array<{ id: string; from: string; to: string; at: number }>;
+};
+
 export function HandwritingKnowledge() {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The model round: its own busy flag, its own answer, and no polling — a round is one
+  // request the operator asked for, not a background job that spends tokens on its own.
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentAnswer, setAgentAnswer] = useState<AgentAnswer | null>(null);
   const [word, setWord] = useState("با");
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [evidenceError, setEvidenceError] = useState("");
@@ -214,6 +230,26 @@ export function HandwritingKnowledge() {
       return;
     }
     await findNearest(evidence.examples[0].id);
+  }
+
+  /**
+   * One round of the model as researcher.
+   *
+   * The answer is shown as it comes back: what it accepted, and the reason for every
+   * proposal it did not.
+   */
+  async function runAgentRound() {
+    setAgentBusy(true);
+    setError("");
+    try {
+      setAgentAnswer(await readJson<AgentAnswer>(await fetch("/api/kb/agent", { method: "POST" })));
+      await load();
+    } catch (reason) {
+      setAgentAnswer(null);
+      setError(reason instanceof Error ? reason.message : "دور مدل انجام نشد.");
+    } finally {
+      setAgentBusy(false);
+    }
   }
 
   const stats = status?.stats;
@@ -437,6 +473,54 @@ export function HandwritingKnowledge() {
             </div>
           </>
         )}
+      </section>
+
+      <section className="card kb-card kb-wide">
+        <div className="card-header">
+          <div>
+            <div className="card-title">مدل خودش ریسرچ کند و ثبت کند</div>
+            <div className="card-subtitle">
+              سطرهای بی‌واژه را می‌بیند و پیشنهاد می‌دهد؛ هر پیشنهاد پیش از ثبت بررسی می‌شود
+            </div>
+          </div>
+          <Bot size={18} />
+        </div>
+        <p className="kb-muted">
+          این تنها بخشی است که توکن مصرف می‌کند: هر دور یک درخواست به همان مدلی که در تنظیمات
+          پیکربندی شده است. ریسرچ بالای همین صفحه بی‌توکن است و منبع اصلی داده.
+        </p>
+        <div className="kb-actions">
+          <button className="btn btn-primary" type="button" onClick={() => void runAgentRound()} disabled={agentBusy}>
+            {agentBusy ? "مدل دارد نگاه می‌کند…" : "یک دور با مدل"}
+          </button>
+        </div>
+        {agentAnswer ? (
+          <>
+            <div className="kb-accuracy">
+              <div className="kb-accuracy-row"><span>واژهٔ پذیرفته و ثبت‌شده</span><strong>{faNumber(agentAnswer.accepted)}</strong></div>
+              <div className="kb-accuracy-row"><span>پیشنهاد رد‌شده</span><strong className="kb-muted">{faNumber(agentAnswer.rejected)}</strong></div>
+              <div className="kb-accuracy-row"><span>توکن ورودی / خروجی این نشست</span><strong>{faNumber(agentAnswer.inputTokens)} / {faNumber(agentAnswer.outputTokens)}</strong></div>
+            </div>
+            {agentAnswer.log.length ? (
+              <ul className="kb-agent-log">
+                {agentAnswer.log.map((entry, index) => (
+                  <li key={`${entry.at}-${index}`} className={entry.kind === "accept" ? "kb-badge ok" : entry.kind === "reject" ? "kb-badge warn" : "kb-badge"}>
+                    {entry.text}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {agentAnswer.audit.length ? (
+              <p className="kb-footnote">
+                آخرین تغییرهای ثبت‌شده: {agentAnswer.audit.slice(0, 3).map((line) => `«${line.to}» جای «${line.from || "خالی"}»`).join("، ")}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+        <p className="kb-footnote">
+          هیچ پیشنهادی بی‌بررسی نوشته نمی‌شود: واژه باید یک واژه باشد، در واژگان ۱۰۰٬۸۰۷‌واژه‌ای
+          باشد و سطرش وجود داشته باشد. هر تغییر با واژهٔ قبلی در <span dir="ltr">agent-log.jsonl</span> ثبت می‌شود.
+        </p>
       </section>
 
       <section className="card kb-card kb-wide">

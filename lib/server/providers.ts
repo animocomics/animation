@@ -24,7 +24,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   openrouter: "OpenRouter",
 };
 
-export type ProviderTask = "grading" | "question-import" | "answer-key-import";
+export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research";
 
 interface ProviderCallInput {
   provider: ProviderId;
@@ -77,13 +77,44 @@ function isImportTask(task?: ProviderTask): boolean {
   return task === "question-import" || task === "answer-key-import";
 }
 
+/**
+ * The knowledge base's own answer shape.
+ *
+ * It is a separate schema rather than a reused one: asking a grading schema for a research
+ * answer would make the model fill fields that have nothing to do with the question, and
+ * every extra field is a place to invent something.
+ */
+const kbResearchJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["labels"],
+  properties: {
+    labels: {
+      type: "array",
+      maxItems: 12,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id"],
+        properties: {
+          id: { type: "string" },
+          word: { type: ["string", "null"] },
+          sentence: { type: ["boolean", "null"] },
+        },
+      },
+    },
+  },
+};
+
 function schemaForTask(task?: ProviderTask) {
+  if (task === "kb-research") return kbResearchJsonSchema;
   if (task === "question-import") return questionImportJsonSchema;
   if (task === "answer-key-import") return answerKeyImportJsonSchema;
   return gradingJsonSchema;
 }
 
 function outputNameForTask(task?: ProviderTask): string {
+  if (task === "kb-research") return "nomreh_kb_research";
   if (task === "question-import") return "nomreh_question_import";
   if (task === "answer-key-import") return "nomreh_answer_key_import";
   return "nomreh_grading_result";
@@ -1298,6 +1329,7 @@ async function callGemini(input: ProviderCallInput): Promise<ProviderCallResult>
   };
 }
 
+export function callProvider(input: ProviderCallInput & { task: "kb-research" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "question-import" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "answer-key-import" }): Promise<ProviderCallResult<AnswerKeyImportResult>>;
 export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult>>;

@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { DATA_DIRECTORY } from "./db";
+import { dataDirectoryPath } from "./db";
 
 /**
  * The handwriting knowledge base inside Nomreh.
@@ -22,7 +22,7 @@ import { DATA_DIRECTORY } from "./db";
  * "handwriting sample" would make every number above meaningless.
  */
 
-const KB_DIR = () => path.join(DATA_DIRECTORY, "handwriting");
+const KB_DIR = () => path.join(dataDirectoryPath(), "handwriting");
 
 /** One signature is 64 points on a unit box plus the word's aspect ratio. */
 export const SIGNATURE_SIZE = 64;
@@ -45,6 +45,8 @@ export type HandwritingSample = {
   /** Flattened signature: [x0,y0,x1,y1,…] on a unit box, anchored top-right. */
   sig: number[];
   aspect: number;
+  /** `model` when the word was filled in by the researcher, absent when it came from ground truth. */
+  by?: "model";
   at: number;
 };
 
@@ -315,7 +317,7 @@ export function parseGroundTruth(xml: string): Map<string, string[]> {
  * file loads into memory once and is searched in place. The trade-off is that the file must
  * be re-read when another process appends to it — which is why `revision` is watched.
  */
-function storeFile(): string {
+export function storeFile(): string {
   return path.join(KB_DIR(), "samples.jsonl");
 }
 
@@ -822,6 +824,8 @@ export type EvidenceExample = {
    */
   sig: number[];
   aspect: number;
+  /** `model` when the word was filled in by the researcher, absent when it came from ground truth. */
+  by?: "model";
 };
 
 export function wordEvidence(word: string): { word: string; samples: number; writers: number; examples: EvidenceExample[] } {
@@ -889,4 +893,29 @@ export function candidateWords(text: string, limit = 40): string[] {
   }
   // Longest first: those are the words a wrong reading changes the meaning of.
   return words.sort((a, b) => b.length - a.length).slice(0, limit);
+}
+
+/**
+ * The audit log of every word the model put in the base.
+ *
+ * Append-only and written before the store changes, so a change can always be traced back to
+ * the word it replaced. Without this the model's edits would be indistinguishable from the
+ * corpus' own ground truth the moment they land.
+ */
+export function agentLogFile(): string {
+  return path.join(path.dirname(storeFile()), "agent-log.jsonl");
+}
+
+export function appendAgentLog(lines: Array<{ id: string; from: string; to: string; by: "model"; at: number }>): void {
+  if (!lines.length) return;
+  fs.mkdirSync(path.dirname(agentLogFile()), { recursive: true });
+  fs.appendFileSync(agentLogFile(), lines.map((line) => JSON.stringify(line)).join("\n") + "\n", "utf8");
+}
+
+export function readAgentLog(limit = 50): Array<{ id: string; from: string; to: string; by: string; at: number }> {
+  try {
+    return fs.readFileSync(agentLogFile(), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).reverse().slice(0, limit);
+  } catch {
+    return [];
+  }
 }

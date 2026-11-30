@@ -1488,3 +1488,22 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .ink-shape { display: block; color: var(--brand-dark); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; }
 .ink-shape.ink-empty { width: 40px; height: 40px; display: grid; place-items: center; color: var(--muted-2); }
 .kb-table td:first-child { padding-inline-start: 16px; }
+
+/* The model round's verdicts. A refusal is shown with the same weight as an acceptance:
+   a list of successes with the failures collapsed teaches the reader the wrong thing. */
+.kb-actions { display: flex; gap: 10px; margin: 14px 0; }
+.kb-agent-log { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.kb-agent-log .kb-badge {
+  display: block;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.7;
+  direction: rtl;
+  text-align: right;
+  white-space: normal;
+}
+.kb-agent-log .kb-badge.ok { border-color: var(--mint-strong); background: var(--mint); }
+.kb-agent-log .kb-badge.warn { border-color: var(--amber); }
