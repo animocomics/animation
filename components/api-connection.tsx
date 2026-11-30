@@ -19,6 +19,7 @@ const PROVIDERS = {
   mistral: { label: "Mistral Large 4", hint: "Reasoning High · Public Preview · تصویر و PDF", icon: Layers },
   kaya: { label: "Kaya AI (ایران · بدون تحریم)", hint: "سازگار با OpenAI · بدون نیاز به شکن · تصویر و PDF با تبدیل خودکار", icon: Globe },
   gapgpt: { label: "GapGPT (ایران · چند مدل)", hint: "GPT · Claude · Gemini با یک کلید · پرداخت ریالی · تصویر و PDF با تبدیل خودکار", icon: Layers },
+  tokenrouter: { label: "TokenRouter (مدل‌های آزاد و رایگان)", hint: "یک کلید · مدل بینایی برای خواندن برگه + مدل متنیِ رایگان برای بازبینی واژه‌ها · تصویر و PDF", icon: Network },
   openrouter: { label: "OpenRouter (همهٔ مدل‌ها)", hint: "GPT · Claude · Gemini · Qwen با یک کلید · فهرست کامل مدل‌ها از حساب خودتان · تصویر و PDF با تبدیل خودکار", icon: Network },
 } as const;
 

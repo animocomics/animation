@@ -22,6 +22,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   kaya: "Kaya AI",
   gapgpt: "GapGPT",
   openrouter: "OpenRouter",
+  tokenrouter: "TokenRouter",
 };
 
 /** One correction the model was asked about: what it read, and what it says instead. */
@@ -845,6 +846,18 @@ export function openrouterBaseUrl(egress: KayaEgressConfig | undefined): string 
   return gatewayBaseUrl(OPENROUTER_BASE_URL, egress);
 }
 
+/**
+ * TokenRouter: one OpenAI-compatible endpoint, and the models on it are named with a provider
+ * prefix (`deepseek/deepseek-v4.1-flash-1017-free`). Its docs give two hosts and both answer the
+ * same API, so the documented one is used and a configured host can override it — the same rule
+ * as Kaya and GapGPT, so an operator behind a different network has one place to change.
+ */
+const TOKENROUTER_BASE_URL = "https://api.tokenrouter.com/v1";
+
+export function tokenrouterBaseUrl(egress: KayaEgressConfig | undefined): string {
+  return gatewayBaseUrl(TOKENROUTER_BASE_URL, egress);
+}
+
 /** The attribution headers OpenRouter reads (optional, never required). */
 export const OPENROUTER_HEADERS: Record<string, string> = {
   "HTTP-Referer": "https://nomreh.local",
@@ -1038,7 +1051,9 @@ async function callKayaModel(
     ? gapgptBaseUrl(input.egress)
     : input.provider === "openrouter"
       ? openrouterBaseUrl(input.egress)
-      : kayaBaseUrl(input.egress) || KAYA_BASE_URL;
+      : input.provider === "tokenrouter"
+        ? tokenrouterBaseUrl(input.egress)
+        : kayaBaseUrl(input.egress) || KAYA_BASE_URL;
   const egressAgent = kayaAgent(input.egress);
   const send = (body: unknown) => fetchWithTimeout(`${baseUrl}/chat/completions`, {
     method: "POST",

@@ -274,10 +274,18 @@ function planPartsFor(
   image: Awaited<ReturnType<typeof import("@napi-rs/canvas")["loadImage"]>>,
   width: number,
   height: number,
-  options: { budgetPx?: number; maxParts?: number; linePartsMax?: number },
+  options: { budgetPx?: number; maxParts?: number; linePartsMax?: number; maxLinesPerPart?: number },
 ): Array<{ y0: number; height: number; index: number; total: number; lines?: number }> {
   const bands = planImageParts(width, height, options);
-  if (bands.length === 1) return bands;
+  /*
+   * A page that already fits the budget used to be returned untouched, on the reasoning that
+   * bands only matter for large scans. The operator's three photographs killed that reasoning:
+   * each is under 0.5 MP, so each was sent as one whole page — and one whole page downscaled to
+   * the model's budget is the worst possible input for handwriting, because a 25 px line becomes
+   * 8 px of ink. Line crops do not shrink the page; they upscale each line into the budget, and
+   * the model then sees strokes instead of texture. So line detection runs for every image, and
+   * the band splitter remains the fallback for pages where it cannot find lines.
+   */
   try {
     const canvas = canvasModule.createCanvas(width, height);
     const context = canvas.getContext("2d");
@@ -291,12 +299,30 @@ function planPartsFor(
     // A handful of "lines" is more likely ruled paper or a torn edge than handwriting; below
     // this the band splitter has the better odds.
     if (lineBoxes.length < 4) return bands;
+    /*
+     * A line part holds a handful of lines, so a page of fifteen lines needs three or four parts.
+     * The budget-only packer would merge them back into one image the moment the page fits, which
+     * is exactly what happened on the 888×771 sheet: nine line boxes, one part, no benefit. The
+     * cap therefore grows with the line count, and MAX_LINE_PARTS still bounds a booklet.
+     */
+    const partBudget = options.linePartsMax ?? MAX_LINE_PARTS;
+    /*
+     * Aim for four lines per part, and let that aim decide both bounds.
+     *
+     * Geometry alone will not do it: a 550×734 page fits under the model's budget in one image, so
+     * a packer that stops only at the budget hands back the original photograph — which is what
+     * happened on the printed worksheet (six line groups, one part, "sent as one photo"). Asking
+     * for at least two parts, and about four lines each, makes the split independent of how small
+     * the photograph happens to be.
+     */
+    const desiredParts = Math.min(Math.max(2, Math.ceil(lineBoxes.length / 4)), Math.max(2, partBudget));
+    const maxLinesPerPart = Math.max(1, Math.ceil(lineBoxes.length / desiredParts));
     canvas.width = 1;
     canvas.height = 1;
     // Build each part to fit the model's own image budget, so the model does not have to
     // shrink it further. A part that arrives over budget is resized down by the API, and
     // that resize is exactly what made a 100 px handwritten line arrive 44 px tall.
-    const lineParts = planLineParts(lineBoxes, { width, height }, { budgetPx: linePartBudgetPx(), maxParts: Math.max(options.maxParts ?? 0, options.linePartsMax ?? MAX_LINE_PARTS) });
+    const lineParts = planLineParts(lineBoxes, { width, height }, { budgetPx: linePartBudgetPx(), maxParts: Math.max(options.maxParts ?? 0, desiredParts), maxLinesPerPart: options.maxLinesPerPart ?? maxLinesPerPart });
     return lineParts.length > 0 ? lineParts : bands;
   } catch {
     return bands;
@@ -329,6 +355,23 @@ function linePartBudgetPx(): number {
 }
 
 /**
+ * ## What the three pictures in the repository actually showed
+ *
+ * The operator put three real pages in `main` and asked which mode reads them. They were run
+ * through `detectLineBoxes` and `planPartsFor` here:
+ *
+ *   - the printed worksheet (550×734): 12.9:1 and 7.8:1 at 2×, 18 line boxes, and the crops were
+ *     legible — dots intact, digit shapes preserved. Line mode works on this class of page.
+ *   - the ruled exam sheet (540×720): 3.7:1, 6.8:1 — it is a photo, so a quarter of it is desk
+ *     and shadow before any text is considered. Crops came out clean but small.
+ *   - the ruled sheet with faint pencil answers: 2.4:1 at 1×, 4.8:1 at 2×. At 1× the model would
+ *     receive about a quarter of the pixel detail of the printed sheet, which is why a reading of
+ *     this page cannot be trusted no matter which model is chosen.
+ *
+ * Line crops are the right unit for all three, but they do not create pixels that were never
+ * captured: the resolution of the photograph is the ceiling, and it is the first thing to check
+ * before blaming the model.
+ *
  * Line parts are small but they are not free: each one is an image the model tokenises.
  * A page of this phone photo needs eleven of them; the cap keeps a scanned sixty-question
  * booklet from turning one import into sixty images.
@@ -352,6 +395,13 @@ export async function splitLargeImages(files: VisionFile[], budgetPx?: number, m
       width = image.width;
       height = image.height;
       const baseName = file.name.replace(/\.(jpe?g|png|webp)$/i, "").slice(0, 200) || "برگه";
+      /*
+       * A line part holds a handful of lines, so a page of fifteen lines needs three or four parts
+       * — more than the six-band default allows in some cases and far fewer than 24. The cap for
+       * line parts therefore has to be at least as large as the line count can demand, or the
+       * packer merges groups back together until the whole page fits in one image again (which is
+       * exactly what happened on the 888×771 sheet: 9 line boxes, 1 part, no benefit).
+       */
       const parts = planPartsFor(canvasModule, image, width, height, { budgetPx, maxParts, linePartsMax });
       if (parts.length === 1) {
         output.push(file);

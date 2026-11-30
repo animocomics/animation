@@ -87,6 +87,17 @@ export const FALLBACK_MODEL_OPTIONS: Record<ProviderId, string[]> = {
     "anthropic/claude-sonnet-5.5",
     "anthropic/claude-opus-5.5",
   ],
+  // Free tier and paid models share one key. The free DeepSeek model is text-only; the vision
+  // models are listed first because grading needs to see the page.
+  tokenrouter: [
+    "gemini-2.5-flash",
+    "qwen3p7-plus",
+    "kimi-k2p5",
+    "minimax-m3",
+    "deepseek/deepseek-v4.1-flash-1017-free",
+    "deepseek/deepseek-v4.1-flash",
+    "z-ai/glm-5.3-flash",
+  ],
 };
 
 const PROVIDER_IDS = Object.keys(FALLBACK_MODEL_OPTIONS) as [ProviderId, ...ProviderId[]];
@@ -110,6 +121,10 @@ export const RECOMMENDED_MODELS: Record<ProviderId, string> = {
   // Vision-capable and cheap enough to use on every sheet; the whole catalogue is one
   // call away in the panel, so this is only the starting point.
   openrouter: "google/gemini-2.5-flash",
+  // TokenRouter's free model is text-only on purpose: it does the language half of reading (the
+  // vocabulary pass and the corrections) and the operator points the image half at a vision model
+  // from the same key. Naming a blind model here would make the first grading attempt fail.
+  tokenrouter: "gemini-2.5-flash",
 };
 
 export const SUPPORTS_ACCOUNT_MODEL_DISCOVERY: Record<ProviderId, boolean> = {
@@ -127,6 +142,9 @@ export const SUPPORTS_ACCOUNT_MODEL_DISCOVERY: Record<ProviderId, boolean> = {
   // GET https://openrouter.ai/api/v1/models is public and lists every model with its
   // modalities and its price, which is exactly what the panel needs.
   openrouter: true,
+  // GET /v1/models is part of the OpenAI contract TokenRouter implements; the response says which
+  // models accept images, so the panel can refuse a blind one before a sheet is sent.
+  tokenrouter: true,
 };
 
 export function mergeModelOptions(provider: ProviderId, ...groups: string[][]): string[] {

@@ -23,6 +23,31 @@ import { learnWord } from "@/lib/server/vocabulary";
 import { isConfirmable, type Evidence } from "@/lib/server/reading-review";
 
 export const runtime = "nodejs";
+
+/**
+ * Which model reviews the reading.
+ *
+ * Same key, same endpoint; a different model only. Setting `NOMREH_REVIEW_MODEL` lets the
+ * operator point this at the free text tier — the reading still needs a model that sees, but the
+ * vocabulary pass does not, and that is the cheapest split available on one key. When it is
+ * unset, the reading model does both, exactly as before.
+ */
+async function reviewConfig(base: { provider: ProviderId; model: string; apiKey: string }): Promise<{ provider: ProviderId; model: string; apiKey: string }> {
+  const reviewModel = String(process.env.NOMREH_REVIEW_MODEL || "").trim();
+  if (!reviewModel || reviewModel === base.model) return base;
+  // A different model may live on a different provider, so its own key may be needed.
+  const wantsOther = String(process.env.NOMREH_REVIEW_PROVIDER || "").trim() as ProviderId;
+  if (wantsOther && wantsOther !== base.provider) {
+    try {
+      const stored = await import("@/lib/server/provider-config").then((module) => module.getProviderConfig());
+      if (stored.provider === wantsOther) return { provider: wantsOther, model: reviewModel, apiKey: stored.apiKey };
+    } catch {
+      // No second configuration stored: fall back to the key that already works.
+    }
+  }
+  return { provider: base.provider, model: reviewModel, apiKey: base.apiKey };
+}
+
 export const maxDuration = 300;
 
 // One grading job per submission at a time. A double-click used to start a second
@@ -235,7 +260,15 @@ export async function POST(request: Request) {
         if (supported.length || (storeStats().samples > 0 && suggestedWords.length)) {
           setImportStep(startedGrade.job.id, "در حال بازبینی واژه‌ها با پایگاه دانش");
           try {
-            const call = await callProvider({ ...config, task: "reading-review", prompt: buildReviewPrompt(reading, review.unknown), files: providerFiles });
+            /*
+             * The review is language work, so it can run on a different model than the reading —
+             * and should. A free text model (TokenRouter's DeepSeek free tier, for instance) does
+             * this half for nothing while the seeing model does the expensive half. `files` is
+             * deliberately empty: the reviewer has no image, and a prompt that pretends otherwise
+             * is how a text model starts inventing what the ink says.
+             */
+            const reviewer = await reviewConfig(config);
+            const call = await callProvider({ ...reviewer, task: "reading-review", prompt: buildReviewPrompt(reading, review.unknown), files: [] });
             usage.inputTokens += call.usage.inputTokens;
             usage.outputTokens += call.usage.outputTokens;
             const fixes = Array.isArray((call.result as unknown as { fixes?: unknown }).fixes) ? ((call.result as unknown as { fixes: ReadingFix[] }).fixes) : [];

@@ -17,6 +17,24 @@ const TEXT_ONLY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /llama-3(?:\.3)?-(?:70b|8b)/i, reason: "این مدل Llama ورودی تصویر ندارد" },
 ];
 
+/**
+ * The models that are text-only on purpose.
+ *
+ * TokenRouter's free tier is a text model, and it is not a mistake to choose it: it does the
+ * language half of reading — which of two candidate words a teacher in an Iranian classroom
+ * would have written — and it costs nothing. The picture half needs a seeing model from the same
+ * key. Naming both roles here keeps the app from either refusing the free model outright or
+ * letting it "read" a page it cannot see.
+ */
+export const TEXT_ONLY_BY_DESIGN: Array<{ pattern: RegExp; role: string }> = [
+  { pattern: /deepseek-v4[^/]*flash.*-free$|deepseek\/deepseek-v4\.1-flash-1017-free/i, role: "بازبینی واژه‌ها و ویرایش خوانش (بدون تصویر)" },
+];
+
+/** True when the model is a text model by design rather than by accident. */
+export function isTextOnlyByDesign(model: string): boolean {
+  return TEXT_ONLY_BY_DESIGN.some(({ pattern }) => pattern.test(String(model || "")));
+}
+
 /** A short Persian reason when the model cannot read a page image, otherwise null. */
 export function textOnlyReason(model: string): string | null {
   const name = String(model || "").trim();

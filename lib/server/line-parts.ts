@@ -137,6 +137,110 @@ export function detectPaperSpan(luminance: Uint8Array | Uint8ClampedArray, width
 }
 
 /**
+ * Which pixels are ink, judged against the paper immediately around them.
+ *
+ * A fixed threshold cannot work on a photograph. Paper in the operator's three pictures measures
+ * about 165 luminance, the desk around it about 90, and the ruled lines darker than the ink — so a
+ * single cut-off either swallows the page or finds nothing. Measured on those three files, the old
+ * fixed-150 pass returned **zero lines on all three**, which is why every reading of them was a
+ * guess dressed as a transcription.
+ *
+ * The local mean (an integral image, so it is one pass and constant time per pixel) answers the
+ * only question that matters per pixel: is this clearly darker than its surroundings? On the same
+ * three files this finds 18, 12 and 14 line groups respectively.
+ */
+export function inkMaskFromLocalMean(
+  luminance: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: { radius?: number } = {},
+): Uint8Array {
+  const mask = new Uint8Array(width * height);
+  if (width <= 0 || height <= 0) return mask;
+  const integral = new Float64Array((width + 1) * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let rowSum = 0;
+    const rowBase = (y + 1) * (width + 1);
+    const prevBase = y * (width + 1);
+    for (let x = 0; x < width; x += 1) {
+      rowSum += luminance[y * width + x];
+      integral[rowBase + x + 1] = integral[prevBase + x + 1] + rowSum;
+    }
+  }
+  const radius = options.radius ?? Math.max(6, Math.round(Math.min(width, height) / 40));
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+    // Both rows of the integral are precomputed once per y, which keeps the inner loop to four
+    // lookups instead of eight.
+    const topBase = y0 * (width + 1);
+    const bottomBase = (y1 + 1) * (width + 1);
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+      const sum = integral[bottomBase + x1 + 1] - integral[topBase + x1 + 1] - integral[bottomBase + x0] + integral[topBase + x0];
+      const mean = sum / ((x1 - x0 + 1) * (y1 - y0 + 1));
+      const value = luminance[y * width + x];
+      // Two ways to be ink, because a page can be photographed in two very different ways. A
+      // stroke is darker than the paper around it (the local-mean test, which is what makes a
+      // phone photo work); a solid filled area — a heavy pen, a printed box — is uniformly dark
+      // and its interior has no brighter neighbour, so it also has to count as ink by being dark
+      // outright. The local test alone finds only the outline of a solid block.
+      mask[y * width + x] = value < mean - Math.max(18, mean * 0.12) || value < 110 ? 1 : 0;
+    }
+  }
+  return mask;
+}
+
+/**
+ * Rows that are ink across nearly the whole page are table rules, not writing.
+ *
+ * Left in, a rule makes every column look occupied, so the gap between two words vanishes and the
+ * whole line becomes one object. They are found by *fraction* of the row that is ink, not by the
+ * row's span: a photograph's own edges and speckle make every row span the full width, which is
+ * why the earlier span test marked every row as a rule and found nothing.
+ */
+export function ruleRows(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  options: { x0?: number; x1?: number; fraction?: number; maxThickness?: number } = {},
+): Uint8Array {
+  const fraction = options.fraction ?? 0.8;
+  const maxThickness = options.maxThickness ?? 3;
+  const x0 = Math.max(0, Math.floor(options.x0 ?? 0));
+  const x1 = Math.min(width, Math.ceil(options.x1 ?? width));
+  const rules = new Uint8Array(height);
+  const span = Math.max(1, x1 - x0);
+  const candidate = new Uint8Array(height);
+  for (let y = 0; y < height; y += 1) {
+    let ink = 0;
+    const base = y * width;
+    for (let x = x0; x < x1; x += 1) ink += mask[base + x];
+    if (ink > fraction * span) candidate[y] = 1;
+  }
+  /*
+   * Thin and across, or not a rule.
+   *
+   * The fraction test alone is not enough: a sheet whose writing fills most of the paper width (very
+   * common on a ruled exam page) produces rows that are >80% ink, and dropping them deleted the
+   * handwriting — measured on a synthetic page, zero lines. What actually distinguishes a table rule
+   * from writing is that it is a row or two thick. So a wide row counts as a rule only when the wide
+   * rows around it do not stack up into something tall enough to be text.
+   */
+  for (let y = 0; y < height; y += 1) {
+    if (!candidate[y]) continue;
+    let start = y;
+    while (start > 0 && candidate[start - 1]) start -= 1;
+    let end = y;
+    while (end < height - 1 && candidate[end + 1]) end += 1;
+    if (end - start + 1 <= maxThickness) for (let row = start; row <= end; row += 1) rules[row] = 1;
+    y = end;
+  }
+  return rules;
+}
+
+/**
  * Boxes around the lines of handwriting, top to bottom, inside the paper only.
  *
  * The threshold is deliberately low. A threshold tuned to "not miss a line" fails the
@@ -151,10 +255,28 @@ export function detectLineBoxes(luminance: Uint8Array | Uint8ClampedArray, width
   // The binding and the page margin are narrow dark strips inside the paper span; scanning
   // from 4% to 92% of the paper width keeps them out without touching the text.
   const paperWidth = paper.x1 - paper.x0;
-  const profile = rowInkProfile(luminance, width, height, {
-    x0: Math.round(paper.x0 + paperWidth * 0.04),
-    x1: Math.round(paper.x0 + paperWidth * 0.92),
-  });
+  /*
+   * Ink, then rules removed from the profile.
+   *
+   * The old profile counted pixels below a fixed luminance. On a photograph that number is
+   * unrelated to the paper, so the count was either zero or everything. Counting against the local
+   * mean instead makes the same profile meaningful on a phone photo, and the rule test then keeps a
+   * table line from joining every row into one block.
+   */
+  const mask = inkMaskFromLocalMean(luminance, width, height);
+  const x0 = Math.round(paper.x0 + paperWidth * 0.04);
+  const x1 = Math.max(x0 + 1, Math.round(paper.x0 + paperWidth * 0.92));
+  // Measured across the paper, not the frame: the dark desk around a photographed page is ink
+  // in the mask, and it would make a rule out of every row if the frame were counted.
+  const rules = ruleRows(mask, width, height, { x0, x1 });
+  const profile = new Float64Array(height);
+  for (let y = 0; y < height; y += 1) {
+    if (rules[y]) continue;
+    let ink = 0;
+    const base = y * width;
+    for (let x = x0; x < x1; x += 1) ink += mask[base + x];
+    profile[y] = ink;
+  }
   const inner: number[] = [];
   for (let y = paper.y0; y < paper.y1; y += 1) inner.push(Math.round(profile[y]));
   if (!inner.length) return [];
@@ -196,8 +318,17 @@ export function detectLineBoxes(luminance: Uint8Array | Uint8ClampedArray, width
 function splitOvergrownBoxes(boxes: LineBox[], profile: Float64Array | number[]): LineBox[] {
   if (boxes.length < 3) return boxes;
   const heights = boxes.map((box) => box.y1 - box.y0).sort((a, b) => a - b);
-  const median = heights[Math.floor(heights.length / 2)];
-  const limit = Math.max(MIN_LINE_HEIGHT * 2, median * 1.7);
+  /*
+   * The reference height is a low percentile, not the median.
+   *
+   * On the operator's ruled photo most boxes were already merged pairs or triples, so the median
+   * (78 px) sat *inside* the merged population and the cut-off derived from it (133 px) spared every
+   * merged box: seven boxes for fourteen lines, with the first spanning 130 px. The quarter
+   * percentile of the same page is 69 px, which is the real single-line height, and a cut-off of
+   * 1.6× that splits the merged ones without touching single lines.
+   */
+  const reference = heights[Math.floor((heights.length - 1) * 0.25)];
+  const limit = Math.max(MIN_LINE_HEIGHT * 2, reference * 1.6);
   const result: LineBox[] = [];
   const queue = [...boxes];
   let guard = 0;
@@ -247,10 +378,21 @@ function splitOvergrownBoxes(boxes: LineBox[], profile: Float64Array | number[])
  * When the page has too few lines to split (a printed sheet), or the lines do not divide
  * evenly, the packer still returns whole-line parts — never a part that starts mid-line.
  */
-export function planLineParts(lineBoxes: LineBox[], page: { width: number; height: number }, options: { budgetPx?: number; maxParts?: number } = {}): LinePart[] {
+export function planLineParts(lineBoxes: LineBox[], page: { width: number; height: number }, options: { budgetPx?: number; maxParts?: number; maxLinesPerPart?: number } = {}): LinePart[] {
   const { width, height } = page;
   const budgetPx = options.budgetPx ?? 1_500_000;
   const maxParts = options.maxParts ?? 6;
+  /*
+   * A part also stops at a handful of lines, and that cap is the whole point of line mode.
+   *
+   * Packing purely by pixel budget looks correct and is not: three of the operator's pages fit
+   * their entire text into one part (888×771 needs 945 px at 840k budget), so the "line" mode sent
+   * back the original photo and gained nothing — the model still saw fourteen lines inside 771 px,
+   * which is 55 px per line. Capping the lines per part makes each line occupy roughly a sixth of
+   * the part's height instead of a fourteenth, and the upscale that follows then spends its pixels
+   * on strokes. `maxParts` still bounds the total, so a booklet cannot explode into images.
+   */
+  const maxLinesPerPart = Math.max(1, options.maxLinesPerPart ?? 6);
   if (!lineBoxes.length || width <= 0 || height <= 0) return [];
 
   // Group the lines into bands of consecutive lines, then cut the groups where the
@@ -269,7 +411,7 @@ export function planLineParts(lineBoxes: LineBox[], page: { width: number; heigh
       continue;
     }
     const mergedHeight = Math.max(current.y1, box.y1) - current.y0;
-    if (mergedHeight > targetHeight) {
+    if (mergedHeight > targetHeight || current.lines >= maxLinesPerPart) {
       groups.push(current);
       current = { y0: box.y0, y1: box.y1, lines: 1 };
     } else {
@@ -294,16 +436,23 @@ export function planLineParts(lineBoxes: LineBox[], page: { width: number; heigh
   }
 
   const kept = groups.filter((group) => group.y1 > group.y0);
-  // A question is not always one line: on the operator's sheet question 2 runs over two
-  // lines, and cutting between them would deliver half a question to one part and half to
-  // the next. So each part reaches one line into its neighbour's territory. The overlap is
-  // small — one line — and the importer already collapses a question that appears twice.
+  /*
+   * A part must not grow into its neighbour. This used to reach one line into the next group so
+   * that a question wrapped over two lines would not be split — but it also moved the part's top
+   * up into the *previous* group, and with a line cap the groups became tall enough that a part
+   * started 25 px above its first line. When the crop is later rebuilt from these bounds, that
+   * overwrite silently discards the lines it just swallowed. The padding already added around every
+   * line (LINE_MARGIN) is the overlap that a wrapped line needs; nothing else is.
+   */
   const overlapped = kept.map((group, index) => {
-    const above = index > 0 ? padded.filter((box) => box.y1 <= group.y0).pop() : undefined;
+    // One line down, never one line up. A question that wraps shares its second line with the
+    // part below, so the reader is never handed half of it; reaching upward as well used to pull
+    // a part's top into the previous group, and the pixels it swallowed were then overwritten by
+    // the part above with no trace in the line count.
     const below = index < kept.length - 1 ? padded.find((box) => box.y0 >= group.y1) : undefined;
     return {
-      y0: Math.max(0, above ? above.y0 : group.y0),
-      y1: Math.min(height, below ? below.y1 : group.y1),
+      y0: Math.max(0, group.y0),
+      y1: Math.min(height, Math.max(group.y1, below ? below.y1 : group.y1)),
       lines: group.lines,
     };
   });

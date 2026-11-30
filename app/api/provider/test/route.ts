@@ -6,7 +6,7 @@ import { kayaBaseUrl, assertKayaHostAllowed } from "@/lib/server/kaya-egress";
 import { isChatCompletionsProvider } from "@/lib/server/provider-traits";
 import { providerFetch, ProviderNetworkError } from "@/lib/server/provider-network";
 import { providerResponseError } from "@/lib/server/provider-models";
-import { gapgptBaseUrl, geminiBaseUrl, openrouterBaseUrl, OPENROUTER_HEADERS, ProviderError } from "@/lib/server/providers";
+import { gapgptBaseUrl, geminiBaseUrl, openrouterBaseUrl, tokenrouterBaseUrl, OPENROUTER_HEADERS, ProviderError } from "@/lib/server/providers";
 import { invalidProviderJsonMessage, isJsonParserErrorMessage, providerErrorHttpStatus } from "@/lib/error-message";
 import { PROVIDER_IDS } from "@/lib/provider-catalog";
 
@@ -57,6 +57,10 @@ export async function POST(request: Request) {
                 : input.provider === "openrouter"
                   // Same rule as every gateway: test the host grading will use.
                   ? `${openrouterBaseUrl(stored.egress)}/chat/completions`
+                : input.provider === "tokenrouter"
+                  // TokenRouter speaks the same Chat Completions contract. Its free model is
+                  // text-only, so this provider's test must not demand a picture.
+                  ? `${tokenrouterBaseUrl(stored.egress)}/chat/completions`
                 : input.provider === "gapgpt"
                   // Same rule as Kaya: test the host the grading request will use,
                   // not a hard-coded default, or a green test proves nothing.
@@ -117,6 +121,17 @@ export async function POST(request: Request) {
                   max_tokens: 16,
                   stream: false,
                 }
+            : input.provider === "tokenrouter"
+              ? {
+                  // The provider's own model list decides whether it can see. A text model is a
+                  // legitimate choice here (it does the language half of reading), so the test
+                  // asks a question only: if the key works, the answer is short and not empty. A
+                  // vision model is additionally asked about a picture below.
+                  model: input.model,
+                  messages: [{ role: "user", content: "فقط OK بنویس." }],
+                  max_tokens: 64,
+                  stream: false,
+                }
             : input.provider === "kaya" || input.provider === "gapgpt"
               ? {
                   // Exercise the same Chat Completions path grading uses, so a
@@ -129,7 +144,7 @@ export async function POST(request: Request) {
               : undefined;
     // The configured host decides where this test is sent, so it passes exactly the
     // same guard grading does: a remote plain-HTTP host is refused either way.
-    if (input.provider === "kaya" || input.provider === "gapgpt" || input.provider === "openrouter") assertKayaHostAllowed(stored.egress);
+    if (input.provider === "kaya" || input.provider === "gapgpt" || input.provider === "openrouter" || input.provider === "tokenrouter") assertKayaHostAllowed(stored.egress);
     const response = await providerFetch(url, {
       method: isChat || isInkling ? "POST" : "GET",
       headers: isInkling
@@ -147,7 +162,7 @@ export async function POST(request: Request) {
       if (!payload.data?.some((item) => item.id === input.model)) {
         return NextResponse.json({ error: "کلید معتبر است اما این مدل در فهرست مدل‌های حساب DeepSeek دیده نمی‌شود." }, { status: 400 });
       }
-    } else if (input.provider === "kaya" || input.provider === "gapgpt" || input.provider === "openrouter") {
+    } else if (input.provider === "kaya" || input.provider === "gapgpt" || input.provider === "openrouter" || input.provider === "tokenrouter") {
       const payload = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
       const content = payload.choices?.[0]?.message?.content;
       const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (part && typeof part === "object" && "text" in part ? String((part as { text?: unknown }).text ?? "") : "")).join("") : "";

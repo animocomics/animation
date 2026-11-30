@@ -2,7 +2,7 @@ import type { ProviderId } from "../types";
 import { FALLBACK_MODEL_OPTIONS, mergeModelOptions, SUPPORTS_ACCOUNT_MODEL_DISCOVERY } from "../provider-catalog";
 import { providerFetch } from "./provider-network";
 import { kayaBaseUrl, type KayaEgressConfig } from "./kaya-egress";
-import { gapgptBaseUrl, geminiBaseUrl, openRouterErrorDetail, openrouterBaseUrl, providerHttpRefusal } from "./providers";
+import { gapgptBaseUrl, geminiBaseUrl, openRouterErrorDetail, openrouterBaseUrl, providerHttpRefusal, tokenrouterBaseUrl } from "./providers";
 import { ProviderError } from "./providers";
 import { isJsonParserErrorMessage } from "../error-message";
 
@@ -45,6 +45,8 @@ const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
   gapgpt: "https://api.gapgpt.app/v1/models",
   // Public catalogue: no key needed, and it carries modalities and price per model.
   openrouter: "https://openrouter.ai/api/v1/models",
+  // Same OpenAI contract: GET /v1/models on the router's host.
+  tokenrouter: "https://api.tokenrouter.com/v1/models",
 };
 
 /** Providers whose discovery URL depends on the operator's configured host. */
@@ -52,6 +54,7 @@ const HOST_DRIVEN_DISCOVERY: Partial<Record<ProviderId, (egress: KayaEgressConfi
   kaya: (egress) => `${kayaBaseUrl(egress)}/chat/completions`,
   gapgpt: (egress) => `${gapgptBaseUrl(egress)}/models`,
   openrouter: (egress) => `${openrouterBaseUrl(egress)}/models`,
+  tokenrouter: (egress) => `${tokenrouterBaseUrl(egress)}/models`,
   gemini: () => `${geminiBaseUrl()}/v1beta/models?pageSize=1000`,
 };
 
@@ -170,6 +173,19 @@ function isGradingCandidate(provider: ProviderId, record: ProviderModelRecord): 
     // It declares no modalities because it is not one model, so it is admitted by name
     // rather than dropped for saying nothing.
     if (id === "openrouter/free") return true;
+    return !/(?:image|imagen|embed|whisper|tts|audio|video|veo|kling|sora|midjourney|rerank|moderation)/i.test(id);
+  }
+  if (provider === "tokenrouter") {
+    /*
+     * Every model, both kinds, on purpose.
+     *
+     * The free DeepSeek model cannot see, and that is not a defect to filter out: it is the
+     * cheapest way to do the language half of reading (which of two candidate words a teacher
+     * would have written), and the operator pairs it with a vision model from the same key for
+     * the picture half. So the list keeps text-only models and marks them, instead of hiding
+     * them and leaving the operator to wonder why the free tier is absent.
+     */
+    if (record.output_modalities?.length && !record.output_modalities.includes("text")) return false;
     return !/(?:image|imagen|embed|whisper|tts|audio|video|veo|kling|sora|midjourney|rerank|moderation)/i.test(id);
   }
   if (provider === "gapgpt") {

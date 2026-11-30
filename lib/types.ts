@@ -1,4 +1,16 @@
-export type ProviderId = "openai" | "gemini" | "deepseek" | "zai" | "minimax" | "inkling" | "mistral" | "kaya" | "gapgpt" | "openrouter";
+export type ProviderId =
+  | "openai"
+  | "gemini"
+  | "deepseek"
+  | "zai"
+  | "minimax"
+  | "inkling"
+  | "mistral"
+  | "kaya"
+  | "gapgpt"
+  | "openrouter"
+  /** TokenRouter (tokenrouter.com): one OpenAI-compatible key for free and paid models. */
+  | "tokenrouter";
 export type UserRole = "admin" | "teacher" | "reviewer";
 
 export interface AuthUser {

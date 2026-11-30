@@ -38,6 +38,10 @@ export const PROVIDER_TRAITS: Record<ProviderId, ProviderTraits> = {
   // Chat Completions contract, and a raw PDF only on providers that support it, so pages
   // are rasterised first — the same rule as every other gateway here.
   openrouter: { chatOnly: true, convertsPdf: true, byteLimit: 24 * MB },
+  // TokenRouter is the same kind of gateway: OpenAI-compatible Chat Completions, no raw PDF on
+  // the chat path. Whether the *selected model* can see is a separate question, answered by
+  // vision-capability.ts, because one key fronts both blind and seeing models.
+  tokenrouter: { chatOnly: true, convertsPdf: true, byteLimit: 24 * MB },
 };
 
 /** True when the provider is reached over Chat Completions rather than Responses. */
