@@ -34,8 +34,28 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..", "..");
-const BASE = (process.env.TOKENROUTER_BASE_URL || "https://api.tokenrouter.com/v1").replace(/\/$/, "");
-const KEY = String(process.env.TOKENROUTER_API_KEY || "").trim();
+
+/**
+ * Which provider to read through.
+ *
+ * TokenRouter is the operator's first choice, but entitlement is per key: a key that can only reach a
+ * text model cannot read a page at all (measured — see `.reads/report/probe-image.txt`). OpenRouter
+ * speaks the same OpenAI contract and has genuinely free vision models, so the same bench runs there
+ * by changing two environment variables and nothing else. Keeping the choice in one place means the
+ * measurement is identical whichever provider pays for it.
+ */
+const PROVIDER = (() => {
+  const index = process.argv.indexOf("--provider");
+  const named = index >= 0 ? String(process.argv[index + 1] || "") : "";
+  if (named) return named.trim().toLowerCase();
+  if (process.env.OPENROUTER_API_KEY) return "openrouter";
+  return "tokenrouter";
+})();
+
+const BASE = (PROVIDER === "openrouter"
+  ? process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
+  : process.env.TOKENROUTER_BASE_URL || "https://api.tokenrouter.com/v1").replace(/\/$/, "");
+const KEY = String((PROVIDER === "openrouter" ? process.env.OPENROUTER_API_KEY : process.env.TOKENROUTER_API_KEY) || "").trim();
 
 /* ── arguments ─────────────────────────────────────────────────────────────────────────────── */
 
@@ -115,7 +135,7 @@ let promptChars = 0;
 let imageCount = 0;
 
 async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
-  if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
+  if (!KEY) throw new Error(`${PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   const content = [{ type: "text", text: user }];
   for (const image of images) {
     content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } });
@@ -138,7 +158,7 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
   const started = Date.now();
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", "X-Title": "Nomreh reading bench" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(180_000),
   });
@@ -179,6 +199,12 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
  * Arabic-script pages, and the free tiers of the same family were the only models the operator
  * reported reading a page correctly).
  */
+/** On a free key, a model that costs nothing beats a better model the key cannot pay for. */
+const FREE_VISION = [
+  /gemini.*flash.*:free$/i, /qwen.*vl.*:free$/i, /llama.*vision.*:free$/i, /mistral.*small.*:free$/i,
+  /:free$/i,
+];
+
 const PREFERRED_VISION = [
   /gemini-2\.5-flash/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
   /qwen.*(?:vl|max|3)/i, /claude.*(?:sonnet|opus|haiku)/i, /gpt-4o/i, /gpt-5/i,
@@ -211,6 +237,15 @@ async function pickVisionModel(models) {
       `this key can only see ${models.length} model(s) — ${models.map((model) => model.id).join(", ")} — and none of them accepts an image. `
       + "Reading a photograph needs a vision model on the same key; a text model cannot be given a page, by design.",
     );
+  }
+  // Free first when the key is free: a 403 halfway through a paid model wastes the operator's run.
+  if (PROVIDER === "openrouter") {
+    const free = seeing.filter((id) => /:free$/i.test(id));
+    for (const pattern of FREE_VISION) {
+      const hit = free.find((id) => pattern.test(id));
+      if (hit) return hit;
+    }
+    if (free.length) return free[0];
   }
   for (const pattern of PREFERRED_VISION) {
     const hit = seeing.find((id) => pattern.test(id));
@@ -541,7 +576,7 @@ async function readPage(file, mode, split) {
 }
 
 async function main() {
-  if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
+  if (!KEY) throw new Error(`${PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   if (!options.images || !options.images.length) throw new Error("--images is required");
   if (!options.visionModel) throw new Error("--vision-model is required (the model that must see the page)");
   if (options.images.length === 1 && /^auto$/i.test(options.images[0])) {
@@ -668,7 +703,8 @@ async function main() {
 function buildReport(results, started, visionFailure) {
   const lines = [];
   lines.push("# خوانش عکس‌ها با TokenRouter", "");
-  lines.push(`- مدل بینایی (خواندن): \`${options.visionModel}\``);
+  lines.push(`- سرویس‌دهنده: \`${PROVIDER}\``);
+  lines.push(`- مدل بینایی (خواندن): \`${options.visionModel || "—"}\``);
   lines.push(`- مدل بازبینی (رایگان، بدون تصویر): ${options.reviewModel ? `\`${options.reviewModel}\`` : "—"}`);
   lines.push(`- حالت‌ها: ${options.modes.map(modeLabel).join(" · ")}`);
   lines.push(`- مدت اجرا: ${Math.round((Date.now() - started) / 1000)} ثانیه · ${requests} درخواست · ${imageCount} تصویر ارسالی`);
