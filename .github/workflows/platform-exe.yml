@@ -42,31 +42,24 @@ jobs:
         with:
           node-version: '22'
 
-      # This repository's dependencies are pinned for Linux in a few places: the canvas binary,
-      # the compiler binary, and the TypeScript distribution, all declared for `os: linux`. npm
-      # refuses those on a Windows runner (EBADENGINE / EBADPLATFORM) — and it is right to.
-      #
-      # So the install is done in two moves. `--ignore-scripts` plus the error tolerance gets
-      # every package that has no platform restriction; the ones that are Linux-only are then
-      # removed from the tree, because a Windows build cannot use them and their absence is what
-      # lets the Windows versions be installed in their place.
+      # Three direct dependencies name a platform: the canvas binary, the esbuild binary and
+      # the TypeScript compiler binary, all declared `os: linux`. npm refuses the whole tree on
+      # Windows because of them, which is correct behaviour, not a bug in npm. The deployed
+      # server is Linux and keeps exactly what it has; this step adapts the runner's checkout
+      # only (see tools/platform-exe/windows-deps.cjs), and prints what it changed.
       - name: Install dependencies for this platform
         shell: bash
         run: |
           set -o pipefail
-          npm ci --no-audit --no-fund --ignore-scripts > install.log 2>&1 || true
-          tail -20 install.log
-          # Linux-only packages: the canvas/sharp binaries are re-resolved below; the compiler
-          # and TypeScript native distributions have Windows builds of their own.
-          node -e "const fs=require('fs');const rm=(p)=>{try{fs.rmSync(p,{recursive:true,force:true})}catch{}};for(const p of ['node_modules/@napi-rs/canvas-linux-x64-gnu','node_modules/@napi-rs/canvas-linux-x64-musl','node_modules/@esbuild/linux-x64','node_modules/@typescript/typescript-linux-x64','node_modules/@img/sharp-linux-x64','node_modules/@img/sharp-libvips-linux-x64','node_modules/@img/sharp-linuxmusl-x64','node_modules/@img/sharp-libvips-linuxmusl-x64'])rm(p)"
-          # The platform's own optional dependencies for Windows, at the versions the lock file
-          # asks for — canvas is what draws the handwriting pads.
-          npm install --no-save --no-audit --no-fund --ignore-scripts @napi-rs/canvas-win32-x64-msvc@0.1.100 > install2.log 2>&1 || (tail -20 install2.log; exit 1)
-          # TypeScript has no Windows native build under that name; a plain TypeScript is what
-          # `next build` type-checks with, and it must not be the Linux binary.
-          npm install --no-save --no-audit --no-fund --ignore-scripts typescript@7.0.2 > install3.log 2>&1 || (tail -20 install3.log; exit 1)
+          if ! node tools/platform-exe/windows-deps.cjs > install.log 2>&1; then
+            echo "==== install.log ===="; tail -60 install.log
+            echo "::error title=install failed::see the log above"
+            exit 1
+          fi
+          grep -v "^│" install.log | tail -8
           node -p "require('@napi-rs/canvas/package.json').version"
           node -p "require('typescript/package.json').version"
+          node -p "require('next/package.json').version"
 
       - name: Install the injector
         shell: bash
