@@ -47,9 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Credentials stay persisted on purpose: the report is pushed to a side branch below, and
+      # without them the push fails with "could not read Username". The token is the run's own,
+      # expires with it, and no secret is written to disk.
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
