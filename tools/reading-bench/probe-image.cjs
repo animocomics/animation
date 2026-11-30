@@ -31,8 +31,8 @@ const IMAGE = arg("image");
 async function run() {
   if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
   if (!MODEL) throw new Error("--model is required");
-  if (!IMAGE || !fs.existsSync(IMAGE)) throw new Error(`--image not found: ${IMAGE}`);
   const textOnly = process.argv.includes("--text-only");
+  if (!textOnly && (!IMAGE || !fs.existsSync(IMAGE))) throw new Error(`--image not found: ${IMAGE}`);
   const data = textOnly ? "" : fs.readFileSync(IMAGE).toString("base64");
   const prompt = "این تصویر چه می‌گوید؟ متن داخل تصویر را عیناً بازنویسی کن. اگر تصویر را نمی‌بینی، فقط بنویس: تصویر را نمی‌بینم.";
   const body = {
@@ -67,7 +67,7 @@ async function run() {
     });
   } catch { /* keep the raw text */ }
   console.log(`model: ${MODEL}`);
-  console.log(`image: ${path.basename(IMAGE)} (${fs.statSync(IMAGE).size} bytes)`);
+  console.log(`image: ${textOnly ? "(none, text only)" : `${path.basename(IMAGE)} (${fs.statSync(IMAGE).size} bytes)`}`);
   console.log(`HTTP ${response.status} in ${Date.now() - started} ms`);
   console.log(summary);
   // The answer is only meaningful if read by a human, so the exit code reflects transport only.
