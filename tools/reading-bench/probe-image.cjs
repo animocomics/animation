@@ -32,16 +32,18 @@ async function run() {
   if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
   if (!MODEL) throw new Error("--model is required");
   if (!IMAGE || !fs.existsSync(IMAGE)) throw new Error(`--image not found: ${IMAGE}`);
-  const data = fs.readFileSync(IMAGE).toString("base64");
+  const textOnly = process.argv.includes("--text-only");
+  const data = textOnly ? "" : fs.readFileSync(IMAGE).toString("base64");
   const prompt = "این تصویر چه می‌گوید؟ متن داخل تصویر را عیناً بازنویسی کن. اگر تصویر را نمی‌بینی، فقط بنویس: تصویر را نمی‌بینم.";
   const body = {
     model: MODEL,
-    max_tokens: 800,
+    // Room for the thinking and the answer: the free model is a reasoning model and spent a 800-token
+    // budget entirely on thinking, returning an empty answer with finish_reason "length".
+    max_tokens: Number(arg("max-tokens", "4000")),
     temperature: 0,
-    messages: [{ role: "user", content: [
-      { type: "text", text: prompt },
-      { type: "image_url", image_url: { url: `data:image/jpeg;base64,${data}` } },
-    ] }],
+    messages: [{ role: "user", content: data
+      ? [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${data}` } }]
+      : prompt }],
   };
   const started = Date.now();
   const response = await fetch(`${BASE}/chat/completions`, {

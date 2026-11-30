@@ -148,8 +148,12 @@ jobs:
           : > probe-image.txt
           for model in "deepseek/deepseek-v4.1-flash-1017-free" "deepseek/deepseek-v4.1-flash" "qwen/qwen3-vl-plus" "gemini-2.5-flash"; do
             echo "=== $model ===" >> probe-image.txt
-            node tools/reading-bench/probe-image.cjs --model "$model" --image ".reads/357025_274.jpg" >> probe-image.txt 2>&1 || true
+            node tools/reading-bench/probe-image.cjs --model "$model" --image ".reads/357025_274.jpg" --max-tokens 4000 >> probe-image.txt 2>&1 || true
           done
+          # And the same model with text only, so the token counts can be compared: if the image were
+          # really tokenised, the picture request would cost far more input tokens than the text one.
+          echo "=== deepseek/deepseek-v4.1-flash-1017-free (text only, no image) ===" >> probe-image.txt
+          node tools/reading-bench/probe-image.cjs --model "deepseek/deepseek-v4.1-flash-1017-free" --text-only --max-tokens 200 >> probe-image.txt 2>&1 || true
           {
             echo "### پاسخ مدل متنی به یک تصویر واقعی"
             echo '```'
