@@ -1,0 +1,568 @@
+#!/usr/bin/env node
+"use strict";
+/**
+ * Read the operator's three photographs with their own TokenRouter key, in several modes, and
+ * report every reading side by side.
+ *
+ * Why this is a script and not a request from the app: the sandbox that builds this code has no
+ * route to any AI vendor (only GitHub is reachable), and the browser preview runs far away from the
+ * operator's machine. The place that can reach both the vendor and the files is a runner. So the
+ * bench runs there, uses the app's *own* splitting code (`lib/server/pdf-vision.ts`,
+ * `lib/server/line-parts.ts`) so what is measured is the real pipeline and not a copy of it, and
+ * writes one Persian report.
+ *
+ * What it does, per page:
+ *   mode A  whole page, one request          — the old behaviour, kept as the baseline
+ *   mode B  six equal bands                  — no ink analysis at all
+ *   mode C  line crops from the app's splitter — the mode this repository argues for
+ *   mode D  line crops, 4× upscaled, sharpened — same pixels, more of them for the model
+ *
+ * And then two passes that cost nothing on the free tier:
+ *   vocabulary check  every reading against data/lexicon/fa-words.txt (100,807 words)
+ *   free review       the free text model is shown the reading and the unknown words, and asked
+ *                     which ones the teacher most likely wrote. It never sees an image, so it
+ *                     cannot invent one — it only edits words that are already there.
+ *
+ * Usage:
+ *   node tools/reading-bench/live-reading.cjs --images .reads/a.jpg,.reads/b.jpg \
+ *        --vision-model "gemini-2.5-flash" --review-model "deepseek/deepseek-v4.1-flash-1017-free" \
+ *        --modes A,B,C,D --out report.md
+ *
+ * The key is read from TOKENROUTER_API_KEY and is never printed, logged, or written to the report.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ROOT = path.join(__dirname, "..", "..");
+const BASE = (process.env.TOKENROUTER_BASE_URL || "https://api.tokenrouter.com/v1").replace(/\/$/, "");
+const KEY = String(process.env.TOKENROUTER_API_KEY || "").trim();
+
+/* ── arguments ─────────────────────────────────────────────────────────────────────────────── */
+
+function args(argv) {
+  const out = { modes: ["A", "B", "C", "D"], out: "" };
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (!flag.startsWith("--")) continue;
+    const name = flag.slice(2);
+    const value = argv[index + 1];
+    if (name === "images") out.images = String(value).split(",").map((item) => item.trim()).filter(Boolean);
+    else if (name === "modes") out.modes = String(value).toUpperCase().split(",").map((item) => item.trim()).filter(Boolean);
+    else if (name === "vision-model") out.visionModel = value;
+    else if (name === "review-model") out.reviewModel = value;
+    else if (name === "out") out.out = value;
+    else if (name === "max-tokens") out.maxTokens = Number(value);
+    index += 1;
+  }
+  return out;
+}
+
+const options = args(process.argv.slice(2));
+
+/* ── prompt ───────────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * The reading prompt, written for a *weak* model.
+ *
+ * This is the part that decides whether a cheap model can do the job. A strong model tolerates a
+ * vague instruction — "read this" — because it can guess the register, the page type, and the
+ * handwriting conventions. A weak one cannot, and it fills every gap with fluent nonsense. So the
+ * prompt removes every choice it can:
+ *
+ *   - the page type is stated (exam / essay / worksheet) instead of inferred;
+ *   - the line is the unit, because Persian joins most letters and a cropped line is the largest
+ *     span that is guaranteed to be a complete thought on these pages;
+ *   - Persian digits are required, since a model that writes «4» for «۴» fails a numeric answer;
+ *   - uncertainty has a notation (`؟`) and illegibility has a word (`ناخوانا`), so "I don't know"
+ *     is cheaper to write than a guess — the failure mode that costs marks;
+ *   - the answer is one line per source line, in order, with nothing added: no explanation, no
+ *     translation, no headings. Every extra sentence is a chance to drift.
+ */
+const READING_SYSTEM = [
+  "تو فقط دست‌خط فارسی را می‌خوانی و بازنویسی می‌کنی.",
+  "قواعد:",
+  "۱) عین چیزی را که می‌بینی بنویس؛ چیزی از خودت اضافه، ترجمه، یا کامل نکن.",
+  "۲) هر خط تصویر را در یک خط جدا بنویس، به همان ترتیبی که در تصویر است.",
+  "۳) اعداد را با رقم فارسی بنویس (۰۱۲۳۴۵۶۷۸۹).",
+  "۴) واژه‌ای که مطمئن نیستی، همان‌طور که می‌بینی بنویس و بعد از آن علامت «؟» بگذار.",
+  "۵) بخشی که اصلاً خوانده نمی‌شود را با «ناخوانا» جای‌گذاری کن؛ حدس نزن.",
+  "۶) فهرست، توضیح، یا مقدمه ننویس. فقط متن.",
+].join("\n");
+
+const PAGE_HINTS = [
+  { match: /0fbceb/i, hint: "این برگهٔ امتحان «تفکر و سواد رسانه‌ای» است: چند پرسش شماره‌دار، یک جدول، و روی بعضی جمله‌ها خط خورده است. خط‌خورده‌ها را نخوان." },
+  { match: /233405/i, hint: "این برگهٔ امتحان کامپیوتر است: پرسش شماره‌دار، پاسخ‌های کوتاه، و یک نمودار جعبه‌ای. متن داخل جعبه‌ها را هم بخوان." },
+  { match: /357025/i, hint: "این برگه انشای دست‌نویس است: چند بیت شعر و چند جملهٔ منثور، پشت سر هم و بدون شماره." },
+];
+
+function hintFor(file) {
+  const found = PAGE_HINTS.find((entry) => entry.match.test(path.basename(file)));
+  return found ? found.hint : "";
+}
+
+const REVIEW_SYSTEM = [
+  "تو ویراستار خوانش دست‌خط فارسی هستی.",
+  "به تو خوانش یک برگه و فهرست واژه‌هایی داده می‌شود که در واژه‌نامهٔ فارسی نیستند.",
+  "برای هر واژهٔ ناشناس، اگر با توجه به بافت جمله قطعاً واژهٔ دیگری منظور بوده، اصلاح را بده.",
+  "اگر مطمئن نیستی، آن واژه را رها کن؛ خوانش را بازنویسی نکن و جملهٔ تازه نساز.",
+  "فقط JSON بده: {\"fixes\":[{\"from\":\"...\",\"to\":\"...\",\"why\":\"...\",\"confidence\":0.0}]}",
+].join("\n");
+
+/* ── provider call ────────────────────────────────────────────────────────────────────────── */
+
+let requests = 0;
+let promptChars = 0;
+let imageCount = 0;
+
+async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
+  if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
+  const content = [{ type: "text", text: user }];
+  for (const image of images) {
+    content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } });
+  }
+  const body = {
+    model,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content },
+    ],
+    // A generous ceiling on purpose: a truncated answer is silently wrong, and the usual cause of a
+    // "the model reads badly" report is a 512-token cap cutting the page in half.
+    max_tokens: maxTokens,
+    temperature: 0,
+    stream: false,
+  };
+  requests += 1;
+  promptChars += user.length + system.length;
+  imageCount += images.length;
+  const started = Date.now();
+  const response = await fetch(`${BASE}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(180_000),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`${model} → HTTP ${response.status}: ${text.slice(0, 400).replace(KEY, "[key]")}`);
+  }
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error(`${model} returned non-JSON: ${text.slice(0, 300)}`);
+  }
+  const choice = payload.choices && payload.choices[0];
+  const message = (choice && choice.message) || {};
+  let answer = "";
+  if (typeof message.content === "string") answer = message.content;
+  else if (Array.isArray(message.content)) answer = message.content.map((part) => (part && part.text) || "").join("");
+  // Reasoning models put the answer in `reasoning_content` and the content may be empty.
+  if (!answer.trim() && typeof message.reasoning_content === "string") answer = message.reasoning_content;
+  return {
+    answer: answer.trim(),
+    ms: Date.now() - started,
+    finish: choice && choice.finish_reason,
+    usage: payload.usage || {},
+  };
+}
+
+/* ── the app's own segmentation ───────────────────────────────────────────────────────────── */
+
+async function loadSplitter() {
+  const tsx = path.join(ROOT, "node_modules", ".bin", "tsx");
+  if (!fs.existsSync(tsx)) throw new Error("tsx is not installed (npm install)");
+  // A small TypeScript shim imports the app's modules and returns crops as base64, so the bench and
+  // the product cannot drift apart: if the splitter changes, this changes with it.
+  const shim = path.join(ROOT, ".reads", `.split-${process.pid}.mts`);
+  const report = path.join(ROOT, ".reads", `.split-${process.pid}.json`);
+  fs.writeFileSync(shim, `
+import fs from "node:fs";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
+import { splitLargeImages } from ${JSON.stringify(path.join(ROOT, "lib/server/pdf-vision.ts"))};
+import { planImageParts } from ${JSON.stringify(path.join(ROOT, "lib/server/image-parts.ts"))};
+
+const images: string[] = ${JSON.stringify(options.images)};
+const out: Record<string, unknown> = {};
+for (const file of images) {
+  const bytes = fs.readFileSync(file);
+  const page = await loadImage(bytes);
+  const entry: Record<string, unknown> = { width: page.width, height: page.height };
+
+  // Mode C: the app's real splitter, unchanged.
+  const parts = await splitLargeImages(
+    [{ id: "f", name: file.split("/").pop() as string, type: "image/jpeg", sizeBytes: bytes.length, data: bytes.toString("base64") }],
+    undefined, 6, 24,
+  );
+  entry.lineParts = parts.map((part: { name: string; data: string }) => ({ name: part.name, data: part.data }));
+
+  // Mode B: six equal bands, deliberately dumb, as the control.
+  const bands = planImageParts(page.width, page.height, { maxParts: 6 });
+  const bandCrops: Array<{ name: string; data: string }> = [];
+  for (const band of bands) {
+    const canvas = createCanvas(page.width, band.height);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, page.width, band.height);
+    context.drawImage(page, 0, band.y0, page.width, band.height, 0, 0, page.width, band.height);
+    bandCrops.push({ name: "band-" + band.index, data: canvas.toBuffer("image/jpeg", 90).toString("base64") });
+  }
+  entry.bands = bandCrops;
+
+  // Mode D: every line part kept legible but upscaled 2x more, with a contrast stretch, so a weak
+  // model gets strokes instead of grey texture. This is the cheapest real improvement available.
+  const sharpParts: Array<{ name: string; data: string }> = [];
+  for (const part of parts as Array<{ name: string; data: string }>) {
+    const image = await loadImage(Buffer.from(part.data, "base64"));
+    const factor = 2;
+    const canvas = createCanvas(image.width * factor, image.height * factor);
+    const context = canvas.getContext("2d");
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, 0, 0, image.width * factor, image.height * factor);
+    const data = context.getImageData(0, 0, image.width * factor, image.height * factor);
+    // A gentle S-curve: paper goes to white, ink goes to black, and the grey in between — which is
+    // where a faint pencil stroke lives — is pushed to one side or the other.
+    for (let index = 0; index < data.data.length; index += 4) {
+      for (let channel = 0; channel < 3; channel += 1) {
+        const value = data.data[index + channel] / 255;
+        const curved = Math.min(1, Math.max(0, (value - 0.5) * 1.55 + 0.5));
+        data.data[index + channel] = Math.round(curved * 255);
+      }
+    }
+    context.putImageData(data, 0, 0);
+    sharpParts.push({ name: part.name.replace(/\\.jpg$/, "") + "-sharp", data: canvas.toBuffer("image/jpeg", 92).toString("base64") });
+  }
+  entry.sharpParts = sharpParts;
+  out[file] = entry;
+}
+fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify(out));
+process.exit(0);
+`);
+  const { spawn } = require("node:child_process");
+  const run = spawn(tsx, [shim], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "test" } });
+  let stderr = "";
+  run.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+  await new Promise((resolve, reject) => {
+    run.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`splitter exited ${code}: ${stderr.slice(-500)}`))));
+  });
+  const result = JSON.parse(fs.readFileSync(report, "utf8"));
+  fs.rmSync(shim, { force: true });
+  fs.rmSync(report, { force: true });
+  return result;
+}
+
+async function wholePage(file) {
+  const bytes = fs.readFileSync(file);
+  const tsx = path.join(ROOT, "node_modules", ".bin", "tsx");
+  const shim = path.join(ROOT, ".reads", `.page-${process.pid}.mts`);
+  const report = path.join(ROOT, ".reads", `.page-${process.pid}.json`);
+  fs.writeFileSync(shim, `
+import fs from "node:fs";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
+const bytes = fs.readFileSync(${JSON.stringify(path.resolve(file))});
+const image = await loadImage(bytes);
+// 1568 px is the long edge a vision model keeps; sending 888 px stretched small wastes detail, and
+// sending 4000 px is downsampled anyway. This is the honest maximum for a single-image request.
+const scale = Math.min(3, 1568 / Math.max(image.width, image.height));
+const canvas = createCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+const context = canvas.getContext("2d");
+context.imageSmoothingQuality = "high";
+context.drawImage(image, 0, 0, canvas.width, canvas.height);
+fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ width: canvas.width, height: canvas.height, data: canvas.toBuffer("image/jpeg", 90).toString("base64") }));
+process.exit(0);
+`);
+  const { spawn } = require("node:child_process");
+  const run = spawn(tsx, [shim], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  await new Promise((resolve, reject) => run.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`page prep exited ${code}`)))));
+  const page = JSON.parse(fs.readFileSync(report, "utf8"));
+  fs.rmSync(shim, { force: true });
+  fs.rmSync(report, { force: true });
+  return page;
+}
+
+/* ── vocabulary ───────────────────────────────────────────────────────────────────────────── */
+
+let lexicon;
+function loadLexicon() {
+  if (lexicon) return lexicon;
+  const file = path.join(ROOT, "data/lexicon/fa-words.txt");
+  const words = new Set();
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const word = normalise(line.trim());
+    if (word) words.add(word);
+  }
+  lexicon = words;
+  return lexicon;
+}
+
+/** The same normalisation the app uses: Arabic yeh/kaf to Persian, and the zero-width joiner kept. */
+function normalise(value) {
+  return String(value || "")
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[٠-٩]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])
+    .replace(/[«»"'“”،؛.,:()\[\]]/g, "")
+    .replace(/\u200c/g, "\u200c")
+    .trim();
+}
+
+function unknownWords(reading) {
+  const words = loadLexicon();
+  const seen = new Map();
+  for (const raw of reading.split(/[\s\u200c]+/)) {
+    const word = normalise(raw);
+    if (!word || word.length < 2) continue;
+    if (/^[۰-۹]+$/.test(word)) continue;
+    if (words.has(word)) continue;
+    if (words.has(word.replace(/\u200c/g, ""))) continue;
+    seen.set(word, (seen.get(word) || 0) + 1);
+  }
+  return [...seen.keys()];
+}
+
+function editDistance(a, b, limit = 2) {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
+      if (current[j] < best) best = current[j];
+    }
+    if (best > limit) return limit + 1;
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+function suggestions(word) {
+  const words = loadLexicon();
+  const hits = [];
+  // Only nearby spellings: a broader search over 100k words per unknown word would dominate runtime.
+  for (const candidate of words) {
+    if (Math.abs(candidate.length - word.length) > 1) continue;
+    const distance = editDistance(word, candidate, 1);
+    if (distance <= 1) hits.push(candidate);
+    if (hits.length >= 4) break;
+  }
+  return hits;
+}
+
+/* ── scoring ──────────────────────────────────────────────────────────────────────────────── */
+
+function tokens(reading) {
+  return reading.split(/\s+/).map(normalise).filter(Boolean);
+}
+
+/** How much two readings of the same page agree — the only ground truth available without a keyholder. */
+function agreement(a, b) {
+  const left = tokens(a);
+  const right = tokens(b);
+  if (!left.length || !right.length) return 0;
+  const counts = new Map();
+  for (const token of left) counts.set(token, (counts.get(token) || 0) + 1);
+  let same = 0;
+  for (const token of right) {
+    const count = counts.get(token) || 0;
+    if (count > 0) { same += 1; counts.set(token, count - 1); }
+  }
+  return Math.round((2 * same) / (left.length + right.length) * 1000) / 10;
+}
+
+function plausibility(reading) {
+  const words = tokens(reading);
+  if (!words.length) return 0;
+  const dictionary = loadLexicon();
+  const known = words.filter((word) => dictionary.has(word) || dictionary.has(word.replace(/\u200c/g, "")) || /^[۰-۹]+$/.test(word)).length;
+  return Math.round((known / words.length) * 1000) / 10;
+}
+
+/* ── the run ──────────────────────────────────────────────────────────────────────────────── */
+
+function modeLabel(mode) {
+  return {
+    A: "الف) کل برگه در یک درخواست",
+    B: "ب) شش نوار افقی مساوی",
+    C: "ج) خط‌به‌خط با برشگر برنامه",
+    D: "د) خط‌به‌خط + بزرگ‌نمایی و کنتراست",
+  }[mode] || mode;
+}
+
+async function readPage(file, mode, split) {
+  const hint = hintFor(file);
+  const instruction = `${hint}\n\nمتن این تصویر را بخوان و بازنویسی کن.`.trim();
+  if (mode === "A") {
+    const page = await wholePage(file);
+    const result = await chat({ model: options.visionModel, system: READING_SYSTEM, user: instruction, images: [page.data], maxTokens: options.maxTokens || 2048 });
+    return { ...result, crops: 1, note: `${page.width}×${page.height}` };
+  }
+  if (mode === "B") {
+    const crops = split[file].bands;
+    const pieces = [];
+    for (const crop of crops) {
+      const result = await chat({
+        model: options.visionModel,
+        system: READING_SYSTEM,
+        user: `${hint}\n\nاین نوار ${crops.length} نوار یک برگه است. فقط متن همین نوار را بخوان.`.trim(),
+        images: [crop.data],
+        maxTokens: 1024,
+      });
+      pieces.push(result.answer);
+    }
+    return { answer: pieces.filter(Boolean).join("\n"), ms: 0, crops: crops.length, note: `${crops.length} نوار` };
+  }
+  const source = mode === "D" ? split[file].sharpParts : split[file].lineParts;
+  const pieces = [];
+  let total = 0;
+  for (const crop of source) {
+    const result = await chat({
+      model: options.visionModel,
+      system: READING_SYSTEM,
+      user: `${hint}\n\nاین تصویر بخشی از یک برگه است، چند خط پشت سر هم. فقط متن همین بخش را بخوان.`.trim(),
+      images: [crop.data],
+      maxTokens: 1024,
+    });
+    total += result.ms;
+    pieces.push(result.answer);
+  }
+  return { answer: pieces.filter(Boolean).join("\n"), ms: total, crops: source.length, note: `${source.length} بخش` };
+}
+
+async function main() {
+  if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
+  if (!options.images || !options.images.length) throw new Error("--images is required");
+  if (!options.visionModel) throw new Error("--vision-model is required (the model that must see the page)");
+  const missing = options.images.filter((file) => !fs.existsSync(file));
+  if (missing.length) throw new Error(`missing files: ${missing.join(", ")}`);
+
+  const started = Date.now();
+  const split = await loadSplitter();
+  const results = [];
+  for (const file of options.images) {
+    const page = { file, title: path.basename(file), modes: {} };
+    for (const mode of options.modes) {
+      let entry;
+      try {
+        const result = await readPage(file, mode, split);
+        entry = {
+          mode,
+          answer: result.answer,
+          crops: result.crops,
+          note: result.note,
+          ms: result.ms,
+          unknown: unknownWords(result.answer),
+          plausible: plausibility(result.answer),
+        };
+        if (entry.unknown.length) {
+          // Suggestions are evidence for the reviewer, not a correction: a word one edit from a
+          // dictionary word may be a perfectly good handwritten word the lexicon lacks.
+          entry.hints = Object.fromEntries(entry.unknown.slice(0, 25).map((word) => [word, suggestions(word)]));
+        }
+        if (options.reviewModel && result.answer) {
+          try {
+            const review = await chat({
+              model: options.reviewModel,
+              system: REVIEW_SYSTEM,
+              user: JSON.stringify({ reading: result.answer, unknown: entry.unknown.slice(0, 40), hints: entry.hints || {} }),
+              images: [],
+              maxTokens: 1200,
+            });
+            entry.reviewRaw = review.answer;
+            entry.reviewMs = review.ms;
+            const match = review.answer.match(/\{[\s\S]*\}/);
+            if (match) {
+              const parsed = JSON.parse(match[0]);
+              entry.fixes = Array.isArray(parsed.fixes) ? parsed.fixes : [];
+            }
+          } catch (error) {
+            entry.reviewError = String(error.message || error).slice(0, 300);
+          }
+        }
+      } catch (error) {
+        entry = { mode, error: String(error.message || error).slice(0, 500), unknown: [], plausible: 0 };
+      }
+      page.modes[mode] = entry;
+      process.stderr.write(`  ${path.basename(file)} · ${mode} · ${entry.error ? `FAILED ${entry.error.slice(0, 80)}` : `${entry.answer.split("\n").length} lines, ${entry.plausible}% known words`}\n`);
+    }
+    // Cross-reading agreement: the modes disagreeing with each other is itself the finding, because
+    // two independent passes that differ on a word mean that word is not really read.
+    const ok = options.modes.filter((mode) => page.modes[mode] && !page.modes[mode].error && page.modes[mode].answer);
+    page.agreement = {};
+    for (let i = 0; i < ok.length; i += 1) {
+      for (let j = i + 1; j < ok.length; j += 1) {
+        page.agreement[`${ok[i]}~${ok[j]}`] = agreement(page.modes[ok[i]].answer, page.modes[ok[j]].answer);
+      }
+    }
+    results.push(page);
+  }
+
+  const report = buildReport(results, started);
+  if (options.out) {
+    fs.mkdirSync(path.dirname(options.out), { recursive: true });
+    fs.writeFileSync(options.out, report);
+    process.stderr.write(`\nreport: ${options.out}\n`);
+  } else {
+    process.stdout.write(report);
+  }
+}
+
+/**
+ * The report is Persian and written for the operator, not for a log server: each mode gets its
+ * reading verbatim, the two numbers that mean something (share of dictionary words, agreement with
+ * the other modes), and the reviewer's corrections listed separately so nothing is silently fixed.
+ */
+function buildReport(results, started) {
+  const lines = [];
+  lines.push("# خوانش عکس‌ها با TokenRouter", "");
+  lines.push(`- مدل بینایی (خواندن): \`${options.visionModel}\``);
+  lines.push(`- مدل بازبینی (رایگان، بدون تصویر): ${options.reviewModel ? `\`${options.reviewModel}\`` : "—"}`);
+  lines.push(`- حالت‌ها: ${options.modes.map(modeLabel).join(" · ")}`);
+  lines.push(`- مدت اجرا: ${Math.round((Date.now() - started) / 1000)} ثانیه · ${requests} درخواست · ${imageCount} تصویر ارسالی`);
+  lines.push("");
+  lines.push("> عدد «واژه‌های شناخته‌شده» درصد واژه‌هایی است که در واژه‌نامهٔ ۱۰۰٫۸۰۷ واژه‌ای فارسی هست. خوانشی که واژهٔ ساختگی زیاد دارد، خوانش نیست.");
+  lines.push("> عدد «توافق» درصد هم‌خوانی دو حالت مستقل است؛ جایی که حالت‌ها اختلاف دارند، آن واژه واقعاً خوانده نشده.");
+  lines.push("");
+  for (const page of results) {
+    lines.push(`## ${page.title}`, "");
+    const modes = Object.values(page.modes);
+    lines.push("| حالت | بخش‌ها | خط | واژهٔ ناشناس | واژه‌های شناخته‌شده |");
+    lines.push("|---|---|---|---|---|");
+    for (const entry of modes) {
+      if (entry.error) {
+        lines.push(`| ${modeLabel(entry.mode)} | — | — | — | خطا: ${entry.error.slice(0, 120)} |`);
+        continue;
+      }
+      lines.push(`| ${modeLabel(entry.mode)} | ${entry.crops} | ${entry.answer.split("\n").filter(Boolean).length} | ${entry.unknown.length} | ${entry.plausible}٪ |`);
+    }
+    lines.push("");
+    if (Object.keys(page.agreement).length) {
+      lines.push(`توافق حالت‌ها: ${Object.entries(page.agreement).map(([pair, value]) => `${pair} = ${value}٪`).join(" · ")}`, "");
+    }
+    for (const entry of modes) {
+      lines.push(`### ${modeLabel(entry.mode)}`, "");
+      if (entry.error) {
+        lines.push("```", entry.error, "```", "");
+        continue;
+      }
+      lines.push("```", entry.answer || "(خالی)", "```", "");
+      if (entry.unknown.length) lines.push(`واژه‌های ناشناس: ${entry.unknown.slice(0, 40).join("، ")}`, "");
+      if (entry.fixes && entry.fixes.length) {
+        lines.push("اصلاح‌های پیشنهادی بازبین (اعمال نشده‌اند):", "");
+        for (const fix of entry.fixes.slice(0, 40)) {
+          lines.push(`- «${fix.from}» → «${fix.to}»${fix.why ? ` — ${String(fix.why).slice(0, 120)}` : ""}${fix.confidence !== undefined ? ` (${fix.confidence})` : ""}`);
+        }
+        lines.push("");
+      }
+      if (entry.reviewError) lines.push(`بازبین خطا داد: ${entry.reviewError}`, "");
+    }
+  }
+  return lines.join("\n");
+}
+
+main().catch((error) => {
+  process.stderr.write(`\n${String(error.message || error)}\n`);
+  process.exit(1);
+});

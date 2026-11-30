@@ -1,0 +1,112 @@
+name: Read the three photographs (live, TokenRouter)
+
+# This workflow exists because the code sandbox cannot reach any AI vendor: only GitHub is
+# reachable from it. GitHub's own runners can reach the vendor, so the bench runs here, with the
+# operator's key taken from a secret and never printed.
+#
+# It is manual on purpose (workflow_dispatch): it spends the operator's quota, and the report is
+# something a person asks for, not something a push triggers overnight.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vision_model:
+        description: "Model that reads the page image (must see images)"
+        required: true
+        default: "gemini-2.5-flash"
+      review_model:
+        description: "Free text model that reviews the words (no image is sent to it)"
+        required: true
+        default: "deepseek/deepseek-v4.1-flash-1017-free"
+      modes:
+        description: "Modes: A whole page, B equal bands, C line crops, D line crops upscaled"
+        required: true
+        default: "A,B,C,D"
+      images:
+        description: "Comma-separated image paths in the repository"
+        required: true
+        default: ".reads/0fbceb1c5fee45358cf3f8228ab54129.jpg,.reads/233405_300.jpg,.reads/357025_274.jpg"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reading-bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Confirm the key is present (never printing it)
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKENROUTER_API_KEY:-}" ]; then
+            echo "::error::The repository secret TOKENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          echo "key present, length ${#TOKENROUTER_API_KEY} characters"
+
+      - name: List the models this key can see
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 60 \
+            -H "Authorization: Bearer $TOKENROUTER_API_KEY" \
+            https://api.tokenrouter.com/v1/models -o models.json
+          node -e '
+            const list = JSON.parse(require("node:fs").readFileSync("models.json", "utf8")).data || [];
+            const ids = list.map((m) => m.id);
+            console.log(`models visible: ${ids.length}`);
+            for (const id of ids.filter((id) => /gemini|claude|qwen|kimi|gpt|glm|pixtral|mistral|lama|deepseek/i.test(id)).slice(0, 60)) console.log("  " + id);
+            require("node:fs").writeFileSync("models.txt", ids.join("\n"));
+          '
+
+      - name: Read the pages in every mode
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          node tools/reading-bench/live-reading.cjs \
+            --images "${{ inputs.images }}" \
+            --vision-model "${{ inputs.vision_model }}" \
+            --review-model "${{ inputs.review_model }}" \
+            --modes "${{ inputs.modes }}" \
+            --out report.md
+
+      - name: Put the report on the run page and keep it as an artifact
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f report.md ]; then
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reading-report
+          path: |
+            report.md
+            models.txt
+          if-no-files-found: warn
