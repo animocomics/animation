@@ -71,7 +71,14 @@ function startStub() {
         const withImage = body.includes("image_url");
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({
-          choices: [{ message: { content: withImage ? '{"lines":[{"text":"ضمان","confident":true}]}' : "OK" } }],
+          choices: [{ message: { content: withImage
+            ? '{"lines":[{"text":"ضمان","confident":true}]}'
+            : (body.includes("labels") ? JSON.stringify({ labels: [
+                { id: "test:3", word: "ضمان", sentence: false },
+                { id: "test:1", word: "قققق", sentence: false },
+                { id: "test:2", word: "یک جمله کامل", sentence: false },
+                { id: "no-such-row", word: "با", sentence: false },
+              ] }) : "OK") } }],
           usage: { prompt_tokens: withImage ? 2612 : 9, completion_tokens: 12 },
         }));
       }
@@ -163,9 +170,22 @@ async function main() {
     const emptyMatch = await request("POST", "/api/handwriting/match", {}, cookie);
     check("matcher refuses an empty request with a reason", emptyMatch.status === 400 && Boolean(emptyMatch.json && emptyMatch.json.error));
 
+    // The model proposes four labels; only one can survive the checks. This is the whole
+    // point of the round: a proposal is a decision, and a decision the code cannot verify
+    // must change nothing.
+    const agent = await request("POST", "/api/agent/round", {}, cookie);
+    check("model round runs and reports tokens", Boolean(agent.json && agent.json.tokens >= 1), agent.json ? `tokens ${agent.json.tokens}` : agent.text.slice(0, 80));
+    check("only the vocabulary-checked label is accepted", Boolean(agent.json && agent.json.accepted === 1), agent.json ? `accepted ${agent.json.accepted}, rejected ${agent.json.rejected}` : "");
+    const stored = require("fs").readFileSync(path.join(DATA, "handwriting", "samples.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const relabelled = stored.filter((s) => s.by === "model");
+    check("the accepted label is written to the store", relabelled.length === 1 && relabelled[0].word === "ضمان", JSON.stringify(relabelled.map((s) => s.word)));
+    const agentLog = require("fs").readFileSync(path.join(DATA, "handwriting", "agent-log.jsonl"), "utf8").trim().split("\n");
+    check("the change is written down with the word it replaced", agentLog.length === 1 && agentLog[0].includes('"from"'), agentLog[0] ? agentLog[0].slice(0, 80) : "no log");
+
     const pageHtml = await request("GET", "/", undefined, cookie);
     check("panel is served to a logged-in session", pageHtml.status === 200 && pageHtml.text.includes("آزمایشگاه دستخط"));
     check("panel states the measured accuracy, not a promise", pageHtml.text.includes("۱۹٪") && pageHtml.text.includes("۴۲۰ واژه"));
+    check("panel offers the model as a researcher and says it spends tokens", pageHtml.text.includes("مدل خودش ریسرچ کند") && pageHtml.text.includes("توکن مصرف می‌کند"));
 
     const logout = await request("POST", "/api/logout", {}, cookie);
     const afterLogout = await request("GET", "/api/state", undefined, cookie);

@@ -288,6 +288,18 @@ export function parseGroundTruth(xml: string): Map<string, string[]> {
     const lineRe = /<line>([^<]*)<\/line>/g;
     let line: RegExpExecArray | null;
     while ((line = lineRe.exec(match[2]))) lines.push(line[1].trim());
+    // A WordGroup document is one `<line>` per word. A Text document has no `<line>` at all:
+    // it carries one `<content>` sentence, whose words are the paragraph on the pad. Reading
+    // only `<line>` gave Text pads an empty text, and the crawler then attached those pads'
+    // rows to whatever word the previous pad had left behind.
+    if (!lines.length) {
+      const content = /<content>([\s\S]*?)<\/content>/.exec(match[2]);
+      if (content) {
+        for (const word of content[1].replace(/\s+/g, " ").trim().split(" ")) {
+          if (word) lines.push(word);
+        }
+      }
+    }
     byId.set(match[1], lines);
   }
   return byId;

@@ -254,6 +254,54 @@ function wordDescriptor(strokes, count = SIG_SIZE) {
   return signature;
 }
 
+/**
+ * Split a pad into exactly `count` rows.
+ *
+ * A pad is a page: its ink is a vertical stack of rows, and the ground truth has one entry
+ * per row. Signing the whole page — which this file did — compares page layouts and calls the
+ * result "the shape of a word"; on real pads the gap heuristic it used merged eight words into
+ * two. When the count is known, use it: order the strokes by position and split them into
+ * that many groups by 1-D k-means. Deterministic, no random seeds.
+ */
+function splitLinesByCount(strokes, count) {
+  const usable = strokes.filter((stroke) => stroke.length > 0);
+  if (!usable.length || count < 1) return [];
+  if (count === 1) return [usable];
+  const sorted = usable
+    .map((stroke) => ({ stroke, y: stroke.reduce((sum, point) => sum + point[1], 0) / stroke.length }))
+    .sort((a, b) => a.y - b.y);
+  const values = sorted.map((entry) => entry.y);
+  if (count >= values.length) return sorted.map((entry) => [entry.stroke]);
+  const centroids = [];
+  for (let i = 0; i < count; i += 1) centroids.push(values[Math.min(values.length - 1, Math.floor(((i + 0.5) / count) * values.length))]);
+  const assignment = new Array(values.length).fill(0);
+  for (let pass = 0; pass < 40; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < values.length; i += 1) {
+      let best = 0;
+      let bestGap = Infinity;
+      for (let c = 0; c < count; c += 1) {
+        const gap = Math.abs(values[i] - centroids[c]);
+        if (gap < bestGap) { bestGap = gap; best = c; }
+      }
+      if (assignment[i] !== best) { assignment[i] = best; moved = true; }
+    }
+    for (let c = 0; c < count; c += 1) {
+      const members = values.filter((_, i) => assignment[i] === c);
+      if (members.length) centroids[c] = members.reduce((a, b) => a + b, 0) / members.length;
+    }
+    if (!moved) break;
+  }
+  const groups = Array.from({ length: count }, () => []);
+  sorted.forEach((entry, i) => groups[assignment[i]].push(entry.stroke));
+  return groups.filter((group) => group.length > 0);
+}
+
+/** The canonical id of a pad: early builds stored the file name, later ones the document id. */
+function canonicalId(id) {
+  return String(id || "").replace(/\.inkml$/i, "");
+}
+
 function descriptorDistance(a, b) {
   if (!a || !b || !a.length || a.length !== b.length) return Infinity;
   let sum = 0;
@@ -312,6 +360,15 @@ function parseGroundTruth(xml) {
     const lineRe = /<line>([^<]*)<\/line>/g;
     let l;
     while ((l = lineRe.exec(m[2]))) lines.push(l[1].trim());
+    // Text pads carry one `<content>` sentence instead of one `<line>` per word. Reading only
+    // `<line>` gave them an empty text, and their rows were then filed under the previous
+    // pad's word — a wrong word attached to a shape is worse than no word at all.
+    if (!lines.length) {
+      const content = /<content>([\s\S]*?)<\/content>/.exec(m[2]);
+      if (content) {
+        for (const word of content[1].replace(/\s+/g, " ").trim().split(" ")) if (word) lines.push(word);
+      }
+    }
     byId.set(m[1], lines);
   }
   return byId;
@@ -337,8 +394,10 @@ function appendSamples(entries) {
   // A pass that wraps around the catalogue would otherwise store the same pad twice; the
   // counter then goes up while the index gains nothing real.
   const fresh = entries.filter((entry) => {
-    if (ids.has(entry.id)) return false;
-    ids.add(entry.id);
+    const id = canonicalId(entry.id);
+    if (!id || ids.has(id)) return false;
+    entry.id = id;
+    ids.add(id);
     return true;
   });
   if (!fresh.length) return 0;
@@ -516,6 +575,7 @@ const RESEARCH = {
   requests: 0,
   fetched: 0,
   indexed: 0,
+  rows: 0,
   errors: [],
   current: "",
   lastError: "",
@@ -697,9 +757,6 @@ async function researchOnce() {
           RESEARCH.fetched += 1;
           const parsed = parseInkml(xml);
           if (!parsed.strokes.length) continue;
-          const descriptor = wordDescriptor(parsed.strokes);
-          const aspect = descriptor.aspect || 1;
-          let word = "";
           let lineWords = [];
           if (parsed.truthId && truthDir) {
             let lines = null;
@@ -713,29 +770,41 @@ async function researchOnce() {
               RESEARCH.wordMiss = (RESEARCH.wordMiss || 0) + 1;
               if (!RESEARCH.lastError) RESEARCH.lastError = `واژهٔ ${parsed.truthId} در فایل‌های پاسخ پیدا نشد`;
             }
-            if (lines && lines.length) {
-              // A WordGroup pad is one word per line in written order; a Text pad is
-              // sentences. Keeping every line lets the index answer "how do different
-              // writers draw this word" and "what does this whole page say".
-              lineWords = lines.filter(Boolean);
-              word = lineWords[0] || "";
-            }
+            if (lines && lines.length) lineWords = lines.filter(Boolean);
           }
-          const entry = {
-            id: `${corpus.repo}:${parsed.documentId || file.name}`,
-            corpus: corpus.repo,
-            word,
-            lines: lineWords,
-            writer: parsed.writer,
-            hand: parsed.hand,
-            input: parsed.input,
-            type: parsed.type,
-            strokes: parsed.strokes.length,
-            sig: descriptor,
-            aspect,
-            at: Date.now(),
-          };
-          if (appendSamples([entry])) RESEARCH.indexed += 1;
+          // One sample per ROW, not one per pad. The row count comes from the ground truth;
+          // without it there is nothing to align rows to, so the pad is skipped rather than
+          // filed under a word that belongs to a different row.
+          if (!lineWords.length) continue;
+          const rows = splitLinesByCount(parsed.strokes, Math.min(lineWords.length, parsed.strokes.length));
+          if (!rows.length) continue;
+          const padId = canonicalId(String(parsed.documentId || file.name).replace(/\.inkml$/i, ""));
+          const entries = [];
+          rows.forEach((rowStrokes, index) => {
+            const descriptor = wordDescriptor(rowStrokes);
+            if (!descriptor.length) return;
+            const lineText = String(lineWords[index] || "").trim();
+            const tokens = lineText.split(/\s+/).filter(Boolean);
+            entries.push({
+              id: `${corpus.repo}:${padId}:${index}`,
+              corpus: corpus.repo,
+              // Only a row that IS one word may answer to that word. A sentence's first token
+              // is not a label for the shape of the sentence.
+              word: tokens.length === 1 ? tokens[0] : "",
+              lines: lineText ? [lineText] : [],
+              writer: parsed.writer,
+              hand: parsed.hand,
+              input: parsed.input,
+              type: parsed.type,
+              strokes: rowStrokes.length,
+              sig: descriptor,
+              aspect: descriptor.aspect || 1,
+              at: Date.now(),
+            });
+          });
+          const added = appendSamples(entries);
+          RESEARCH.indexed += added;
+          RESEARCH.rows += added;
           RESEARCH.lastError = "";
         } catch (error) {
           RESEARCH.lastError = String(error.message || error);
@@ -807,6 +876,204 @@ function visionHint(model) {
   if (Array.isArray(inputs)) return inputs.includes("image");
   if (typeof model.supports_vision === "boolean") return model.supports_vision;
   return null;
+}
+
+// ────────────────────────────────────────────────────── the model as researcher
+
+/**
+ * The model decides each round; the code only does what can be proved.
+ *
+ * The crawl above is arithmetic — a real source, real ink, real words, zero tokens — and it
+ * is what fills the base. This is the part that cannot be arithmetic: reading ink that has
+ * no ground truth, and catching a row whose word was attached to the wrong shape.
+ *
+ * The split matters, so it is enforced rather than described:
+ *   • the model proposes — which word a shape is, which row looks mislabelled, whether a
+ *     pair of samples are the same word — and every proposal is a *decision*, not a fact;
+ *   • the code checks — a word must exist in the 100,907-word vocabulary, the proposal must
+ *     be about a sample that exists, and a relabel is written down with the row it changed;
+ *   • a rejected proposal changes nothing and is reported with its reason, because a model
+ *     that is silently ignored is indistinguishable from a model that never ran.
+ *
+ * It costs tokens, one request per round, and the panel says how many rounds and how much
+ * was accepted. The zero-token crawl stays available and is the default source of truth.
+ */
+const AGENT = {
+  running: false,
+  stopped: false,
+  startedAt: 0,
+  rounds: 0,
+  accepted: 0,
+  rejected: 0,
+  tokens: 0,
+  current: "",
+  lastError: "",
+  log: [],
+};
+
+/**
+ * The vocabulary, for checking a model's proposal.
+ *
+ * Reuses the loader the panel already trusts — including the copy embedded in the .exe — so
+ * the check is against the same 100,907 words the rest of the program uses, not a second list
+ * that could disagree with it.
+ */
+function lexiconWords() {
+  return lexicon().words;
+}
+
+function agentNote(entry) {
+  AGENT.log.unshift({ at: Date.now(), ...entry });
+  AGENT.log = AGENT.log.slice(0, 40);
+}
+
+/** Ask the model one question and get one JSON object back. Its answer is never trusted raw. */
+async function askModel(prompt, maxTokens = 800) {
+  const settings = loadSettings();
+  if (!settings.apiKey || !settings.model) throw new Error("مدل تنظیم نشده است: توکن و نام مدل لازم است.");
+  const res = await callModel({
+    baseUrl: settings.baseUrl,
+    apiKey: settings.apiKey,
+    model: settings.model,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You are a research assistant for a Persian handwriting index. Answer with one JSON object and nothing else. " +
+          "Never invent a Persian word. If you do not know, answer {\"unknown\": true}.",
+      },
+      { role: "user", content: prompt },
+    ],
+    maxTokens,
+    timeout: 90000,
+  });
+  if (!res.ok) throw new Error(`مدل پاسخ نداد (${res.status}): ${res.body ? res.body.toString("utf8").slice(0, 160) : res.error || ""}`);
+  let text = res.body.toString("utf8");
+  let parsed = null;
+  try {
+    const outer = JSON.parse(text);
+    // Not every gateway sends `total_tokens`; some send the two halves only. Counting only
+    // the field that happened to exist reported zero tokens spent while spending them.
+    const usage = outer.usage || {};
+    AGENT.tokens += Number(usage.total_tokens) || (Number(usage.prompt_tokens) || 0) + (Number(usage.completion_tokens) || 0);
+    text = String((outer.choices && outer.choices[0] && outer.choices[0].message && outer.choices[0].message.content) || "");
+  } catch {
+    throw new Error("پاسخ سرویس قابل خواندن نبود.");
+  }
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end <= start) throw new Error("مدل JSON برنگرداند.");
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    throw new Error("JSON مدل ناقص بود.");
+  }
+  return parsed;
+}
+
+/** Every sample, read once per round. */
+function allSamples() {
+  const out = [];
+  let text = "";
+  try { text = fs.readFileSync(samplesFile(), "utf8"); } catch { return out; }
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch { /* one broken line is not a broken index */ }
+  }
+  return out;
+}
+
+function writeSamples(samples) {
+  fs.mkdirSync(path.dirname(samplesFile()), { recursive: true });
+  fs.writeFileSync(samplesFile(), samples.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
+}
+
+/**
+ * One round: show the model a few rows it has no word for, or that neighbour a different
+ * word, and let it say what it thinks. Then check every claim against the vocabulary.
+ */
+async function agentRound() {
+  const samples = allSamples().filter((s) => Array.isArray(s.sig) && s.sig.length);
+  if (!samples.length) throw new Error("پایگاه خالی است؛ اول ریسرچ بی‌توکن را اجرا کنید.");
+  // Rows with no word are the honest gap: a sentence row, or a pad whose ground truth was
+  // missing. Those are what a model can help with. Picking them is arithmetic, not opinion.
+  const wordless = samples.filter((s) => !s.word).slice(0, 6);
+  const pool = wordless.length ? wordless : samples.slice(0, 6);
+  AGENT.current = pool[0] ? pool[0].id : "";
+  const question = [
+    "These are rows from a Persian handwriting corpus. Each row shows the text line it belongs to (if known) and its neighbours in the index.",
+    "For each entry, answer whether the text line is ONE Persian word, and if so what that word is.",
+    "Only answer with a word you are sure of. If a row is a sentence, say so with \"sentence\": true and no word.",
+    JSON.stringify(pool.map((s) => ({ id: s.id, text: (s.lines || []).join(" "), strokes: s.strokes, word: s.word || null }))),
+    'Shape: {"labels":[{"id":"...","word":"...","sentence":false}]}',
+  ].join("\n");
+  const answer = await askModel(question);
+  const labels = Array.isArray(answer.labels) ? answer.labels : [];
+  if (!labels.length) {
+    AGENT.rejected += 1;
+    agentNote({ kind: "round", text: "مدل هیچ برچسبی نداد؛ چیزی تغییر نکرد." });
+    return;
+  }
+  const vocabulary = lexiconWords();
+  const byId = new Map(samples.map((s) => [s.id, s]));
+  let changed = 0;
+  const changes = [];
+  for (const label of labels) {
+    const sample = label && byId.get(String(label.id || ""));
+    if (!sample) { AGENT.rejected += 1; agentNote({ kind: "reject", text: `شناسهٔ ناشناخته: ${label && label.id}` }); continue; }
+    if (label.sentence === true) { AGENT.rejected += 1; agentNote({ kind: "reject", text: `${sample.id}: مدل گفت جمله است، پس واژه‌ای ثبت نشد.` }); continue; }
+    const word = String(label.word || "").trim();
+    // Three checks, each one a reason to refuse rather than to hope.
+    if (!word) { AGENT.rejected += 1; agentNote({ kind: "reject", text: `${sample.id}: واژهٔ خالی` }); continue; }
+    if (word.split(/\s+/).filter(Boolean).length !== 1) { AGENT.rejected += 1; agentNote({ kind: "reject", text: `${sample.id}: «${word.slice(0, 20)}» یک واژه نیست` }); continue; }
+    if (!vocabulary.size) { AGENT.rejected += 1; agentNote({ kind: "reject", text: "واژگان در دسترس نیست، پس هیچ پیشنهادی بررسی‌شدنی نیست." }); continue; }
+    if (!vocabulary.has(word)) { AGENT.rejected += 1; agentNote({ kind: "reject", text: `${sample.id}: «${word}» در واژگان نیست` }); continue; }
+    if (sample.word === word) { agentNote({ kind: "same", text: `${sample.id}: «${word}» از قبل درست بود.` }); continue; }
+    changes.push({ id: sample.id, from: sample.word || "", to: word, by: "model", at: Date.now() });
+    sample.word = word;
+    sample.by = "model";
+    changed += 1;
+  }
+  if (changed) {
+    // A change is written down before it is applied: a relabel that cannot be undone is a
+    // fact nobody can check later.
+    fs.mkdirSync(path.dirname(agentLogFile()), { recursive: true });
+    fs.appendFileSync(agentLogFile(), changes.map((c) => JSON.stringify(c)).join("\n") + "\n", "utf8");
+    writeSamples(samples);
+    AGENT.accepted += changed;
+    agentNote({ kind: "accept", text: `${changed} واژه با بررسی واژگان پذیرفته شد.` });
+  } else {
+    agentNote({ kind: "round", text: "هیچ پیشنهادی از بررسی نگذشت." });
+  }
+}
+
+function agentLogFile() {
+  return path.join(requireDataDir(), "handwriting", "agent-log.jsonl");
+}
+
+async function agentLoop() {
+  AGENT.running = true;
+  AGENT.stopped = false;
+  AGENT.startedAt = Date.now();
+  AGENT.lastError = "";
+  try {
+    while (!AGENT.stopped) {
+      AGENT.rounds += 1;
+      try {
+        await agentRound();
+        AGENT.lastError = "";
+      } catch (error) {
+        AGENT.lastError = String(error.message || error);
+        agentNote({ kind: "error", text: AGENT.lastError });
+        // A missing key or quota will not fix itself by retrying every few seconds.
+        if (/مدل تنظیم نشده|401|403|429|quota/i.test(AGENT.lastError)) break;
+      }
+      AGENT.current = "";
+      for (let i = 0; i < 5 && !AGENT.stopped; i += 1) await new Promise((r) => setTimeout(r, 1000));
+    }
+  } finally {
+    AGENT.running = false;
+  }
 }
 
 // ────────────────────────────────────────────────────────────── the server
@@ -1008,6 +1275,46 @@ function startServer(port) {
           fetched: RESEARCH.fetched, indexed: RESEARCH.indexed, requests: RESEARCH.requests,
           current: RESEARCH.current, lastError: RESEARCH.lastError, via: RESEARCH.via, wordMiss: RESEARCH.wordMiss, errors: RESEARCH.errors.slice(0, 8),
           githubToken: Boolean(loadSettings().githubToken),
+          samples: sampleStats(),
+        });
+      }
+
+      // ── the model as researcher: one round now, or a loop until stopped
+      if (route === "/api/agent/start" && req.method === "POST") {
+        if (!dataDir()) return json(res, 400, { error: "اول پوشهٔ داده را انتخاب کنید." });
+        const settings = loadSettings();
+        if (!settings.apiKey || !settings.model) return json(res, 400, { error: "برای این کار توکن و نام مدل لازم است؛ ریسرچ بی‌توکن به توکن نیاز ندارد." });
+        if (!sampleStats().samples) return json(res, 400, { error: "پایگاه خالی است؛ اول ریسرچ بی‌توکن را اجرا کنید تا نمونهٔ واقعی بیاید." });
+        if (AGENT.running) return json(res, 200, { ok: true, already: true });
+        void agentLoop();
+        return json(res, 200, { ok: true });
+      }
+      if (route === "/api/agent/round" && req.method === "POST") {
+        // One round, awaited: the panel shows what the model said and what survived the check.
+        if (!dataDir()) return json(res, 400, { error: "اول پوشهٔ داده را انتخاب کنید." });
+        if (AGENT.running) return json(res, 400, { error: "حلقهٔ مدل در حال اجراست." });
+        try {
+          AGENT.rounds += 1;
+          await agentRound();
+          return json(res, 200, { ok: true, accepted: AGENT.accepted, rejected: AGENT.rejected, tokens: AGENT.tokens, log: AGENT.log.slice(0, 8), samples: sampleStats() });
+        } catch (error) {
+          const message = String(error.message || error);
+          AGENT.lastError = message;
+          agentNote({ kind: "error", text: message });
+          return json(res, 400, { error: message, log: AGENT.log.slice(0, 8) });
+        }
+      }
+      if (route === "/api/agent/stop" && req.method === "POST") {
+        AGENT.stopped = true;
+        return json(res, 200, { ok: true });
+      }
+      if (route === "/api/agent/status") {
+        return json(res, 200, {
+          running: AGENT.running, startedAt: AGENT.startedAt, rounds: AGENT.rounds,
+          accepted: AGENT.accepted, rejected: AGENT.rejected, tokens: AGENT.tokens,
+          current: AGENT.current, lastError: AGENT.lastError, log: AGENT.log.slice(0, 12),
+          hasModel: Boolean(loadSettings().apiKey && loadSettings().model),
+          vocabulary: lexicon().words.size,
           samples: sampleStats(),
         });
       }

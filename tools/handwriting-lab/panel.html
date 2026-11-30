@@ -111,6 +111,25 @@
     <div class="out" id="resOut">—</div>
   </section>
 
+  <!-- ۳٫۵ ─ the model as researcher -->
+  <section>
+    <h2>۳٫۵) مدل خودش ریسرچ کند، تطبیق دهد و ثبت کند</h2>
+    <p class="hint">اینجا خود مدل دور می‌زند: سطرهایی را که واژه ندارند می‌بیند، می‌گوید هر سطر یک واژه است یا جمله، و واژه‌ای که مطمئن است پیشنهاد می‌دهد. هیچ پیشنهادی بی‌بررسی ثبت نمی‌شود: واژه باید در واژگان ۱۰۰٬۹۰۷‌واژه‌ای باشد، یک واژه باشد نه جمله، و هر تغییر با شناسهٔ سطر و واژهٔ قبلی در <span class="ltr">agent-log.jsonl</span> نوشته شود.</p>
+    <p class="hint">این تنها بخشی است که توکن مصرف می‌کند — هر دور یک درخواست به مدلی که خودتان تنظیم کرده‌اید. ریسرچ بخش ۳ همچنان بی‌توکن است و منبع اصلی داده.</p>
+    <div class="row">
+      <button onclick="agentRound()" id="agentOnce">یک دور با مدل</button>
+      <button onclick="startAgent()" id="agentStart">حلقهٔ مدل</button>
+      <button class="danger" onclick="stopAgent()" id="agentStop" disabled>توقف</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="aRounds">0</b><span>دور</span></div>
+      <div class="stat"><b id="aAccepted">0</b><span>واژهٔ پذیرفته‌شده</span></div>
+      <div class="stat"><b id="aRejected">0</b><span>پیشنهاد رد‌شده</span></div>
+      <div class="stat"><b id="aTokens">0</b><span>توکن مصرف‌شده</span></div>
+    </div>
+    <div class="out" id="agentOut">—</div>
+  </section>
+
   <!-- ۴ ─ lookup + match -->
   <section>
     <div class="grid2">

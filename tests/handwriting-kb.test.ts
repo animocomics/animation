@@ -205,3 +205,14 @@ test("an id written as a file name and as a document id is the same pad", async 
   assert.equal(kb.canonicalId("SLTLabAUT/POH-Db:100.inkml"), "SLTLabAUT/POH-Db:100");
   assert.equal(kb.canonicalId("SLTLabAUT/POH-Db:100"), "SLTLabAUT/POH-Db:100");
 });
+
+test("a Text pad's ground truth is read from <content>, not lost to an empty <line> list", async () => {
+  const kb = await loadKb();
+  // Real shape of a POH-Db Text ground truth: one <content> sentence, no <line> at all.
+  const xml = `<textCollection type="Text"><text id="2"><content>شدت کم خوراک ذرات</content></text></textCollection>`;
+  const map = kb.parseGroundTruth(xml);
+  assert.deepEqual(map.get("2"), ["شدت", "کم", "خوراک", "ذرات"]);
+  // and the WordGroup form is untouched
+  const words = `<textCollection type="WordGroup"><text id="42130"><line>با</line><line>حقوق</line></text></textCollection>`;
+  assert.deepEqual(kb.parseGroundTruth(words).get("42130"), ["با", "حقوق"]);
+});
