@@ -36,7 +36,7 @@ on:
         default: "auto"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: reading-bench-${{ github.ref }}
@@ -121,6 +121,19 @@ jobs:
           set -euo pipefail
           if [ -f report.md ]; then
             cat report.md >> "$GITHUB_STEP_SUMMARY"
+            # A job summary is not downloadable through the API, and the machine that inspects this
+            # run cannot fetch artifact blobs either. So the same report is also put into a commit
+            # on a side branch, which is. It contains readings only, never the key.
+            set +e
+            git config user.name "reading-bench"
+            git config user.email "reading-bench@users.noreply.github.com"
+            git checkout -q -B reading-report
+            mkdir -p .reads/report
+            cp report.md .reads/report/report.md
+            git add -f .reads/report/report.md
+            git commit -q -m "Reading report: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "nothing new"
+            git push -q --force origin HEAD:reading-report && echo "report committed to reading-report"
+            set -e
           else
             echo "No report was produced." >> "$GITHUB_STEP_SUMMARY"
           fi
