@@ -30,4 +30,5 @@ data/
 
 # built lab bundle (contains a copy of the lexicon; rebuild with npm run hwlab:pack)
 tools/handwriting-lab/dist/
+tools/platform-exe/dist/
 .kbwork/

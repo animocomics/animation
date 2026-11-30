@@ -15,8 +15,12 @@ import { loadWorkspace } from "@/lib/server/workspace-store";
 import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib/types";
 import { providerErrorHttpStatus } from "@/lib/error-message";
 import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
-import { candidateWords, checkReading, storeStats } from "@/lib/server/handwriting-kb";
+import { candidateWords, checkReading, readSamples, storeStats } from "@/lib/server/handwriting-kb";
+import { applyFixes, buildReviewPrompt, findUnknownWords, judgeFixes, suggestFor, type ReadingFix } from "@/lib/server/reading-review";
 import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
+import { historyEvidence, saveReading, wordsOf } from "@/lib/server/reading-history";
+import { learnWord } from "@/lib/server/vocabulary";
+import { isConfirmable, type Evidence } from "@/lib/server/reading-review";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -171,34 +175,176 @@ export async function POST(request: Request) {
       }
     }
 
-    // The knowledge base does not read the sheet — the model already did. What it adds is a
-    // check on that reading: a word the model produced that is not in the 100,907-word list
-    // is either a real word the list is missing or a misreading, and the teacher should see
-    // which. This costs no tokens and never changes a score, only the review queue.
+    /*
+     * The knowledge base, used for what it can actually support.
+     *
+     * Step one is free: every word in the reading that the 100,807-word vocabulary does not
+     * know is a misreading, a specialist term, or a name — and the list says which words to
+     * look at without spending a token.
+     *
+     * Step two costs one call and is the point: those specific words are matched by shape
+     * against the real handwriting in the base, the model is shown its own reading with those
+     * candidates, and it decides. Only a word the model is sure about and the vocabulary
+     * accepts replaces what it wrote; everything else is queued for the teacher with what was
+     * suggested. No score changes here, and a form that quietly rewrote what a student wrote
+     * would not be a grader.
+     */
     try {
-      const readWords = candidateWords(normalized.questions.map((question) => `${question.transcript} ${question.extractedAnswer}`).join(" "));
-      if (readWords.length && storeStats().samples > 0) {
-        const lexicon = loadLexicon();
-        const unknown = readWords
-          .map((word) => checkReading(word, lexicon.words, normaliseWord))
-          .filter((check) => check.word && !check.inLexicon);
-        if (unknown.length) {
-          normalized = {
-            ...normalized,
-            flags: [
-              ...normalized.flags,
-              {
+      const reading = normalized.questions.map((question) => ({ id: question.questionId, text: `${question.transcript} ${question.extractedAnswer}`.trim() }));
+      const issues = findUnknownWords(reading);
+      if (issues.length) {
+        const review = suggestFor(issues, readSamples());
+        /*
+         * The strongest evidence available, and it costs nothing: what this teacher's own
+         * previous readings said. A word this teacher has written before in this exam is a word
+         * this teacher writes; a shape that several words share is not.
+         */
+        let evidenceOf: (word: string) => Evidence = () => ({ shapeMatches: 0, previousReading: false, otherJob: false });
+        const parsedInput = input as GradeApiRequest | undefined;
+        if (user) {
+          try {
+            const history = await historyEvidence(user.id, parsedInput?.submissionId ?? null, parsedInput?.examId ?? null, review.unknown.map((issue) => issue.word));
+            evidenceOf = (word: string): Evidence => {
+              const found = history.get(normaliseWord(word));
+              const issue = review.unknown.find((entry) => entry.word === normaliseWord(word));
+              return {
+                shapeMatches: issue?.evidence?.shapeMatches ?? 0,
+                previousReading: found?.previousReading ?? false,
+                otherJob: found?.otherJob ?? false,
+              };
+            };
+            for (const issue of review.unknown) {
+              const found = history.get(issue.word);
+              if (!found) continue;
+              issue.evidence = {
+                shapeMatches: issue.evidence?.shapeMatches ?? 0,
+                previousReading: found.previousReading,
+                otherJob: found.otherJob,
+              };
+            }
+          } catch {
+            // No history is not a failure; the review proceeds on shape alone.
+          }
+        }
+        let flags = [...normalized.flags];
+        // A base with nothing to say about these shapes is still useful: it names them.
+        const suggestedWords = review.unknown.flatMap((issue) => issue.candidates.map((candidate) => candidate.word));
+        // The call is worth paying for when there is something to judge against: a shape the
+        // base can compare, or a word this teacher's own readings already contain.
+        const supported = review.unknown.filter((issue) => isConfirmable(issue.evidence ?? { shapeMatches: 0, previousReading: false, otherJob: false }));
+        if (supported.length || (storeStats().samples > 0 && suggestedWords.length)) {
+          setImportStep(startedGrade.job.id, "در حال بازبینی واژه‌ها با پایگاه دانش");
+          try {
+            const call = await callProvider({ ...config, task: "reading-review", prompt: buildReviewPrompt(reading, review.unknown), files: providerFiles });
+            usage.inputTokens += call.usage.inputTokens;
+            usage.outputTokens += call.usage.outputTokens;
+            const fixes = Array.isArray((call.result as unknown as { fixes?: unknown }).fixes) ? ((call.result as unknown as { fixes: ReadingFix[] }).fixes) : [];
+            const judged = judgeFixes(fixes, review.unknown, { evidence: evidenceOf });
+            /*
+             * A word the model stands behind goes into the base's own vocabulary — after two
+             * different sheets, never after one. It therefore stops being reported as a
+             * suspicious word, and the review gets quieter as the base learns the class.
+             */
+            const sheetKey = (input as GradeApiRequest | undefined)?.submissionId || startedGrade.job.id;
+            for (const kept of judged.kept) {
+              const evidence = evidenceOf(kept.from);
+              if (!isConfirmable(evidence)) continue;
+              try {
+                learnWord({ word: kept.from, sheetKey, jobId: startedGrade.job.id, why: "مدل با نگاه به برگه گفت خوانش درست است" });
+              } catch {
+                // Learning is an improvement to the next review, not part of this one.
+              }
+            }
+            if (judged.kept.length) {
+              flags = [...flags, {
+                id: `flag_${randomUUID()}`,
+                type: "ambiguous",
+                severity: "info",
+                message: `این ${judged.kept.length} واژه در واژگان نبود ولی مدل با نگاه به برگه گفت خوانش درست است: ${judged.kept.slice(0, 4).map((fix) => `«${fix.from}»`).join("، ")}. خوانش تغییر نکرد.`,
+              }];
+            }
+            if (judged.applied.length) {
+              normalized = {
+                ...normalized,
+                questions: normalized.questions.map((question) => ({
+                  ...question,
+                  transcript: applyFixes(question.transcript, judged.applied),
+                  extractedAnswer: applyFixes(question.extractedAnswer, judged.applied),
+                })),
+                flags: [
+                  ...flags,
+                  {
+                    id: `flag_${randomUUID()}`,
+                    type: "ambiguous",
+                    severity: "info",
+                    message: `پایگاه دانش و مدل با هم ${judged.applied.length} واژه را اصلاح کردند: ${judged.applied.slice(0, 4).map((fix) => `«${fix.from}» ← «${fix.to}»`).join("، ")}. هر اصلاح در گزارش همین برگه ثبت شده است.`,
+                  },
+                ],
+              };
+              flags = normalized.flags;
+            }
+            if (judged.rejected.length) {
+              flags = [...flags, {
                 id: `flag_${randomUUID()}`,
                 type: "ambiguous",
                 severity: "warning",
-                message: `${unknown.slice(0, 6).map((check) => `«${check.word}»`).join("، ")}${unknown.length > 6 ? ` و ${unknown.length - 6} واژهٔ دیگر` : ""} در فهرست واژگان فارسی نیست. یا واژهٔ تخصصی/محاوره‌ای است یا خوانش برگه نیاز به بازبینی دارد.`,
-              },
-            ],
-          };
+                message: `${judged.rejected.length} پیشنهاد اصلاح پذیرفته نشد و خوانش دست‌نخورده ماند: ${judged.rejected.slice(0, 3).map((fix) => `«${fix.from}» (${fix.reason})`).join("، ")}.`,
+              }];
+            }
+          } catch (error) {
+            // The second pass is an improvement, not a requirement. A failed review must not
+            // turn a finished grading into a failed one, and it must say so rather than vanish.
+            flags = [...flags, {
+              id: `flag_${randomUUID()}`,
+              type: "provider_error",
+              severity: "warning",
+              message: error instanceof Error ? `بازبینی واژه‌ها با پایگاه دانش کامل نشد: ${error.message}` : "بازبینی واژه‌ها با پایگاه دانش کامل نشد.",
+            }];
+          }
         }
+        /*
+         * What is still not a word after the review, read back off the corrected text rather
+         * than assumed. A word the base could suggest nothing for and the model did not fix is
+         * exactly the word the teacher needs to see — a name, a dialect word, or a misreading
+         * nobody could resolve. It stays in the reading and is named in the queue.
+         */
+        const afterText = normalized.questions.map((question) => ({ id: question.questionId, text: `${question.transcript} ${question.extractedAnswer}` }));
+        const stillUnknown = findUnknownWords(afterText).map((issue) => issue.word);
+        if (stillUnknown.length) {
+          const emptyBase = storeStats().samples === 0 ? " پایگاه دستخط هنوز نمونه‌ای ندارد، پس پیشنهادی هم نداشت." : "";
+          flags = [...flags, {
+            id: `flag_${randomUUID()}`,
+            type: "ambiguous",
+            severity: "warning",
+            message: `${stillUnknown.slice(0, 6).map((word) => `«${word}»`).join("، ")}${stillUnknown.length > 6 ? ` و ${stillUnknown.length - 6} واژهٔ دیگر` : ""} در فهرست واژگان فارسی نیست. یا واژهٔ تخصصی/محاوره‌ای/نام خاص است یا خوانش برگه نیاز به بازبینی دارد.${emptyBase}`,
+          }];
+        }
+        normalized = { ...normalized, flags };
       }
     } catch {
-      // A vocabulary check that fails must not turn a finished grading into a failed one.
+      // A review that fails must not turn a finished grading into a failed one.
+    }
+
+    /*
+     * Keep what was read, so the next sheet has something to be held against. This is written
+     * after the result exists and before it is handed back: a reading that was never stored is
+     * evidence the next review cannot use.
+     */
+    if (user) {
+      try {
+        const stored = normalized.questions.map((question) => `${question.transcript} ${question.extractedAnswer}`);
+        const parsed = input as GradeApiRequest | undefined;
+        await saveReading({
+          id: `reading_${startedGrade.job.id}`,
+          userId: user.id,
+          jobId: startedGrade.job.id,
+          submissionId: parsed?.submissionId ?? null,
+          examId: parsed?.examId ?? null,
+          words: wordsOf(stored.join(" ")),
+        });
+      } catch {
+        // Storage trouble must not fail a finished grading.
+      }
     }
 
     await recordJob("succeeded", usage);

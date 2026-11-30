@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { wordEvidence } from "@/lib/server/handwriting-kb";
 import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
+import { isLearned } from "@/lib/server/vocabulary";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
         query: raw,
         normalised: word,
         inLexicon: lexicon.words.has(word),
+        // A word the base learned from its own sheets is reported as learned, not as unknown —
+        // with its own word list, separate from the dictionary, so the difference is visible.
+        learnedInBase: isLearned(word),
         lexiconSize: lexicon.words.size,
       },
       { headers: { "Cache-Control": "no-store" } },

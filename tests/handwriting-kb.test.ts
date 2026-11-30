@@ -45,6 +45,15 @@ async function agentModule() {
   return { kb: module, dir };
 }
 
+/** The review module and the base, pointing at a private data directory. */
+async function reviewModule() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kb-review-"));
+  process.env.NOMREH_DATA_DIR = dir;
+  const review = await import("../lib/server/reading-review");
+  const kb = await import("../lib/server/handwriting-kb");
+  return { review, kb, dir };
+}
+
 const STROKE_A = Array.from({ length: 40 }, (_, i) => [i * 3, Math.sin((i / 40) * Math.PI * 2) * 20] as [number, number]);
 const STROKE_B = Array.from({ length: 12 }, (_, i) => [i * 9, Math.cos((i / 12) * Math.PI) * 15] as [number, number]);
 
@@ -279,4 +288,162 @@ test("stroke count changes the distance, and never disqualifies a shape", async 
   assert.equal(same, 0);
   assert.ok(different > same, "a different stroke count must cost something");
   assert.ok(Number.isFinite(different), "but it must not become an impossibility");
+});
+
+/**
+ * The reading review: the base's words, and the model's decision, and neither one alone.
+ */
+test("a word the vocabulary does not know is found, with its location", async () => {
+  const { review } = await reviewModule();
+  const issues = review.findUnknownWords([
+    { id: "q1", text: "پاسخ دانش‌آموز: ضمان" },
+    { id: "q2", text: "ژژژژ و کتاب" },
+  ]);
+  const words = issues.map((issue: { word: string }) => issue.word);
+  assert.ok(words.includes("ژژژژ"), `expected the invented word, got ${JSON.stringify(words)}`);
+  assert.ok(!words.includes("کتاب"), "a real word is not an issue");
+  assert.equal(issues.find((issue: { word: string }) => issue.word === "ژژژژ")?.where, "q2");
+});
+
+test("a fix the vocabulary does not know is refused, and so is a fix the model is unsure of", async () => {
+  const { review } = await reviewModule();
+  // Supported by the base, so this test measures the vocabulary and confidence rules rather
+  // than the evidence rule above.
+  const issues = [{ word: "ژژژژ", where: "q2", candidates: [], evidence: { shapeMatches: 1, previousReading: false, otherJob: false } }];
+  const judged = review.judgeFixes([
+    { from: "ژژژژ", to: "کتاب", confidence: "sure" },
+    { from: "ژژژژ", to: "قققق", confidence: "sure" },
+    { from: "ژژژژ", to: "با", confidence: "unsure" },
+    { from: "نامربوط", to: "با", confidence: "sure" },
+  ], issues);
+  assert.equal(judged.applied.length, 1);
+  assert.equal(judged.applied[0].to, "کتاب");
+  assert.equal(judged.rejected.length, 3);
+  const reasons = judged.rejected.map((entry: { reason: string }) => entry.reason).join(" | ");
+  assert.match(reasons, /واژگان/);
+  assert.match(reasons, /مطمئن نبود/);
+  assert.match(reasons, /در فهرست پرسش‌ها نبود/);
+});
+
+test("a fix replaces whole words only, and leaves the punctuation where it was", async () => {
+  const { review } = await reviewModule();
+  const fixed = review.applyFixes("او گفت ژژژژ. سپس کتاب‌ها و ژژژژی آمد.", [{ from: "ژژژژ", to: "با", confidence: "sure" }]);
+  assert.equal(fixed, "او گفت با. سپس کتاب‌ها و ژژژژی آمد.");
+});
+
+test("no vocabulary means no claims: an empty lexicon reports nothing rather than guessing", async () => {
+  const { review } = await reviewModule();
+  assert.deepEqual(review.findUnknownWords([{ id: "q", text: "" }]), []);
+});
+
+/**
+ * The review pass may only correct a reading when something other than the model's confidence
+ * supports it. These tests exist because "the model was sure" is the exact failure that turns a
+ * grader into a rewriter: it is the one claim that costs nothing to make and cannot be checked.
+ */
+test("a sure fix with no evidence behind it is refused", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: false, otherJob: false } }];
+  const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
+  assert.equal(judged.applied.length, 0);
+  assert.equal(judged.rejected.length, 1);
+  assert.match(judged.rejected[0].reason, /تأییدکننده/);
+});
+
+test("a shape the base itself matches confirms a fix", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 1, previousReading: false, otherJob: false } }];
+  const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
+  assert.equal(judged.applied.length, 1);
+  assert.equal(judged.applied[0].to, "بیان");
+});
+
+test("this teacher's own earlier reading of the same sheet confirms a fix", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: true, otherJob: false } }];
+  const accepted = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
+  assert.equal(accepted.applied.length, 1);
+  // The same evidence is passed through the caller's resolver too, which is the path the route uses.
+  const viaRoute = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues, {
+    evidence: () => ({ shapeMatches: 0, previousReading: true, otherJob: false }),
+  });
+  assert.equal(viaRoute.applied.length, 1);
+});
+
+test("a model that says the word is real keeps the reading and reports it", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "لنگرودی", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: false, otherJob: false } }];
+  const judged = review.judgeFixes([{ from: "لنگرودی", to: "", confidence: "it_is_a_word" }], issues);
+  assert.equal(judged.applied.length, 0);
+  assert.equal(judged.kept.length, 1);
+  assert.equal(judged.rejected.length, 0);
+});
+
+test("history is read only from the same teacher", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reading-history-"));
+  process.env.NOMREH_DATA_DIR = dir;
+  const history = await import("../lib/server/reading-history");
+  const { getDb } = await import("../lib/server/db");
+  const now = new Date();
+  const db = getDb();
+  db.prepare("INSERT INTO users (id, username, display_name, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
+    .run("u-owner", "owner-" + now.getTime(), "owner", "x", "teacher", now.toISOString());
+  db.prepare("INSERT INTO users (id, username, display_name, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
+    .run("u-other", "other-" + now.getTime(), "other", "x", "teacher", now.toISOString());
+
+  await history.saveReading({ id: "r-owner", userId: "u-owner", jobId: "j1", submissionId: "sub-1", examId: "exam-1", words: ["ضمان", "لنگرودی"], now });
+  await history.saveReading({ id: "r-other", userId: "u-other", jobId: "j2", submissionId: "sub-2", examId: "exam-1", words: ["کاملا"], now });
+
+  const mine = await history.historyEvidence("u-owner", "sub-1", "exam-1", ["ضمان", "کاملا"]);
+  assert.equal(mine.get("ضمان")?.previousReading, true);
+  // A word that only the other teacher's sheet contains is not evidence about this one.
+  assert.equal(mine.get("کاملا"), undefined);
+
+  const sameExam = await history.historyEvidence("u-owner", "sub-9", "exam-1", ["ضمان"]);
+  assert.equal(sameExam.get("ضمان")?.previousReading, false);
+  assert.equal(sameExam.get("ضمان")?.otherJob, true);
+});
+
+test("words are normalised before they are stored as evidence", async () => {
+  const history = await import("../lib/server/reading-history");
+  assert.deepEqual(history.wordsOf("ضمان، بیان. ضمان"), ["ضمان", "بیان"]);
+});
+
+/**
+ * A word the base learned stops being suspicious — but only after it has earned it.
+ *
+ * The rule that matters: the model saying "this is a word" once is not enough. A misreading
+ * repeated on one sheet is still one misreading.
+ */
+test("a word is learned after two sheets, not after one, and then it is no longer unknown", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vocab-"));
+  const previous = process.env.NOMREH_DATA_DIR;
+  process.env.NOMREH_DATA_DIR = dir;
+  try {
+    const vocabulary = await import("../lib/server/vocabulary");
+    const review = await import("../lib/server/reading-review");
+    vocabulary.resetLearned();
+
+    // A surname the dictionary does not carry — «لنگرودی» is in the list, so it proves nothing.
+    const word = "پرنگرودی";
+    const reading = [{ id: "q4", text: `پاسخ دانش‌آموز ${word} است` }];
+    const before = review.findUnknownWords(reading);
+    assert.ok(before.some((issue: { word: string }) => issue.word === word));
+
+    const first = vocabulary.learnWord({ word, sheetKey: "sub-1", jobId: "j1", why: "خوانش درست است" });
+    assert.equal(first.learned, false);
+    // One sheet is not evidence: it is still reported as unknown.
+    assert.ok(review.findUnknownWords(reading).some((issue: { word: string }) => issue.word === word));
+
+    const second = vocabulary.learnWord({ word, sheetKey: "sub-2", jobId: "j2", why: "خوانش درست است" });
+    assert.equal(second.learned, true);
+    assert.equal(review.findUnknownWords(reading).some((issue: { word: string }) => issue.word === word), false);
+
+    // The same sheet twice must not count twice.
+    const again = vocabulary.learnWord({ word, sheetKey: "sub-2", jobId: "j2", why: "خوانش درست است" });
+    assert.equal(again.entry.sheets, 2);
+  } finally {
+    if (previous === undefined) delete process.env.NOMREH_DATA_DIR;
+    else process.env.NOMREH_DATA_DIR = previous;
+  }
 });

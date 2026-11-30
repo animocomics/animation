@@ -24,7 +24,12 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   openrouter: "OpenRouter",
 };
 
-export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research";
+/** One correction the model was asked about: what it read, and what it says instead. */
+export type ReadingReviewResult = {
+  fixes: Array<{ from: string; to: string; confidence: "sure" | "unsure" | "it_is_a_word"; why?: string }>;
+};
+
+export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research" | "reading-review";
 
 interface ProviderCallInput {
   provider: ProviderId;
@@ -106,7 +111,40 @@ const kbResearchJsonSchema = {
   },
 };
 
+/**
+ * The answer shape for "look at these words again".
+ *
+ * Deliberately tiny. The model is not being asked to grade, and every extra field is a place
+ * for it to repeat the score it already gave under a different name.
+ */
+const readingReviewJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["fixes"],
+  properties: {
+    fixes: {
+      type: "array",
+      maxItems: 24,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["from", "to", "confidence", "why"],
+        properties: {
+          from: { type: "string" },
+          to: { type: "string" },
+          // `sure` means the ink says so and the replacement is a real word. `it_is_a_word`
+          // means the reading was right and the word is simply rare — that is a decision about
+          // the vocabulary, not permission to rewrite a student's answer.
+          confidence: { type: "string", enum: ["sure", "unsure", "it_is_a_word"] },
+          why: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
 function schemaForTask(task?: ProviderTask) {
+  if (task === "reading-review") return readingReviewJsonSchema;
   if (task === "kb-research") return kbResearchJsonSchema;
   if (task === "question-import") return questionImportJsonSchema;
   if (task === "answer-key-import") return answerKeyImportJsonSchema;
@@ -114,6 +152,7 @@ function schemaForTask(task?: ProviderTask) {
 }
 
 function outputNameForTask(task?: ProviderTask): string {
+  if (task === "reading-review") return "nomreh_reading_review";
   if (task === "kb-research") return "nomreh_kb_research";
   if (task === "question-import") return "nomreh_question_import";
   if (task === "answer-key-import") return "nomreh_answer_key_import";
@@ -1329,11 +1368,12 @@ async function callGemini(input: ProviderCallInput): Promise<ProviderCallResult>
   };
 }
 
+export function callProvider(input: ProviderCallInput & { task: "reading-review" }): Promise<ProviderCallResult<ReadingReviewResult>>;
 export function callProvider(input: ProviderCallInput & { task: "kb-research" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "question-import" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "answer-key-import" }): Promise<ProviderCallResult<AnswerKeyImportResult>>;
 export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult>>;
-export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult>> {
+export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult | ReadingReviewResult>> {
   // Stop before the wire when the selected model provably cannot see.
   // A text-only model given page images either refuses or ignores them and invents a
   // draft; both look like a broken importer and both are billed. Naming the model

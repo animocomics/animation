@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { crawl, measureAccuracy, storeStats, topWords } from "@/lib/server/handwriting-kb";
+import { listLearned, SHEETS_TO_LEARN } from "@/lib/server/vocabulary";
 
 export const runtime = "nodejs";
 
@@ -30,6 +31,20 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         stats: storeStats(),
+        /*
+         * The base's own vocabulary: words that are not in any dictionary but have been read
+         * from real sheets. Counted separately from the dictionary on purpose — a teacher can
+         * see what the base learned, and how much of it is still waiting for a second sheet.
+         */
+        vocabulary: (() => {
+          const entries = listLearned();
+          return {
+            learned: entries.filter((entry) => entry.sheets >= SHEETS_TO_LEARN).length,
+            waiting: entries.filter((entry) => entry.sheets < SHEETS_TO_LEARN).length,
+            sheetsNeeded: SHEETS_TO_LEARN,
+            recent: entries.filter((entry) => entry.sheets >= SHEETS_TO_LEARN).slice(0, 6).map((entry) => entry.word),
+          };
+        })(),
         topWords: topWords(8),
         accuracy,
         crawl: {

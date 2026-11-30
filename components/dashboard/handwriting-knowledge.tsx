@@ -22,6 +22,8 @@ import { faNumber } from "../../lib/utils";
 type Status = {
   stats: { samples: number; words: number; writers: number; corpora: number; bytes: number };
   topWords?: Array<{ word: string; samples: number }>;
+  /** What the base learned from its own sheets — separate from the dictionary. */
+  vocabulary?: { learned: number; waiting: number; sheetsNeeded: number; recent: string[] };
   accuracy: { queries: number; top1: number; top5: number; words: number; chance: number; ms: number; sure?: number; sureCorrect?: number };
   crawl: {
     running: boolean;
@@ -336,6 +338,23 @@ export function HandwritingKnowledge() {
                   <div className="kb-accuracy-row"><span>وقتی پایگاه می‌گوید «همین است»، چند بار درست است — و برای چه سهمی از شکل‌ها چنین می‌گوید</span><strong>{faNumber(accuracy.sureCorrect, 1)}٪ · {faNumber(accuracy.sure ?? 0, 1)}٪ از شکل‌ها</strong></div>
                 ) : null}
                 <div className="kb-accuracy-row"><span>پرسش‌های آزموده‌شده</span><strong>{faNumber(accuracy.queries)}</strong></div>
+                {status?.vocabulary ? (
+                  <div className="kb-accuracy-row">
+                    <span>واژه‌هایی که خودِ پایگاه از برگه‌های واقعی یاد گرفته (نه از فرهنگ لغت)</span>
+                    <strong>
+                      {faNumber(status.vocabulary.learned)}
+                      {status.vocabulary.waiting ? (
+                        <span className="kb-muted"> · {faNumber(status.vocabulary.waiting)} در انتظار برگهٔ دوم</span>
+                      ) : null}
+                    </strong>
+                  </div>
+                ) : null}
+                {status?.vocabulary?.recent?.length ? (
+                  <div className="kb-accuracy-row">
+                    <span>آخرین واژه‌های آموخته‌شده</span>
+                    <strong className="kb-muted">{status.vocabulary.recent.join("، ")}</strong>
+                  </div>
+                ) : null}
               </>
             ) : (
               <p className="kb-empty">

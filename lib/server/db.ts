@@ -79,6 +79,20 @@ function createDatabase(): DatabaseConnection {
     );
     CREATE INDEX IF NOT EXISTS idx_ai_jobs_user ON ai_jobs(user_id);
     CREATE INDEX IF NOT EXISTS idx_ai_jobs_created ON ai_jobs(created_at);
+    -- What a paid reading actually read, so the next review can be held to it. Written after
+    -- a successful grading, read by the review pass before it accepts any correction. The
+    -- words, not the images: a few hundred bytes per sheet.
+    CREATE TABLE IF NOT EXISTS reading_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      submission_id TEXT,
+      exam_id TEXT,
+      words_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_history_user ON reading_history(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_reading_history_submission ON reading_history(user_id, submission_id);
   `);
   // Kaya egress: the source address Kaya is allowed to see, and an optional host
   // override. One row, off by default, because a wrong source address on a shared

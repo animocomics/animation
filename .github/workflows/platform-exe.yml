@@ -1,0 +1,113 @@
+name: Build the whole platform (.exe)
+
+# The complete Nomreh — every page, every API route, the admin panel, the grading flow and the
+# handwriting knowledge base — as one Windows executable.
+#
+# It has to be built here: the packaging copies a real `node.exe` and injects the server into
+# it, and the server carries native binaries for the platform it will run on. A Linux-built
+# file would be 180 MB of binaries that Windows cannot load — a broken download that looks
+# like a product.
+#
+# The build proves itself before it publishes: `prove.cjs` starts the .exe from scratch and
+# logs in, opens the pages, reads the knowledge base API and checks the stylesheet. Failure
+# there fails the build, so a release asset cannot be a shell that only opens.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'tools/platform-exe/**'
+      - 'next.config.mjs'
+      - 'package.json'
+      - 'app/**'
+      - 'lib/**'
+      - '.github/workflows/platform-exe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: github.repository == 'animocomics/animation'
+    runs-on: windows-latest
+    steps:
+      - name: Check out the branch this was triggered from
+        uses: actions/checkout@v4
+
+      - name: Use Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The platform's own dependencies are pinned for Linux (canvas, sharp and the compiler
+      # binaries are declared per platform). On Windows the optional dependencies resolve to
+      # the Windows builds, which is exactly what the executable must carry.
+      - name: Install dependencies for this platform
+        shell: bash
+        run: |
+          if ! npm ci --no-audit --no-fund > install.log 2>&1; then
+            echo "==== install.log ===="; tail -40 install.log
+            echo "::error title=npm ci failed::platform-locked optional dependencies"
+            exit 1
+          fi
+          node -p "require('@napi-rs/canvas/package.json').version" || true
+
+      - name: Install the injector
+        shell: bash
+        run: npm install postject@1.0.0-alpha.6 --no-save --no-audit --no-fund
+
+      - name: Build the single .exe
+        shell: bash
+        run: |
+          if ! node tools/platform-exe/build.cjs > build.log 2>&1; then
+            echo "==== build.log ===="; tail -60 build.log
+            echo "::error title=build failed::see build.log"
+            exit 1
+          fi
+          tail -6 build.log
+
+      - name: Prove the .exe is the whole platform
+        shell: bash
+        run: |
+          set -uo pipefail
+          if ! node tools/platform-exe/prove.cjs > proof.log 2>&1; then
+            echo "==== proof.log ===="; cat proof.log
+            echo "::error title=the executable is not the platform::a page, a login or the knowledge base API failed"
+            exit 1
+          fi
+          cat proof.log
+
+      - name: Keep the .exe as a build artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nomreh-platform-windows
+          path: tools/platform-exe/dist/nomreh-platform.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      # An artefact needs a GitHub login to download; a release asset is a link anyone can use.
+      - name: Publish it as a release download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          size=$(stat -c %s tools/platform-exe/dist/nomreh-platform.exe)
+          sha=$(sha256sum tools/platform-exe/dist/nomreh-platform.exe | cut -d' ' -f1)
+          gh release delete nomreh-platform --yes --cleanup-tag 2>/dev/null || true
+          gh release create nomreh-platform \
+            tools/platform-exe/dist/nomreh-platform.exe \
+            --title "نمره — پلتفرم کامل (Windows)" \
+            --notes "کل پلتفرم نمره در یک فایل. اجرا کنید، سپس http://127.0.0.1:4860 باز می‌شود.
+
+          ورود معلم: knowledge / 123456789 — ورود مدیر: admin / Admin@1405
+
+          شامل: ورود و حساب‌ها، داشبورد، کلاس‌ها و دانش‌آموزان، ساخت آزمون، خواندن برگه، بازبینی نمرات، گزارش‌ها، پایگاه دانش دستخط (با موتور جست‌وجوی بی‌توکن و عامل پژوهش)، مدیریت و تنظیمات. واژگان ۱۰۰٬۸۰۷ واژهٔ فارسی و همهٔ استایل‌ها داخل فایل است.
+
+          برای تصحیح، کلید مدل را در «تنظیمات» وارد کنید؛ پیش از آن همهٔ صفحات کار می‌کنند و فقط خواندن برگه منتظر کلید است.
+
+          ساخته‌شده از ${{ github.sha }} روی ویندوز. حجم $size بایت، sha256: $sha"
+          echo "released $size bytes, sha256 $sha"
