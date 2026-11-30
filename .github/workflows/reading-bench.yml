@@ -132,7 +132,13 @@ jobs:
             cp report.md .reads/report/report.md
             git add -f .reads/report/report.md
             git commit -q -m "Reading report: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "nothing new"
-            git push -q --force origin HEAD:reading-report && echo "report committed to reading-report"
+            if git push --force origin HEAD:reading-report 2> push.err; then
+              echo "report committed to reading-report"
+            else
+              # Say why, as an annotation: a silent failure here looks like "no report exists".
+              tail -n 4 push.err | tr '\n' ' ' | cut -c1-600 | sed 's/%/%25/g; s/\r//g' > /tmp/pusherr
+              echo "::error::could not publish the report: $(cat /tmp/pusherr)"
+            fi
             set -e
           else
             echo "No report was produced." >> "$GITHUB_STEP_SUMMARY"
