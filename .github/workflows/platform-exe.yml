@@ -98,6 +98,11 @@ jobs:
           retention-days: 90
 
       # An artefact needs a GitHub login to download; a release asset is a link anyone can use.
+      #
+      # The notes are assembled from what the build actually printed — the packed size, the
+      # foreign binaries it removed and the checks that passed — because a claim in a release
+      # description is worth exactly as much as the log behind it, and the log is not always
+      # reachable. Anyone can compare these lines with the file they downloaded.
       - name: Publish it as a release download
         shell: bash
         env:
@@ -106,17 +111,31 @@ jobs:
           set -euo pipefail
           size=$(stat -c %s tools/platform-exe/dist/nomreh-platform.exe)
           sha=$(sha256sum tools/platform-exe/dist/nomreh-platform.exe | cut -d' ' -f1)
+          packed=$(grep -m1 "files," build.log || echo "")
+          {
+            echo "کل پلتفرم نمره در یک فایل. اجرا کنید؛ آدرس http://127.0.0.1:4860 خودش باز می‌شود."
+            echo ""
+            echo "ورود معلم: knowledge / 123456789 — ورود مدیر: admin / Admin@1405"
+            echo ""
+            echo "**چه چیزی داخل فایل است:** ورود و حساب‌ها، داشبورد، کلاس‌ها و دانش‌آموزان، ساخت آزمون، قرائت برگه، تصحیح و نمره‌دهی، بازبینی نمرات، گزارش‌ها و تحلیل، پایگاه دانش دستخط (موتور جست‌وجوی بی‌توکن + عامل پژوهش + واژگان آموخته‌شده)، مدیریت کاربران و مصرف، و تنظیمات اتصال. واژگان ۱۰۰٬۸۰۷ واژهٔ فارسی و همهٔ فایل‌های استایل داخل همان فایل است."
+            echo ""
+            echo "**چه چیزی کلید می‌خواهد:** فقط خواندن برگه. کلید مدل را در «تنظیمات» وارد کنید. پیش از آن همهٔ صفحه‌ها کار می‌کنند و برنامه همین را می‌گوید؛ خواندن برگه را جعل نمی‌کند."
+            echo ""
+            echo "**جایی که می‌نویسد:** برنامه در \`%USERPROFILE%\\.nomreh\\app-1.0.0\` و داده‌ها در \`%USERPROFILE%\\.nomreh\\data\` (قابل تغییر با \`NOMREH_HOME\`، \`NOMREH_DATA_DIR\`، \`NOMREH_PORT\`)."
+            echo ""
+            echo "**ساخته‌شده از** \`${{ github.sha }}\` روی ویندوز (Node 22)."
+            echo ""
+            echo "حجم: $size بایت · sha256: \`$sha\`"
+            if [ -n "$packed" ]; then echo ""; echo "بسته‌بندی: $packed"; fi
+            echo ""
+            echo "**آزمون خودِ فایل، پیش از انتشار (روی همان ویندوز):**"
+            echo '```'
+            grep -E "PASS|FAIL|checks passed" proof.log || echo "(proof log unavailable)"
+            echo '```'
+          } > notes.md
           gh release delete nomreh-platform --yes --cleanup-tag 2>/dev/null || true
           gh release create nomreh-platform \
             tools/platform-exe/dist/nomreh-platform.exe \
             --title "نمره — پلتفرم کامل (Windows)" \
-            --notes "کل پلتفرم نمره در یک فایل. اجرا کنید، سپس http://127.0.0.1:4860 باز می‌شود.
-
-          ورود معلم: knowledge / 123456789 — ورود مدیر: admin / Admin@1405
-
-          شامل: ورود و حساب‌ها، داشبورد، کلاس‌ها و دانش‌آموزان، ساخت آزمون، خواندن برگه، بازبینی نمرات، گزارش‌ها، پایگاه دانش دستخط (با موتور جست‌وجوی بی‌توکن و عامل پژوهش)، مدیریت و تنظیمات. واژگان ۱۰۰٬۸۰۷ واژهٔ فارسی و همهٔ استایل‌ها داخل فایل است.
-
-          برای تصحیح، کلید مدل را در «تنظیمات» وارد کنید؛ پیش از آن همهٔ صفحات کار می‌کنند و فقط خواندن برگه منتظر کلید است.
-
-          ساخته‌شده از ${{ github.sha }} روی ویندوز. حجم $size بایت، sha256: $sha"
+            --notes-file notes.md
           echo "released $size bytes, sha256 $sha"
