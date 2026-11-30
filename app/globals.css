@@ -1482,3 +1482,9 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   .kb-search { flex-wrap: wrap; }
   .kb-search input { flex: 1 1 100%; }
 }
+
+/* The stored pen path, drawn. Monochrome on purpose: colour would suggest a confidence
+   level this drawing does not carry. */
+.ink-shape { display: block; color: var(--brand-dark); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; }
+.ink-shape.ink-empty { width: 40px; height: 40px; display: grid; place-items: center; color: var(--muted-2); }
+.kb-table td:first-child { padding-inline-start: 16px; }

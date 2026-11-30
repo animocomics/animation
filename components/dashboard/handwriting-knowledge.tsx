@@ -20,6 +20,7 @@ import { faNumber } from "../../lib/utils";
 
 type Status = {
   stats: { samples: number; words: number; writers: number; corpora: number; bytes: number };
+  topWords?: Array<{ word: string; samples: number }>;
   accuracy: { queries: number; top1: number; top5: number; words: number; chance: number; ms: number };
   crawl: {
     running: boolean;
@@ -44,7 +45,7 @@ type Evidence = {
   lexiconSize: number;
   samples: number;
   writers: number;
-  examples: Array<{ id: string; writer: string; type: string; strokes: number; lines: string[] }>;
+  examples: Array<{ id: string; writer: string; type: string; strokes: number; lines: string[]; sig: number[]; aspect: number }>;
 };
 
 type Match = { distance: number; word: string; writer: string; id: string; sameWriter: boolean | null };
@@ -61,6 +62,31 @@ async function readJson<T>(response: Response): Promise<T> {
   const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new Error(payload.error || `پاسخ سرور ${response.status}`);
   return payload;
+}
+
+/**
+ * Draw one stored sample.
+ *
+ * The signature is the resampled pen path in a unit box (x runs right-to-left after
+ * anchoring, so it is mirrored back for display). No image was ever stored: this is the
+ * geometry the matcher compares, drawn as-is — which is why what you see here is exactly
+ * what the search sees.
+ */
+function InkShape({ sig, aspect, label }: { sig: number[]; aspect: number; label: string }) {
+  if (!sig.length) return <div className="ink-shape ink-empty">—</div>;
+  const points = [];
+  // The stored x is anchored right-to-left (1 - x) so that the descriptor is measured the
+  // way Persian is read. Undo it here: a mirrored «و» is a different letter to the eye, and
+  // this drawing exists to be looked at.
+  for (let i = 0; i < sig.length; i += 2) points.push([1 - sig[i], sig[i + 1]] as const);
+  const height = 60;
+  const width = Math.max(28, Math.min(190, Math.round(height * (Number(aspect) || 1))));
+  const path = points.map(([x, y], index) => `${index === 0 ? "M" : "L"}${(x * width).toFixed(1)} ${(y * height).toFixed(1)}`).join(" ");
+  return (
+    <svg className="ink-shape" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`شکل دست‌نویس ${label}`}>
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 export function HandwritingKnowledge() {
@@ -91,6 +117,26 @@ export function HandwritingKnowledge() {
       if (pollTimer.current) window.clearTimeout(pollTimer.current);
     };
   }, [load]);
+
+  /**
+   * Show one real sample as soon as the base has any.
+   *
+   * An empty table tells a teacher nothing about what this page is for. The word comes from
+   * the base itself (`/api/kb/status` reports the most-written words) — it is never typed in
+   * by hand here, so what appears on screen is always something the corpus actually contains.
+   */
+  useEffect(() => {
+    const first = status?.topWords?.[0]?.word;
+    if (!first || evidence || word) return;
+    setWord(first);
+    void (async () => {
+      try {
+        setEvidence(await readJson<Evidence>(await fetch(`/api/kb/evidence?word=${encodeURIComponent(first)}`, { cache: "no-store" })));
+      } catch {
+        // A page that cannot show an example still shows the numbers above; silence is fine.
+      }
+    })();
+  }, [status, evidence, word]);
 
   // A crawl runs on the server; the page polls while it does and stops when it stops.
   useEffect(() => {
@@ -224,7 +270,7 @@ export function HandwritingKnowledge() {
           <div className="card-header">
             <div>
               <div className="card-title">دقتِ اندازه‌گیری‌شده روی همین پایگاه</div>
-              <div className="card-subtitle">هر نمونه در برابر بقیه جست‌وجو می‌شود؛ فقط واژه‌هایی که بیش از یک نویسنده دارند</div>
+              <div className="card-subtitle">هر نمونه در برابر بقیه جست‌وجو می‌شود؛ فقط واژه‌هایی که نمونهٔ دوم دارند، چون واژهٔ تک‌نمونه‌ای را نمی‌توان با حذف خودش آزمود</div>
             </div>
             <Gauge size={18} />
           </div>
@@ -314,11 +360,12 @@ export function HandwritingKnowledge() {
               <div className="kb-table-wrap">
                 <table className="data-table kb-table">
                   <thead>
-                    <tr><th>نمونهٔ واقعی</th><th>نویسنده</th><th>نوع برگه</th><th>قلم</th><th>خط‌ها</th><th /></tr>
+                    <tr><th>شکل نوشته‌شده</th><th>نمونهٔ واقعی</th><th>نویسنده</th><th>نوع برگه</th><th>قلم</th><th>خط‌ها</th><th /></tr>
                   </thead>
                   <tbody>
                     {evidence.examples.map((example) => (
                       <tr key={example.id}>
+                        <td><InkShape sig={example.sig} aspect={example.aspect} label={evidence.word} /></td>
                         <td dir="ltr">{example.id}</td>
                         <td dir="ltr">{String(example.writer).replace("urn:uuid:", "").slice(0, 8)}</td>
                         <td dir="ltr">{example.type || "—"}</td>

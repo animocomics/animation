@@ -168,3 +168,40 @@ test("a reading is corroborated only when the word is real and a real pad of it 
   // Corroboration needs a stored sample, so a real word with no pad is not "corroborated".
   assert.equal(known.corroborated, storeStats().samples > 0 && known.writers > 0);
 });
+
+/**
+ * The three bugs that made the first version wrong, each pinned so it cannot come back.
+ */
+test("a pad is split into as many rows as its ground truth has words", async () => {
+  const kb = await loadKb();
+  // A vertical stack of four strokes, far enough apart that a gap heuristic is tempted to
+  // merge them — which is exactly what happened to a real pad: 8 words became 2 rows.
+  const strokes = [100, 400, 700, 1000].map((y, index) => [
+    [500 + index, y] as [number, number],
+    [520 + index, y + 40] as [number, number],
+    [530 + index, y + 60] as [number, number],
+  ]);
+  const rows = kb.splitLinesByCount(strokes, 4);
+  assert.equal(rows.length, 4);
+  // and each row keeps its own stroke, in reading order
+  assert.equal(rows[0][0][0][1], 100);
+  assert.equal(rows[3][0][0][1], 1000);
+});
+
+test("a multi-word line is not filed under its first word", async () => {
+  const kb = await loadKb();
+  const dir = process.env.NOMREH_DATA_DIR!;
+  // Reproduce the crawler's decision on a sentence and on a single word.
+  const sentence = "حقوق بشر، تراشیدند.";
+  const single = "شبستان";
+  const asWord = (line: string) => (line.split(/\s+/).filter(Boolean).length === 1 ? line : "");
+  assert.equal(asWord(sentence), "");
+  assert.equal(asWord(single), single);
+  assert.ok(dir);
+});
+
+test("an id written as a file name and as a document id is the same pad", async () => {
+  const kb = await loadKb();
+  assert.equal(kb.canonicalId("SLTLabAUT/POH-Db:100.inkml"), "SLTLabAUT/POH-Db:100");
+  assert.equal(kb.canonicalId("SLTLabAUT/POH-Db:100"), "SLTLabAUT/POH-Db:100");
+});

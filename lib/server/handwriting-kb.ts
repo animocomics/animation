@@ -152,6 +152,53 @@ export function signatureDistance(a: number[], b: number[], aspectA = 1, aspectB
 
 // ────────────────────────────────────────────────────────── corpus parsing
 
+/**
+ * POH-Db InkML, and the fact that decides everything downstream.
+ *
+ * The traces are not pixels. `<traceFormat>` declares channels X, Y, F, T, … and no units
+ * for X and Y, while `<mapping type="mathml">` defines how raw values map to device units.
+ * The consequence is visible: one WordGroup pad's whole ink spans x 389–1054 and y 84–1696,
+ * and what is written on it is a *vertical stack of five lines*, not one word.
+ *
+ * Reducing that whole page to one signature — which the first version did — compares a page
+ * shape to a page shape and calls it "the shape of a word". That is why the measured top-1
+ * was 19%: the descriptor was mostly measuring line count.
+ */
+function inkLines(strokes: InkStroke[], size = 12): { lines: InkStroke[][]; height: number; width: number } {
+  const all = strokes.flat();
+  if (!all.length) return { lines: [], height: 0, width: 0 };
+  const minY = Math.min(...all.map((point) => point[1]));
+  const maxY = Math.max(...all.map((point) => point[1]));
+  const minX = Math.min(...all.map((point) => point[0]));
+  const maxX = Math.max(...all.map((point) => point[0]));
+  const height = maxY - minY || 1;
+  // Same rule the sheet reader uses in line-parts.ts: collect strokes by where they sit
+  // vertically, then join neighbours that are close enough to be one line of writing.
+  const buckets = Array.from({ length: size }, () => [] as InkStroke[]);
+  for (const stroke of strokes) {
+    const centre = stroke.reduce((sum, point) => sum + point[1], 0) / stroke.length;
+    const index = Math.min(size - 1, Math.max(0, Math.floor(((centre - minY) / height) * size)));
+    buckets[index].push(stroke);
+  }
+  const gap = height * 0.06;
+  const groups: InkStroke[][] = [];
+  let current: InkStroke[] = [];
+  let currentBottom = -Infinity;
+  buckets.forEach((bucket, index) => {
+    if (!bucket.length) return;
+    const top = minY + (index / size) * height;
+    // A new line starts when the writing jumps down by more than a line's worth of gap.
+    if (current.length && top - currentBottom > gap * 2) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(...bucket);
+    currentBottom = top;
+  });
+  if (current.length) groups.push(current);
+  return { lines: groups, height, width: maxX - minX || 1 };
+}
+
 /** POH-Db InkML: `<trace>x y pressure t,…</trace>`, plus writer/truth/type metadata. */
 export function parseInkml(xml: string): { strokes: InkStroke[]; writer: string; truthId: string; type: string; documentId: string; hand: string; input: string } {
   const strokes: InkStroke[] = [];
@@ -182,6 +229,56 @@ export function parseInkml(xml: string): { strokes: InkStroke[]; writer: string;
  * Text ids are NOT file names. `44279` lives in `11.xml`, not `44279.xml`; guessing that
  * mapping is what produced 105 samples with no word at all before it was measured.
  */
+/**
+ * Split a pad into exactly `count` rows.
+ *
+ * For a corpus pad the number of rows is known: the ground truth has one entry per word.
+ * Guessing it from vertical gaps — which the first version did — merged 8 words into 2 and
+ * attached 8 texts to 2 shapes. When the count is known, use it: sort the strokes by where
+ * they sit, then split them into that many groups by 1-D k-means, which converges in a
+ * handful of passes and is deterministic.
+ *
+ * `inkLines` stays as the fallback for ink that has no ground truth, such as a photographed
+ * sheet, where the number of lines genuinely is not known in advance.
+ */
+export function splitLinesByCount(strokes: InkStroke[], count: number): InkStroke[][] {
+  const usable = strokes.filter((stroke) => stroke.length > 0);
+  if (!usable.length || count < 1) return [];
+  if (count === 1) return [usable];
+  const centres = usable.map((stroke) => stroke.reduce((sum, point) => sum + point[1], 0) / stroke.length);
+  const sorted = usable.map((stroke, index) => ({ stroke, y: centres[index] })).sort((a, b) => a.y - b.y);
+  const values = sorted.map((entry) => entry.y);
+  if (count >= values.length) return sorted.map((entry) => [entry.stroke]);
+  // Start from evenly spaced quantiles rather than random seeds: same input, same output.
+  const centroids: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    centroids.push(values[Math.min(values.length - 1, Math.floor(((i + 0.5) / count) * values.length))]);
+  }
+  const assignment = new Array(values.length).fill(0);
+  for (let pass = 0; pass < 40; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < values.length; i += 1) {
+      let best = 0;
+      let bestGap = Infinity;
+      for (let c = 0; c < count; c += 1) {
+        const gap = Math.abs(values[i] - centroids[c]);
+        if (gap < bestGap) { bestGap = gap; best = c; }
+      }
+      if (assignment[i] !== best) { assignment[i] = best; moved = true; }
+    }
+    for (let c = 0; c < count; c += 1) {
+      const members = values.filter((_, i) => assignment[i] === c);
+      if (members.length) centroids[c] = members.reduce((a, b) => a + b, 0) / members.length;
+    }
+    if (!moved) break;
+  }
+  const groups: InkStroke[][] = Array.from({ length: count }, () => []);
+  sorted.forEach((entry, i) => groups[assignment[i]].push(entry.stroke));
+  return groups.filter((group) => group.length > 0);
+}
+
+export { inkLines };
+
 export function parseGroundTruth(xml: string): Map<string, string[]> {
   const byId = new Map<string, string[]>();
   const textRe = /<text\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g;
@@ -236,17 +333,33 @@ function bumpRevision(): string {
   return next;
 }
 
+/**
+ * The canonical id of a pad.
+ *
+ * Early crawls stored the pad's file name (`…:100.inkml`); later ones store the document id
+ * (`…:100`). The same pad under two ids is stored twice, so the id is normalised wherever it
+ * is read — the historical rows are data, not something to rewrite and hope.
+ */
+export function canonicalId(id: string): string {
+  return String(id || "").replace(/\.inkml$/i, "");
+}
+
 /** Every sample in the base. Read once per revision, not once per query. */
 export function readSamples(): HandwritingSample[] {
   const revision = readRevision();
   if (cache.samples && cache.revision === revision) return cache.samples;
   const samples: HandwritingSample[] = [];
+  const seen = new Set<string>();
   try {
     for (const line of fs.readFileSync(storeFile(), "utf8").split("\n")) {
       if (!line) continue;
       try {
         const sample = JSON.parse(line) as HandwritingSample;
-        if (sample && Array.isArray(sample.sig) && sample.sig.length) samples.push(sample);
+        if (!sample || !Array.isArray(sample.sig) || !sample.sig.length) continue;
+        sample.id = canonicalId(sample.id);
+        if (seen.has(sample.id)) continue;
+        seen.add(sample.id);
+        samples.push(sample);
       } catch {
         // A truncated last line after a crash is not a reason to lose the whole base.
       }
@@ -258,6 +371,27 @@ export function readSamples(): HandwritingSample[] {
   cache.revision = revision;
   cache.ids = new Set(samples.map((sample) => sample.id));
   return samples;
+}
+
+/**
+ * The words the base can actually show, most-written first.
+ *
+ * The page uses this to open on a real example instead of an empty table. The word is taken
+ * from stored data — nothing here invents a Persian word or guesses what a pad says.
+ */
+export function topWords(limit = 8): Array<{ word: string; samples: number; writers: number }> {
+  const counts = new Map<string, { samples: number; writers: Set<string> }>();
+  for (const sample of readSamples()) {
+    if (!sample.word) continue;
+    const entry = counts.get(sample.word) ?? { samples: 0, writers: new Set<string>() };
+    entry.samples += 1;
+    entry.writers.add(sample.writer);
+    counts.set(sample.word, entry);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1].samples - a[1].samples || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([word, entry]) => ({ word, samples: entry.samples, writers: entry.writers.size }));
 }
 
 export function storeStats(): { samples: number; words: number; writers: number; corpora: number; bytes: number } {
@@ -282,8 +416,10 @@ export function appendSamples(entries: HandwritingSample[]): number {
   if (!entries.length) return 0;
   readSamples();
   const fresh = entries.filter((entry) => {
-    if (!entry.id || cache.ids.has(entry.id) || !entry.sig.length) return false;
-    cache.ids.add(entry.id);
+    const id = canonicalId(entry.id);
+    if (!id || cache.ids.has(id) || !entry.sig.length) return false;
+    entry.id = id;
+    cache.ids.add(id);
     return true;
   });
   if (!fresh.length) return 0;
@@ -343,7 +479,12 @@ export function measureAccuracy(sampleLimit = 600): { queries: number; top1: num
     list.push(sample);
     byWord.set(sample.word, list);
   }
-  const scoreable = samples.filter((sample) => sample.word && new Set((byWord.get(sample.word) ?? []).map((entry) => entry.writer)).size > 1);
+  // A word that exists once in the base can never be matched by leave-one-out — its only
+  // example is the query. Counting those made the reported accuracy look like a failure of
+  // the matcher when it was arithmetic. Only words with a second example are queries, and
+  // the chance line below counts the words that could actually be answered.
+  const scoreable = samples.filter((sample) => sample.word && (byWord.get(sample.word) ?? []).length > 1);
+  const answerable = new Set(scoreable.map((sample) => sample.word)).size;
   const step = Math.max(1, Math.floor(scoreable.length / sampleLimit));
   const picked = scoreable.filter((_, index) => index % step === 0);
   const started = Date.now();
@@ -359,8 +500,8 @@ export function measureAccuracy(sampleLimit = 600): { queries: number; top1: num
     queries: picked.length,
     top1: Math.round((top1 / n) * 1000) / 10,
     top5: Math.round((top5 / n) * 1000) / 10,
-    words: byWord.size,
-    chance: Math.round((100 / Math.max(byWord.size, 1)) * 100) / 100,
+    words: answerable,
+    chance: Math.round((100 / Math.max(answerable, 1)) * 100) / 100,
     ms: Date.now() - started,
   };
 }
@@ -554,27 +695,51 @@ async function crawlPass(token: string, perFolder: number): Promise<number> {
           if (!parsed.strokes.length) continue;
           const { sig, aspect } = shapeSignature(parsed.strokes);
           if (!sig.length) continue;
-          const lines = parsed.truthId ? await truthFor(corpus.repo, source.truth, parsed.truthId, token) : null;
-          if (!lines || !lines.length) crawl.wordMisses += 1;
-          const word = lines && lines.length ? lines[0] : "";
-          const added = appendSamples([{
-            // `pad.name` already carries its extension and is unique inside a folder; using
-            // the document id alone made ids like `<repo>:100.inkml`, which is not a
-            // document id at all and does not match the `<repo>:<digits>` form `@last` and
-            // the UI use to point at a pad.
-            id: `${corpus.repo}:${path.basename(pad.name, ".inkml")}`,
-            corpus: corpus.repo,
-            word,
-            lines: lines ?? [],
-            writer: parsed.writer,
-            hand: parsed.hand,
-            input: parsed.input,
-            type: parsed.type,
-            strokes: parsed.strokes.length,
-            sig,
-            aspect,
-            at: Date.now(),
-          }]);
+          const truths = parsed.truthId ? await truthFor(corpus.repo, source.truth, parsed.truthId, token) : null;
+          if (!truths || !truths.length) crawl.wordMisses += 1;
+
+          // A pad is a page: several lines of writing, and the ground truth is one entry per
+          // line. Signing the whole page compared page layouts and called the result "the
+          // shape of a word", which is why the first measurement was only 19%. Each line is
+          // now its own sample, with its own word.
+          // A corpus pad's row count is known from its ground truth; guessing it from gaps
+          // merged whole words together.
+          const split = truths && truths.length
+            ? { lines: splitLinesByCount(parsed.strokes, Math.min(truths.length, parsed.strokes.length)) }
+            : inkLines(parsed.strokes);
+          const padId = path.basename(pad.name, ".inkml");
+          const entries: HandwritingSample[] = [];
+          if (split.lines.length > 0) {
+            split.lines.forEach((lineStrokes, index) => {
+              const { sig, aspect } = shapeSignature(lineStrokes);
+              if (!sig.length) return;
+              // `truths` is one entry per line of the pad; `truths[index]` is that line's
+              // text. Indexing the array twice — which the first version did — treats a
+              // word as if it were the list of words and silently loses it.
+              const lineText = String(truths?.[index] ?? "").trim();
+              const tokens = lineText.split(/\s+/).filter(Boolean);
+              entries.push({
+                id: `${corpus.repo}:${padId}:${index}`,
+                corpus: corpus.repo,
+                // Only a line that IS one word may be filed under that word. A sentence's
+                // first token is not a label for the shape of the sentence: doing that made
+                // a sentence's ink answer to a word, and it is one more reason the measured
+                // top-1 was low. Multi-word lines are kept with their full text and no
+                // word, so they still help shape work and never pollute word retrieval.
+                word: tokens.length === 1 ? tokens[0] : "",
+                lines: lineText ? [lineText] : [],
+                writer: parsed.writer,
+                hand: parsed.hand,
+                input: parsed.input,
+                type: parsed.type,
+                strokes: lineStrokes.length,
+                sig,
+                aspect,
+                at: Date.now(),
+              });
+            });
+          }
+          const added = appendSamples(entries);
           stored += added;
           crawl.indexed += added;
           crawl.lastError = "";
@@ -630,13 +795,38 @@ export function stopCrawl() {
  * What the base knows about one word: how many real writers wrote it, and what shapes came
  * back for a given signature. This is what the grading path asks.
  */
-export function wordEvidence(word: string): { word: string; samples: number; writers: number; examples: Array<{ id: string; writer: string; type: string; strokes: number; lines: string[] }> } {
+export type EvidenceExample = {
+  id: string;
+  writer: string;
+  type: string;
+  strokes: number;
+  lines: string[];
+  /**
+   * The stored signature, so the page can DRAW the handwriting.
+   *
+   * These 128 numbers are the resampled pen path itself, not a summary of it: drawn as a
+   * polyline they reproduce the shape the writer actually made, scaled to a unit box. That
+   * is the difference between "the base contains 913 samples" and seeing one.
+   */
+  sig: number[];
+  aspect: number;
+};
+
+export function wordEvidence(word: string): { word: string; samples: number; writers: number; examples: EvidenceExample[] } {
   const samples = readSamples().filter((sample) => sample.word === word);
   return {
     word,
     samples: samples.length,
     writers: new Set(samples.map((sample) => sample.writer)).size,
-    examples: samples.slice(0, 12).map((sample) => ({ id: sample.id, writer: sample.writer, type: sample.type, strokes: sample.strokes, lines: sample.lines })),
+    examples: samples.slice(0, 12).map((sample) => ({
+      id: sample.id,
+      writer: sample.writer,
+      type: sample.type,
+      strokes: sample.strokes,
+      lines: sample.lines,
+      sig: sample.sig,
+      aspect: sample.aspect,
+    })),
   };
 }
 

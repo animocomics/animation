@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
-import { crawl, measureAccuracy, storeStats } from "@/lib/server/handwriting-kb";
+import { crawl, measureAccuracy, storeStats, topWords } from "@/lib/server/handwriting-kb";
 
 export const runtime = "nodejs";
 
@@ -30,6 +30,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         stats: storeStats(),
+        topWords: topWords(8),
         accuracy,
         crawl: {
           running: crawl.running,
