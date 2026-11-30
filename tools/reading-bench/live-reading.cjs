@@ -417,6 +417,9 @@ function unknownWords(reading) {
     if (!word || word.length < 2) continue;
     if (/^[۰-۹]+$/.test(word)) continue;
     if (words.has(word)) continue;
+    // A half-space (ZWNJ) is a spelling choice, not a misspelling: «می‌ماند», «سخن‌های»,
+    // «خرده‌فرهنگ‌ها» are all correct words whose joined form is what a word list usually stores.
+    // Checking only the exact form flagged four correct words on the operator's essay.
     if (words.has(word.replace(/\u200c/g, ""))) continue;
     seen.set(word, (seen.get(word) || 0) + 1);
   }
@@ -707,6 +710,9 @@ function buildReport(results, started, visionFailure) {
         lines.push("");
       }
       if (entry.reviewError) lines.push(`بازبین خطا داد: ${entry.reviewError}`, "");
+      else if (!entry.fixes || !entry.fixes.length) {
+        lines.push("بازبین هیچ اصلاحی پیشنهاد نداد" + (entry.reviewRaw ? ` (پاسخ: ${String(entry.reviewRaw).slice(0, 200)})` : " (پاسخ خالی)"), "");
+      }
     }
   }
   return lines.join("\n");

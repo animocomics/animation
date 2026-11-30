@@ -92,6 +92,50 @@ jobs:
             console.log(`::notice::models visible to this key (${ids.length}): ${ids.slice(0, 40).join(", ").slice(0, 700)}`);
           '
 
+      - name: Ask the API whether a named vision model is usable on this key
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          # A tiny picture with one digit on it. A model that answers "7" genuinely saw the image;
+          # a model that answers HTTP 404 or 403 does not have access to that model on this key. The
+          # difference matters: "the key has no vision at all" and "this one id is not subscribed"
+          # need different fixes from the operator.
+          node -e '
+            const { createCanvas } = require("@napi-rs/canvas");
+            const fs = require("node:fs");
+            const canvas = createCanvas(96, 32);
+            const context = canvas.getContext("2d");
+            context.fillStyle = "#ffffff"; context.fillRect(0, 0, 96, 32);
+            context.fillStyle = "#000000"; context.font = "28px sans-serif";
+            context.fillText("7", 40, 27);
+            fs.writeFileSync("probe.json", JSON.stringify({ image: "data:image/png;base64," + canvas.toBuffer("image/png").toString("base64") }));
+          '
+          for model in "gemini-2.5-flash" "google/gemini-2.5-flash" "qwen/qwen3-vl-plus" "openai/gpt-4o-mini" "moonshotai/kimi-k3.1-pro"; do
+            body=$(MODEL="$model" node -e '
+              const image = JSON.parse(require("node:fs").readFileSync("probe.json", "utf8")).image;
+              process.stdout.write(JSON.stringify({ model: process.env.MODEL, max_tokens: 8, temperature: 0,
+                messages: [{ role: "user", content: [
+                  { type: "text", text: "what digit is in this image? answer with the digit only" },
+                  { type: "image_url", image_url: { url: image } },
+                ] }] }));
+            ')
+            code=$(curl --silent --show-error --max-time 60 -o /tmp/probe.out -w "%{http_code}" \
+              -H "Authorization: Bearer $TOKENROUTER_API_KEY" -H "Content-Type: application/json" \
+              -d "$body" https://api.tokenrouter.com/v1/chat/completions || echo 000)
+            answer=$(node -e '
+              try {
+                const p = JSON.parse(require("node:fs").readFileSync("/tmp/probe.out", "utf8"));
+                const content = p.choices && p.choices[0] && p.choices[0].message && p.choices[0].message.content;
+                const text = typeof content === "string" ? content : JSON.stringify(content || "");
+                const error = p.error ? (p.error.message || p.error.code || "") : "";
+                process.stdout.write((text + " " + error).trim().slice(0, 120));
+              } catch { process.stdout.write("unparsable"); }
+            ')
+            echo "probe $model → HTTP $code → $answer"
+            echo "::notice::vision probe $model → HTTP $code → ${answer//\%/%25}"
+          done
+
       - name: Read the pages in every mode
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
