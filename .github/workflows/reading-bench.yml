@@ -136,6 +136,34 @@ jobs:
             echo "::notice::vision probe $model → HTTP $code → ${answer//\%/%25}"
           done
 
+      - name: Hand one real page to the free text model and see what it answers
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+        run: |
+          set -euo pipefail
+          # The operator asked whether the free model can be used for this. It is worth answering with
+          # the actual response instead of a policy statement, so the page goes to the model and the
+          # answer is published. Note what the answer would mean: a text model has no pixels, so a
+          # reading here would be invented rather than seen — the exact failure that costs marks.
+          : > probe-image.txt
+          for model in "deepseek/deepseek-v4.1-flash-1017-free" "deepseek/deepseek-v4.1-flash" "qwen/qwen3-vl-plus" "gemini-2.5-flash"; do
+            echo "=== $model ===" >> probe-image.txt
+            node tools/reading-bench/probe-image.cjs --model "$model" --image ".reads/357025_274.jpg" >> probe-image.txt 2>&1 || true
+          done
+          {
+            echo "### پاسخ مدل متنی به یک تصویر واقعی"
+            echo '```'
+            cat probe-image.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("probe-image.txt").read_text()
+          flat = re.sub(r"\s+", " ", text)[:1200].replace("%", "%25")
+          print(f"::notice::free text model on a real page: {flat}")
+          PY
+
       - name: Read the pages in every mode
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
