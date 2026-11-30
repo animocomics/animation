@@ -1,0 +1,170 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { HandwritingSample } from "../lib/server/handwriting-kb";
+
+/**
+ * The base is given a directory of its own, and it is set BEFORE the module is loaded.
+ *
+ * The module reads the directory once, at import time. Setting the variable after a static
+ * import is too late — ESM hoists imports — and the suite would share one directory across
+ * runs: the duplicate test would find its own ids already present and the "first" answer
+ * would be zero. That is exactly what happened, and it is why this is a dynamic import.
+ */
+const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-kb-test-"));
+process.env.NOMREH_DATA_DIR = testDataDir;
+process.on("exit", () => {
+  try {
+    fs.rmSync(testDataDir, { recursive: true, force: true });
+  } catch {
+    // A leftover temp directory is not worth failing a passing test over.
+  }
+});
+
+type Kb = typeof import("../lib/server/handwriting-kb");
+let kb: Kb;
+/** Loaded on first use, after the data directory above is set. */
+async function loadKb(): Promise<Kb> {
+  if (!kb) kb = await import("../lib/server/handwriting-kb");
+  return kb;
+}
+
+const STROKE_A = Array.from({ length: 40 }, (_, i) => [i * 3, Math.sin((i / 40) * Math.PI * 2) * 20] as [number, number]);
+const STROKE_B = Array.from({ length: 12 }, (_, i) => [i * 9, Math.cos((i / 12) * Math.PI) * 15] as [number, number]);
+
+test("a signature has the same length whatever the stroke count", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const oneStroke = shapeSignature([STROKE_A]);
+  const manyStrokes = shapeSignature([STROKE_A, STROKE_B, STROKE_A.slice(0, 10)]);
+  assert.equal(oneStroke.sig.length, 128);
+  assert.equal(manyStrokes.sig.length, oneStroke.sig.length);
+});
+
+test("the same shape, scaled and moved, stays close; a different shape does not", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const base = shapeSignature([STROKE_A]);
+  const scaled = shapeSignature([STROKE_A.map(([x, y]) => [x * 40 + 500, y * 40 + 900] as [number, number])]);
+  const other = shapeSignature([STROKE_A.map(([x, y]) => [x, -y * 2] as [number, number])]);
+  const same = signatureDistance(base.sig, scaled.sig, base.aspect, scaled.aspect);
+  const different = signatureDistance(base.sig, other.sig, base.aspect, other.aspect);
+  // Scale and position must not matter at all: this is the whole premise of a shape index.
+  assert.ok(same < 0.01, `same shape should be near zero, got ${same}`);
+  assert.ok(different > same * 3, `different shape should be clearly farther, got ${different} vs ${same}`);
+});
+
+test("a stretched word counts as a different shape, because it is one", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const normal = shapeSignature([STROKE_A]);
+  const stretched = shapeSignature([STROKE_A.map(([x, y]) => [x * 3, y] as [number, number])]);
+  assert.ok(signatureDistance(normal.sig, stretched.sig, normal.aspect, stretched.aspect) > signatureDistance(normal.sig, normal.sig, 1, 1));
+});
+
+test("ground truth is read by text id, not by guessing a file name", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  // The real shape: the file is `11.xml` and holds ids 44080…44279.
+  const xml = `<?xml version="1.0"?><textCollection type="WordGroup2">
+    <text id="44080"><content><line>خبرنگار فرانسوی</line><line>با حضور</line></content></text>
+    <text id="44279"><content><line>و</line><line>گونه</line></content></text>
+  </textCollection>`;
+  const parsed = parseGroundTruth(xml);
+  assert.equal(parsed.size, 2);
+  assert.deepEqual(parsed.get("44279"), ["و", "گونه"]);
+  assert.deepEqual(parsed.get("44080"), ["خبرنگار فرانسوی", "با حضور"]);
+});
+
+test("an InkML pad yields its geometry and its own metadata", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const xml = `<?xml version="1.0"?><ink><traceFormat><channel name="X" units="dev"/></traceFormat>
+    <trace>0 0 0 1, 10 10 0 2, 20 5 0 3</trace>
+    <trace>30 40 0 4, 50 60 0 5</trace>
+    <annotation type="writer">urn:uuid:abc</annotation>
+    <writerId>urn:uuid:c70629f8-21cc-4aeb-a0ff-d2651ed0fe73</writerId>
+    <truthId>44279</truthId><type>WordGroup2</type><documentID>12086</documentID>
+  </ink>`;
+  const parsed = parseInkml(xml);
+  assert.equal(parsed.strokes.length, 2);
+  assert.equal(parsed.strokes[0].length, 3);
+  assert.deepEqual(parsed.strokes[1][1], [50, 60]);
+  assert.equal(parsed.truthId, "44279");
+  assert.equal(parsed.documentId, "12086");
+  assert.ok(parsed.writer.startsWith("urn:uuid:"));
+});
+
+test("the store skips a sample whose id is already present", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const before = storeStats().samples;
+  const signature = shapeSignature([STROKE_A]);
+  const make = (id: string, writer: string, sig: number[]): HandwritingSample => ({
+    id,
+    corpus: "test/duplicate",
+    word: "آزمون",
+    lines: ["آزمون"],
+    writer,
+    hand: "Right",
+    input: "Pen",
+    type: "WordGroup",
+    strokes: 1,
+    sig,
+    aspect: signature.aspect,
+    at: Date.now(),
+  });
+  // Two writers, one shape: what the matcher is supposed to recognise.
+  const first = appendSamples([make("test/duplicate:1", "w1", signature.sig), make("test/duplicate:2", "w2", signature.sig)]);
+  const again = appendSamples([make("test/duplicate:1", "w1", signature.sig), make("test/duplicate:2", "w2", signature.sig)]);
+  assert.equal(first, 2);
+  assert.equal(again, 0, "a re-crawled pad must not be stored twice");
+  assert.equal(storeStats().samples, before + 2);
+  assert.ok(readSamples().some((entry) => entry.id === "test/duplicate:2"));
+});
+
+test("matching finds the other writer who wrote the same word", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const query = readSamples().find((sample) => sample.id === "test/duplicate:1");
+  assert.ok(query, "the sample the previous test stored must still be there");
+  const result = matchSignature(query.sig, query.aspect, { excludeId: query.id });
+  assert.ok(result.scanned >= 1);
+  assert.ok(result.matches.length >= 1, "a second writer of the same shape must be found");
+  const nearest = result.matches[0];
+  assert.equal(nearest.word, "آزمون");
+  assert.notEqual(nearest.writer, query.writer, "the query itself is excluded");
+  assert.ok(nearest.distance < 0.01, `the same shape should be near zero, got ${nearest.distance}`);
+});
+
+test("the measurement refuses to invent a number when the base is too small", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const accuracy = measureAccuracy();
+  // Two samples of one word by different writers is the smallest measurable case; with
+  // fewer, a zero must be reported rather than a guess dressed up as a percentage.
+  if (storeStats().samples < 2) {
+    assert.equal(accuracy.queries, 0);
+    assert.equal(accuracy.top1, 0);
+  } else {
+    assert.ok(accuracy.queries > 0);
+    assert.ok(accuracy.top1 <= 100);
+    assert.ok(accuracy.chance > 0);
+  }
+});
+
+test("words worth checking are chosen without punctuation or digits", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const words = candidateWords("قاعدهٔ لاضرر، در مبحث ۱۲ الفاظ (ضمان) و بیان؛ لنگرودی!");
+  assert.ok(words.includes("لاضرر"));
+  assert.ok(words.includes("لنگرودی"));
+  assert.ok(!words.some((word) => /^\d+$/.test(word)));
+  assert.ok(!words.some((word) => /[،؛()!]/.test(word)));
+});
+
+test("a reading is corroborated only when the word is real and a real pad of it exists", async () => {
+  const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
+  const lexicon = new Set(["ضمان", "بیان"]);
+  const normalise = (value: string) => value.trim();
+  const known = checkReading("ضمان", lexicon, normalise);
+  assert.equal(known.inLexicon, true);
+  const unknown = checkReading("قققق", lexicon, normalise);
+  assert.equal(unknown.inLexicon, false);
+  assert.equal(unknown.corroborated, false);
+  // Corroboration needs a stored sample, so a real word with no pad is not "corroborated".
+  assert.equal(known.corroborated, storeStats().samples > 0 && known.writers > 0);
+});

@@ -1,0 +1,426 @@
+"use client";
+
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, BookOpenCheck, BrainCircuit, CircleDot, Database, Download, Gauge, Play, RefreshCw, Search, Square, Timer, UsersRound, Zap } from "lucide-react";
+import { faNumber } from "../../lib/utils";
+
+/**
+ * The handwriting knowledge base, inside the platform.
+ *
+ * What this page claims and what it refuses to claim, in the order they appear:
+ *
+ *   - the count of real samples, words and writers, read from the base each time it loads;
+ *   - the self-measured accuracy (leave-one-out, computed by the server, on these samples);
+ *   - for any word, the real pads that contain it and how many different people wrote it;
+ *   - a nearest-neighbour search over the whole base, in under a millisecond, with no model.
+ *
+ * It never shows a sample that was generated here, and it never presents the matcher as a
+ * reader: the numbers on this page are the reason to trust it exactly as far as they go.
+ */
+
+type Status = {
+  stats: { samples: number; words: number; writers: number; corpora: number; bytes: number };
+  accuracy: { queries: number; top1: number; top5: number; words: number; chance: number; ms: number };
+  crawl: {
+    running: boolean;
+    stopped: boolean;
+    startedAt: number;
+    fetched: number;
+    indexed: number;
+    requests: number;
+    wordMisses: number;
+    current: string;
+    lastError: string;
+    via: string;
+    log: Array<{ at: number; level: string; message: string }>;
+  };
+};
+
+type Evidence = {
+  word: string;
+  query: string;
+  normalised: string;
+  inLexicon: boolean;
+  lexiconSize: number;
+  samples: number;
+  writers: number;
+  examples: Array<{ id: string; writer: string; type: string; strokes: number; lines: string[] }>;
+};
+
+type Match = { distance: number; word: string; writer: string; id: string; sameWriter: boolean | null };
+type MatchAnswer = {
+  scanned: number;
+  ms: number;
+  query: { word: string; writer: string; id: string };
+  nearestSameWriter: boolean | null;
+  sameWordCount: number | null;
+  matches: Match[];
+};
+
+async function readJson<T>(response: Response): Promise<T> {
+  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(payload.error || `پاسخ سرور ${response.status}`);
+  return payload;
+}
+
+export function HandwritingKnowledge() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [word, setWord] = useState("با");
+  const [evidence, setEvidence] = useState<Evidence | null>(null);
+  const [evidenceError, setEvidenceError] = useState("");
+  const [match, setMatch] = useState<MatchAnswer | null>(null);
+  const [matchId, setMatchId] = useState("");
+  const [token, setToken] = useState("");
+  const [showToken, setShowToken] = useState(false);
+  const pollTimer = useRef<number | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await readJson<Status>(await fetch("/api/kb/status?accuracy=1", { cache: "no-store" })));
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "خواندن وضعیت پایگاه ناموفق بود.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      if (pollTimer.current) window.clearTimeout(pollTimer.current);
+    };
+  }, [load]);
+
+  // A crawl runs on the server; the page polls while it does and stops when it stops.
+  useEffect(() => {
+    if (!status?.crawl.running) return;
+    pollTimer.current = window.setTimeout(() => void load(), 2000);
+    return () => {
+      if (pollTimer.current) window.clearTimeout(pollTimer.current);
+    };
+  }, [status, load]);
+
+  async function startCrawl() {
+    setBusy(true);
+    setError("");
+    try {
+      const answer = await readJson<{ ok: boolean; started?: boolean; reason?: string }>(
+        await fetch("/api/kb/crawl", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "start", githubToken: token.trim() || undefined, perFolder: 30 }),
+        }),
+      );
+      if (answer.reason === "already-running") setError("ریسرچ از قبل در حال اجراست.");
+      setToken("");
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "شروع ریسرچ ناموفق بود.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopCrawl() {
+    setBusy(true);
+    try {
+      await readJson(await fetch("/api/kb/crawl", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) }));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function lookUp(event?: FormEvent) {
+    event?.preventDefault();
+    if (!word.trim()) return;
+    setEvidenceError("");
+    try {
+      setEvidence(await readJson<Evidence>(await fetch(`/api/kb/evidence?word=${encodeURIComponent(word.trim())}`, { cache: "no-store" })));
+    } catch (reason) {
+      setEvidence(null);
+      setEvidenceError(reason instanceof Error ? reason.message : "جست‌وجو ناموفق بود.");
+    }
+  }
+
+  async function findNearest(id: string) {
+    setMatchId(id);
+    setError("");
+    try {
+      setMatch(await readJson<MatchAnswer>(await fetch("/api/kb/match", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, limit: 8 }) })));
+    } catch (reason) {
+      setMatch(null);
+      setError(reason instanceof Error ? reason.message : "تطبیق ناموفق بود.");
+    }
+  }
+
+  /**
+   * The nearest-sample check on the newest pad in the base.
+   *
+   * The id is not invented: it is read from the evidence of the first word, or taken from
+   * the last row the server returns for that word. When the base is empty there is nothing
+   * to search, and the page says that instead of producing a fake example.
+   */
+  async function matchNewest() {
+    if (!evidence?.examples.length) {
+      setError("اول یک واژه را جست‌وجو کنید تا شناسهٔ یک نمونهٔ واقعی داشته باشیم.");
+      return;
+    }
+    await findNearest(evidence.examples[0].id);
+  }
+
+  const stats = status?.stats;
+  const crawl = status?.crawl;
+  // A measured value or none: every branch below reads this, so it is narrowed once.
+  const accuracy = status && status.accuracy.queries > 0 ? status.accuracy : null;
+
+  return (
+    <div className="dashboard-page kb-page">
+      <section className="welcome-row">
+        <div>
+          <div className="eyebrow"><span /> پایگاه دانش دستخط</div>
+          <h2>نمونه‌های واقعی، تطبیق شکلی، بدون مصرف توکن</h2>
+          <p>
+            هر نمونه از مخزن باز دانشگاه امیرکبیر خوانده می‌شود و واژه‌اش از پاسخ رسمی همان برگه
+            می‌آید. این پایگاه شکل را با ریاضی مقایسه می‌کند؛ خواندن برگه همچنان با مدل تصویری است.
+          </p>
+        </div>
+        <div className="welcome-actions">
+          {crawl?.running ? (
+            <button className="btn btn-secondary" onClick={stopCrawl} disabled={busy}><Square size={17} /> توقف</button>
+          ) : (
+            <button className="btn btn-primary" onClick={startCrawl} disabled={busy}><Play size={17} /> تکمیل پایگاه</button>
+          )}
+          <button className="btn btn-soft" onClick={() => void load()} disabled={busy}><RefreshCw size={17} /> تازه‌سازی</button>
+        </div>
+      </section>
+
+      {error && (
+        <div className="kb-alert" role="alert"><AlertTriangle size={17} /><span>{error}</span></div>
+      )}
+
+      <section className="stats-grid" aria-label="آمار پایگاه دانش">
+        <article className="stat-card card">
+          <div className="stat-icon stat-icon-mint"><Database size={20} strokeWidth={1.8} /></div>
+          <div className="stat-copy"><span>نمونهٔ واقعی</span><strong>{faNumber(stats?.samples ?? 0)}</strong><small>{faNumber(stats?.bytes ?? 0)} بایت روی دیسک</small></div>
+        </article>
+        <article className="stat-card card">
+          <div className="stat-icon stat-icon-blue"><BookOpenCheck size={20} strokeWidth={1.8} /></div>
+          <div className="stat-copy"><span>واژهٔ متمایز</span><strong>{faNumber(stats?.words ?? 0)}</strong><small>از پاسخ رسمی هر برگه</small></div>
+        </article>
+        <article className="stat-card card">
+          <div className="stat-icon stat-icon-amber"><UsersRound size={20} strokeWidth={1.8} /></div>
+          <div className="stat-copy"><span>نویسندهٔ متمایز</span><strong>{faNumber(stats?.writers ?? 0)}</strong><small>هر نویسنده یک دست متفاوت</small></div>
+        </article>
+        <article className="stat-card card">
+          <div className="stat-icon stat-icon-violet"><Zap size={20} strokeWidth={1.8} /></div>
+          <div className="stat-copy"><span>مصرف توکن</span><strong>صفر</strong><small>ریاضی روی اعداد، نه مدل</small></div>
+        </article>
+      </section>
+
+      <section className="kb-grid">
+        <article className="card kb-card">
+          <div className="card-header">
+            <div>
+              <div className="card-title">دقتِ اندازه‌گیری‌شده روی همین پایگاه</div>
+              <div className="card-subtitle">هر نمونه در برابر بقیه جست‌وجو می‌شود؛ فقط واژه‌هایی که بیش از یک نویسنده دارند</div>
+            </div>
+            <Gauge size={18} />
+          </div>
+          <div className="kb-accuracy">
+            {accuracy ? (
+              <>
+                <div className="kb-accuracy-row"><span>نزدیک‌ترین همسایه همان واژه است (top-1)</span><strong>{faNumber(accuracy.top1, 1)}٪</strong></div>
+                <div className="kb-accuracy-row"><span>واژهٔ درست در ۵ نتیجهٔ اول (top-5)</span><strong>{faNumber(accuracy.top5, 1)}٪</strong></div>
+                <div className="kb-accuracy-row"><span>حدس تصادفی روی {faNumber(accuracy.words)} واژه</span><strong className="kb-muted">{faNumber(accuracy.chance, 2)}٪</strong></div>
+                <div className="kb-accuracy-row"><span>پرسش‌های آزموده‌شده</span><strong>{faNumber(accuracy.queries)}</strong></div>
+              </>
+            ) : (
+              <p className="kb-empty">
+                پایگاه هنوز آن‌قدر نمونه ندارد که اندازه‌گیری معنادار باشد. عددی نشان داده نمی‌شود،
+                چون عدد ساختگی بدتر از نبودِ عدد است.
+              </p>
+            )}
+          </div>
+          <p className="kb-footnote">
+            این عدد دربارهٔ <strong>دستخط دیده‌نشده</strong> چیزی نمی‌گوید؛ فقط می‌گوید پایگاه تا چه
+            اندازه با خودش سازگار است. برای همین هیچ‌جا جای خواندن مدل را نمی‌گیرد.
+          </p>
+        </article>
+
+        <article className="card kb-card">
+          <div className="card-header">
+            <div>
+              <div className="card-title">وضعیت ریسرچ</div>
+              <div className="card-subtitle">
+                {crawl?.running ? "در حال خواندن نمونه‌های تازه از مخزن باز" : "متوقف — با «تکمیل پایگاه» ادامه می‌دهد"}
+              </div>
+            </div>
+            <BrainCircuit size={18} />
+          </div>
+          <div className="kb-accuracy">
+            <div className="kb-accuracy-row"><span>درخواست GitHub</span><strong>{faNumber(crawl?.requests ?? 0)}</strong></div>
+            <div className="kb-accuracy-row"><span>برگهٔ خوانده‌شده</span><strong>{faNumber(crawl?.fetched ?? 0)}</strong></div>
+            <div className="kb-accuracy-row"><span>واژهٔ پیدانشده</span><strong className={crawl?.wordMisses ? "kb-warn" : ""}>{faNumber(crawl?.wordMisses ?? 0)}</strong></div>
+            <div className="kb-accuracy-row"><span>مسیر شبکه</span><strong className="kb-muted">{crawl?.via === "curl" ? "curl" : crawl?.via === "node" ? "Node" : "—"}</strong></div>
+          </div>
+          <div className="kb-token-row">
+            <label htmlFor="kb-token">توکن GitHub (اختیاری)</label>
+            <div className="kb-token-input">
+              <input
+                id="kb-token"
+                type={showToken ? "text" : "password"}
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                placeholder={showToken ? "ghp_…" : "بدون توکن، ساعتی ۶۰ درخواست"}
+                dir="ltr"
+              />
+              <button type="button" className="btn btn-ghost" onClick={() => setShowToken((value) => !value)}>{showToken ? "پنهان" : "نمایش"}</button>
+            </div>
+            <small>توکن فقط برای همین ریسرچ استفاده می‌شود و ذخیره نمی‌شود.</small>
+          </div>
+          {crawl?.lastError && <p className="kb-footnote kb-warn">{crawl.lastError}</p>}
+          {crawl?.current && <p className="kb-footnote" dir="ltr">{crawl.current}</p>}
+        </article>
+      </section>
+
+      <section className="card kb-card kb-wide">
+        <div className="card-header">
+          <div>
+            <div className="card-title">یک واژه را ببین: چه کسانی و چطور نوشته‌اند</div>
+            <div className="card-subtitle">واژه در فهرست ۱۰۰٬۹۰۷ واژه‌ای بررسی می‌شود و نمونه‌های واقعی همان واژه می‌آید</div>
+          </div>
+          <Search size={18} />
+        </div>
+        <form className="kb-search" onSubmit={lookUp}>
+          <input value={word} onChange={(event) => setWord(event.target.value)} placeholder="واژهٔ فارسی…" aria-label="واژه" />
+          <button className="btn btn-primary" type="submit">جست‌وجو</button>
+        </form>
+
+        {evidenceError && <p className="kb-footnote kb-warn">{evidenceError}</p>}
+
+        {evidence && (
+          <>
+            <div className="kb-badges">
+              <span className={`kb-badge ${evidence.inLexicon ? "ok" : "warn"}`}>
+                {evidence.inLexicon ? "در فهرست واژگان هست" : "در فهرست واژگان نیست"}
+              </span>
+              <span className="kb-badge">{faNumber(evidence.samples)} نمونه</span>
+              <span className="kb-badge">{faNumber(evidence.writers)} نویسندهٔ متفاوت</span>
+              {evidence.normalised !== evidence.query && <span className="kb-badge">نرمال‌شده: {evidence.normalised}</span>}
+            </div>
+            {evidence.examples.length ? (
+              <div className="kb-table-wrap">
+                <table className="data-table kb-table">
+                  <thead>
+                    <tr><th>نمونهٔ واقعی</th><th>نویسنده</th><th>نوع برگه</th><th>قلم</th><th>خط‌ها</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    {evidence.examples.map((example) => (
+                      <tr key={example.id}>
+                        <td dir="ltr">{example.id}</td>
+                        <td dir="ltr">{String(example.writer).replace("urn:uuid:", "").slice(0, 8)}</td>
+                        <td dir="ltr">{example.type || "—"}</td>
+                        <td>{faNumber(example.strokes)}</td>
+                        <td>{example.lines.slice(0, 2).join(" · ") || "—"}</td>
+                        <td><button className="btn btn-ghost" type="button" onClick={() => void findNearest(example.id)}><CircleDot size={15} /> تطبیق</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="kb-empty">
+                این واژه در پایگاه نیست. «نیست» یعنی در نمونه‌های خوانده‌شده نبوده — نه اینکه واژه غلط
+                است. با «تکمیل پایگاه» بیشتر می‌شود.
+              </p>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="card kb-card kb-wide">
+        <div className="card-header">
+          <div>
+            <div className="card-title">تطبیق شکلی در کل پایگاه</div>
+            <div className="card-subtitle">نزدیک‌ترین شکل‌ها به یک نمونهٔ واقعی — ریاضی خالص، بدون مدل</div>
+          </div>
+          <Timer size={18} />
+        </div>
+        <div className="kb-search">
+          <input
+            value={matchId}
+            onChange={(event) => setMatchId(event.target.value)}
+            placeholder="شناسهٔ نمونه، مثل SLTLabAUT/POH-Db:10028"
+            aria-label="شناسهٔ نمونه"
+            dir="ltr"
+          />
+          <button className="btn btn-secondary" type="button" onClick={() => void findNearest(matchId.trim())} disabled={!matchId.trim()}>تطبیق</button>
+          <button className="btn btn-ghost" type="button" onClick={() => void matchNewest()}>نمونهٔ واژهٔ بالا</button>
+        </div>
+
+        {match && (
+          <>
+            <div className="kb-badges">
+              <span className="kb-badge">{faNumber(match.scanned)} نمونه بررسی شد</span>
+              <span className="kb-badge">{faNumber(match.ms, 1)} میلی‌ثانیه</span>
+              {match.query.word && <span className="kb-badge">واژهٔ پرسش: {match.query.word}</span>}
+              <span className={`kb-badge ${match.nearestSameWriter ? "ok" : "warn"}`}>
+                {match.nearestSameWriter === null ? "نویسنده نامعلوم" : match.nearestSameWriter ? "نزدیک‌ترین، همان نویسنده" : "نزدیک‌ترین، نویسندهٔ دیگر"}
+              </span>
+              {match.sameWordCount !== null && <span className="kb-badge">{faNumber(match.sameWordCount)} نتیجه با واژهٔ یکسان</span>}
+            </div>
+            <div className="kb-table-wrap">
+              <table className="data-table kb-table">
+                <thead>
+                  <tr><th>فاصله</th><th>واژه</th><th>نویسنده</th><th>همان نویسنده؟</th></tr>
+                </thead>
+                <tbody>
+                  {match.matches.map((entry) => (
+                    <tr key={entry.id}>
+                      <td dir="ltr">{entry.distance.toFixed(4)}</td>
+                      <td>{entry.word || "—"}</td>
+                      <td dir="ltr">{String(entry.writer).replace("urn:uuid:", "").slice(0, 8)}</td>
+                      <td>{entry.sameWriter === null ? "—" : entry.sameWriter ? "بله" : "خیر"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="card kb-card kb-wide">
+        <div className="card-header">
+          <div>
+            <div className="card-title">این پایگاه چه می‌کند و چه نمی‌کند</div>
+            <div className="card-subtitle">تفاوت این دو، همان چیزی است که به آن می‌توان اتکا کرد</div>
+          </div>
+          <Download size={18} />
+        </div>
+        <div className="kb-truth">
+          <div>
+            <h3>می‌کند</h3>
+            <ul>
+              <li>نمونه‌های واقعی دست‌نویس را از منبع باز می‌خواند و واژه‌شان را از پاسخ رسمی همان برگه برمی‌دارد.</li>
+              <li>شکل هر نمونه را به ۱۲۸ عدد تبدیل می‌کند و هر جست‌وجو را در کمتر از یک میلی‌ثانیه انجام می‌دهد.</li>
+              <li>می‌گوید یک واژه را چند نویسندهٔ متفاوت و به چه شکل‌هایی نوشته‌اند.</li>
+              <li>هرچه بیشتر اجرا شود، نمونه و نویسنده بیشتری می‌گیرد و پایگاه بزرگ‌تر می‌شود.</li>
+            </ul>
+          </div>
+          <div>
+            <h3>نمی‌کند</h3>
+            <ul>
+              <li>«همهٔ دستخط‌های اینترنت» وجود ندارد؛ فقط مخزن‌هایی که هم جوهر و هم متن دارند خوانده می‌شوند.</li>
+              <li>با دقت اندازه‌گیری‌شدهٔ بالا، به‌تنهایی واژه را قطعی نمی‌خواند؛ خواندن برگه همچنان با مدل تصویری است.</li>
+              <li>تصویر تولید نمی‌کند و نمونهٔ ساختگی نمی‌سازد؛ نمونه‌ای که واقعی نباشد، هر عددی را بی‌معنا می‌کند.</li>
+              <li>متن برگه را از مدل نمی‌گیرد؛ اگر مدل نخواند، این پایگاه جایش را نمی‌گیرد.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

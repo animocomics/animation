@@ -15,6 +15,8 @@ import { loadWorkspace } from "@/lib/server/workspace-store";
 import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib/types";
 import { providerErrorHttpStatus } from "@/lib/error-message";
 import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
+import { candidateWords, checkReading, storeStats } from "@/lib/server/handwriting-kb";
+import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -167,6 +169,36 @@ export async function POST(request: Request) {
           }],
         };
       }
+    }
+
+    // The knowledge base does not read the sheet — the model already did. What it adds is a
+    // check on that reading: a word the model produced that is not in the 100,907-word list
+    // is either a real word the list is missing or a misreading, and the teacher should see
+    // which. This costs no tokens and never changes a score, only the review queue.
+    try {
+      const readWords = candidateWords(normalized.questions.map((question) => `${question.transcript} ${question.extractedAnswer}`).join(" "));
+      if (readWords.length && storeStats().samples > 0) {
+        const lexicon = loadLexicon();
+        const unknown = readWords
+          .map((word) => checkReading(word, lexicon.words, normaliseWord))
+          .filter((check) => check.word && !check.inLexicon);
+        if (unknown.length) {
+          normalized = {
+            ...normalized,
+            flags: [
+              ...normalized.flags,
+              {
+                id: `flag_${randomUUID()}`,
+                type: "ambiguous",
+                severity: "warning",
+                message: `${unknown.slice(0, 6).map((check) => `«${check.word}»`).join("، ")}${unknown.length > 6 ? ` و ${unknown.length - 6} واژهٔ دیگر` : ""} در فهرست واژگان فارسی نیست. یا واژهٔ تخصصی/محاوره‌ای است یا خوانش برگه نیاز به بازبینی دارد.`,
+              },
+            ],
+          };
+        }
+      }
+    } catch {
+      // A vocabulary check that fails must not turn a finished grading into a failed one.
     }
 
     await recordJob("succeeded", usage);

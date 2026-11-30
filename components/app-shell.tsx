@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, Settings, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
+import { BarChart3, Bell, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, Database, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, Settings, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { faDate, faNumber } from "../lib/utils";
 
@@ -14,6 +14,7 @@ const navigation = [
   { href: "/grading", label: "آزمون جدید", icon: Sparkles },
   { href: "/review", label: "بازبینی نمرات", icon: ClipboardCheck, badge: true },
   { href: "/reports", label: "گزارش و تحلیل", icon: BarChart3 },
+  { href: "/knowledge", label: "پایگاه دانش دستخط", icon: Database },
 ];
 
 const pageTitles: Array<{ match: (path: string) => boolean; title: string; subtitle: string }> = [
@@ -23,6 +24,7 @@ const pageTitles: Array<{ match: (path: string) => boolean; title: string; subti
   { match: (path) => path.startsWith("/grading"), title: "آزمون جدید", subtitle: "از ساخت بارم تا دریافت نتیجه، در چهار گام" },
   { match: (path) => path.startsWith("/review"), title: "بازبینی نمرات", subtitle: "بررسی شواهد و تأیید نهایی توسط معلم" },
   { match: (path) => path.startsWith("/reports"), title: "گزارش و تحلیل", subtitle: "عملکرد کلاس و نقاط نیازمند توجه" },
+  { match: (path) => path.startsWith("/knowledge"), title: "پایگاه دانش دستخط", subtitle: "نمونه‌های واقعی دست‌نویس و تطبیق شکلی واژه‌ها" },
   { match: (path) => path.startsWith("/admin"), title: "مدیریت سامانه", subtitle: "کاربران، اتصال امن مدل و مصرف سرویس" },
   { match: (path) => path.startsWith("/settings"), title: "تنظیمات", subtitle: "سیاست‌های تصحیح و مدیریت فضای کاری" },
   { match: (path) => path.startsWith("/help"), title: "راهنمای نمره", subtitle: "مسیر درست برای یک تصحیح قابل اتکا" },
