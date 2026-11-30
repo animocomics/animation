@@ -167,6 +167,53 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
   };
 }
 
+/* ── which model can actually see ──────────────────────────────────────────────────────── */
+
+/**
+ * Discover the models this key can use, and pick one that reads images.
+ *
+ * Nobody should have to guess a model id: the catalogue the key can see is the authority, and a
+ * wrong id fails the whole run with a 404 that looks like a network problem. When `--vision-model`
+ * is `auto`, the catalogue is filtered for a declared image input, then ordered by known ability on
+ * Persian handwriting (Gemini Flash first — it is the one measured at CER 0.13 on handwritten
+ * Arabic-script pages, and the free tiers of the same family were the only models the operator
+ * reported reading a page correctly).
+ */
+const PREFERRED_VISION = [
+  /gemini-2\.5-flash/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
+  /qwen.*(?:vl|max|3)/i, /claude.*(?:sonnet|opus|haiku)/i, /gpt-4o/i, /gpt-5/i,
+  /kimi/i, /glm-4.*v/i, /pixtral/i, /llama.*vision/i, /mistral.*vision/i,
+];
+
+function declaresImage(model) {
+  const modalities = []
+    .concat(model.input_modalities || [])
+    .concat((model.architecture && model.architecture.input_modalities) || []);
+  if (modalities.length) return modalities.includes("image");
+  // No declaration: fall back to the name, which on every router names the vision families.
+  return /vl|vision|gemini|gpt-4o|gpt-5|claude|kimi|glm-4|pixtral|omni|multimodal/i.test(String(model.id || ""));
+}
+
+async function catalogue() {
+  const response = await fetch(`${BASE}/models`, {
+    headers: { Authorization: `Bearer ${KEY}` },
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) throw new Error(`GET /models → HTTP ${response.status}`);
+  const payload = await response.json();
+  return Array.isArray(payload.data) ? payload.data : [];
+}
+
+async function pickVisionModel(models) {
+  const seeing = models.filter(declaresImage).map((model) => String(model.id));
+  if (!seeing.length) throw new Error("no model in this account's catalogue declares image input; the key may be limited to text models");
+  for (const pattern of PREFERRED_VISION) {
+    const hit = seeing.find((id) => pattern.test(id));
+    if (hit) return hit;
+  }
+  return seeing[0];
+}
+
 /* ── the app's own segmentation ───────────────────────────────────────────────────────────── */
 
 async function loadSplitter() {
@@ -435,10 +482,37 @@ async function main() {
   if (!KEY) throw new Error("TOKENROUTER_API_KEY is not set");
   if (!options.images || !options.images.length) throw new Error("--images is required");
   if (!options.visionModel) throw new Error("--vision-model is required (the model that must see the page)");
+  if (options.images.length === 1 && /^auto$/i.test(options.images[0])) {
+    // The operator's three pages, by name. Not "every jpg in .reads": that directory also holds the
+    // derived crops this bench produced on earlier rounds, and reading those would score the code
+    // against itself instead of against a photograph.
+    const originals = ["0fbceb1c5fee45358cf3f8228ab54129.jpg", "233405_300.jpg", "357025_274.jpg"]
+      .map((name) => path.join(ROOT, ".reads", name))
+      .filter((file) => fs.existsSync(file));
+    options.images = originals.length ? originals : fs.readdirSync(path.join(ROOT, ".reads")).filter((name) => /\.jpe?g$/i.test(name)).map((name) => path.join(ROOT, ".reads", name));
+    process.stderr.write(`  images: ${options.images.map((file) => path.basename(file)).join(", ")}\n`);
+  }
   const missing = options.images.filter((file) => !fs.existsSync(file));
   if (missing.length) throw new Error(`missing files: ${missing.join(", ")}`);
 
   const started = Date.now();
+  let models = [];
+  try {
+    models = await catalogue();
+  } catch (error) {
+    process.stderr.write(`  catalogue unavailable: ${String(error.message || error)}\n`);
+  }
+  if (models.length) process.stderr.write(`  ${models.length} models visible to this key\n`);
+  if (/^auto$/i.test(options.visionModel || "") || !options.visionModel) {
+    options.visionModel = await pickVisionModel(models);
+    process.stderr.write(`  reading model chosen from the catalogue: ${options.visionModel}\n`);
+  }
+  if (options.reviewModel && /^auto$/i.test(options.reviewModel)) {
+    // The free tier is text-only by design; it is only ever used for language, never for a page.
+    const free = models.map((model) => String(model.id)).find((id) => /-free$|:free$/i.test(id));
+    options.reviewModel = free || "";
+    process.stderr.write(`  review model: ${options.reviewModel || "(none free found, skipping)"}\n`);
+  }
   const split = await loadSplitter();
   const results = [];
   for (const file of options.images) {
