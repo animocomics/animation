@@ -93,12 +93,24 @@ jobs:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
         run: |
           set -euo pipefail
+          # Errors must be readable from the API too: the sandbox that inspects this run cannot
+          # download job logs, but it can read check-run annotations. So the last lines of any
+          # failure become one annotation instead of being buried in the log.
+          set +e
           node tools/reading-bench/live-reading.cjs \
             --images "${{ inputs.images || 'auto' }}" \
             --vision-model "${{ inputs.vision_model || 'auto' }}" \
             --review-model "${{ inputs.review_model || 'auto' }}" \
             --modes "${{ inputs.modes || 'A,B,C' }}" \
-            --out report.md
+            --out report.md 2> bench.err
+          status=$?
+          set -e
+          cat bench.err
+          if [ $status -ne 0 ]; then
+            tail -n 8 bench.err | tr '\n' ' ' | cut -c1-900 | sed 's/%/%25/g; s/\r//g' > /tmp/reason
+            echo "::error::bench failed: $(cat /tmp/reason)"
+            exit $status
+          fi
 
       - name: Put the report on the run page and keep it as an artifact
         if: always()
