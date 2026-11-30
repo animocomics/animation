@@ -165,7 +165,7 @@ async function main() {
 
     const pageHtml = await request("GET", "/", undefined, cookie);
     check("panel is served to a logged-in session", pageHtml.status === 200 && pageHtml.text.includes("آزمایشگاه دستخط"));
-    check("panel states the measured accuracy, not a promise", pageHtml.text.includes("۲۷٫۵٪"));
+    check("panel states the measured accuracy, not a promise", pageHtml.text.includes("۱۹٪") && pageHtml.text.includes("۴۲۰ واژه"));
 
     const logout = await request("POST", "/api/logout", {}, cookie);
     const afterLogout = await request("GET", "/api/state", undefined, cookie);
