@@ -138,10 +138,61 @@ const REVIEW_SYSTEM = [
 /* ── provider call ────────────────────────────────────────────────────────────────────────── */
 
 let requests = 0;
+let lastRequestAt = 0;
+
+/**
+ * A free tier allows a handful of requests a minute, and the measured run hit it: after seven
+ * requests Gemini answered 429 and three of the modes never ran. Waiting is not a workaround, it is
+ * the correct behaviour for a free key — and it is cheaper than a retry storm that ends in a longer
+ * ban. Fifteen seconds keeps a run under five requests a minute; anything with a paid key sets this
+ * to zero.
+ */
+const MIN_GAP_MS = (() => {
+  const configured = Number(process.env.BENCH_MIN_GAP_MS || "");
+  if (Number.isFinite(configured) && configured >= 0 && process.env.BENCH_MIN_GAP_MS) return configured;
+  return PROVIDER === "gemini" ? 15_000 : 0;
+})();
+const RETRY_GAP_MS = Number(process.env.BENCH_RETRY_GAP_MS || 25_000);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pace() {
+  if (!MIN_GAP_MS) return;
+  const wait = MIN_GAP_MS - (Date.now() - lastRequestAt);
+  if (wait > 0) await sleep(wait);
+  lastRequestAt = Date.now();
+}
 let promptChars = 0;
 let imageCount = 0;
 
-async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
+async function chat(options_) {
+  /*
+   * Retry the two failures that mean "not now" rather than "not possible". A 429 on a free key is the
+   * first kind; a 404 for a retired model or a 403 for an unentitled one is the second and is passed
+   * up immediately, so the caller can try a different model instead of waiting out a clock.
+   */
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await pace();
+      return await chatOnce(options_);
+    } catch (error) {
+      lastError = error;
+      const message = String(error.message || error);
+      const retryable = /HTTP (?:429|500|502|503|504)/.test(message) || /timeout|aborted/i.test(message);
+      if (!retryable) throw error;
+      if (attempt === 3) break;
+      const delay = RETRY_GAP_MS * (attempt + 1);
+      process.stderr.write(`    retryable: ${message.slice(0, 90)} — waiting ${Math.round(delay / 1000)}s\n`);
+      await sleep(delay);
+    }
+  }
+  throw lastError;
+}
+
+async function chatOnce({ model, system, user, images = [], maxTokens = 2048 }) {
   if (!KEY) throw new Error(`${PROVIDER === "gemini" ? "GEMINI_API_KEY" : PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   const content = [{ type: "text", text: user }];
   for (const image of images) {
@@ -174,12 +225,23 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
    * free model reads these pages today".
    */
   if (PROVIDER === "gemini") {
-    const parts = [{ text: `${system}\n\n${user}` }];
+    const parts = [{ text: user }];
     for (const image of images) parts.push({ inline_data: { mime_type: String(image).startsWith("iVBOR") ? "image/png" : "image/jpeg", data: image } });
+      /*
+       * `thinkingBudget: 0` is not a performance tweak, it is a correctness fix. Measured on the essay,
+       * the budget was spent on the model's own reasoning, the output ceiling was reached mid-thought,
+       * and the "reading" arrived with lines like «Wait, line 5: …» inside it — which a teacher would
+       * read as part of the student's answer. Reading ink needs perception, not deliberation, and the
+       * empty budget is what makes the answer consist only of the reading.
+       */
     const response = await fetch(`${BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(KEY)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { maxOutputTokens: maxTokens, temperature: 0 } }),
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+        generationConfig: { maxOutputTokens: maxTokens, temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+      }),
       signal: AbortSignal.timeout(180_000),
     });
     const text = await response.text();
@@ -618,6 +680,52 @@ function suggestions(word) {
   return hits;
 }
 
+/* ── cleanup ── */
+
+/**
+ * Remove the model's own commentary from a reading.
+ *
+ * Even with thinking switched off, a model occasionally narrates: «Wait, line 5:`, `Let me verify».
+ * Those lines are not handwriting, and a teacher reading a transcript cannot be expected to tell
+ * them apart from the student's words. The rules are deliberately narrow — an English sentence
+ * fragment at the start of a line, or a line that is mostly Latin letters while carrying no Persian
+ * text — because the opposite mistake (deleting a real answer because it contained "RAM") would be
+ * far worse.
+ */
+function cleanReading(text) {
+  const KEEP_LATIN = /^(?:RAM|ROM|CPU|ALU|I\/O|URL|HTTP|PC|USB|AI|IT)\b/i;
+  return String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (/^(?:wait|let me|let's|okay|so |the |it says|line \d|note:|actually|hmm|looking at)/i.test(line)) return false;
+      const persian = (line.match(/[\u0600-\u06FF]/g) || []).length;
+      const latin = (line.match(/[A-Za-z]/g) || []).length;
+      if (latin > persian && !KEEP_LATIN.test(line) && persian < 3) return false;
+      // Backticks are never handwriting: they are the model quoting itself, usually mid-correction.
+      if (/`/.test(line)) return false;
+      // A line carrying mostly English words is narration even when a Persian word is embedded in it
+      // («… (there's a kasra under r?)»). Counted as words, not letters, because a Persian sentence
+      // with one English acronym is a reading, while an English aside with one Persian quote is not.
+      const words = line.split(/\s+/).filter(Boolean);
+      const latinWords = words.filter((word) => /^[A-Za-z][A-Za-z'?.,:;()-]*$/.test(word) && !KEEP_LATIN.test(word)).length;
+      /*
+       * A reading line does not contain an English word *after* its Persian words. Narration does:
+       * «ارد فرای ایراندوست (there's a kasra under r? …)» starts in Persian and slides into English,
+       * which is exactly the shape of a model explaining itself. Ordinary readings also carry Latin
+       * acronyms — «RAM و ROM» — so the test looks for English words in the tail, not anywhere.
+       */
+      const firstLatin = words.findIndex((word) => /^[A-Za-z]/.test(word) && !KEEP_LATIN.test(word));
+      const tail = firstLatin >= 0 ? words.slice(firstLatin) : [];
+      const tailLatin = tail.filter((word) => /^[A-Za-z][A-Za-z'?.,:;()-]*$/.test(word)).length;
+      if (tail.length >= 3 && tailLatin / tail.length > 0.5) return false;
+      if (words.length >= 4 && latinWords / words.length > 0.5) return false;
+      return true;
+    })
+    .join("\n");
+}
+
 /* ── scoring ──────────────────────────────────────────────────────────────────────────────── */
 
 function tokens(reading) {
@@ -779,7 +887,7 @@ async function main() {
         const result = await readPage(file, mode, split);
         entry = {
           mode,
-          answer: result.answer,
+          answer: cleanReading(result.answer),
           crops: result.crops,
           note: result.note,
           ms: result.ms,
