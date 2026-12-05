@@ -182,6 +182,33 @@ jobs:
           print(f"::notice::free text model on a real page: {flat}")
           PY
 
+      - name: List the Gemini models this key can actually see images with
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "no Gemini key; skipping" > gemini-models.txt
+            exit 0
+          fi
+          # Not a guess about which model to use: the account's own list decides, and it is published
+          # so a 404 ("no longer available") can be told apart from a permission problem.
+          curl --fail --silent --show-error --max-time 60 \
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=$GEMINI_API_KEY" -o gemini-models.json
+          node -e '
+            const payload = JSON.parse(require("node:fs").readFileSync("gemini-models.json", "utf8"));
+            const rows = (payload.models || []).map((m) => ({
+              id: String(m.name || "").replace(/^models\//, ""),
+              methods: m.supportedGenerationMethods || [],
+            }));
+            const usable = rows.filter((row) => row.methods.includes("generateContent") && !/tts|embedding|aqa|imagen|veo|-live|image-generation/i.test(row.id));
+            const text = usable.map((row) => row.id).join("\n");
+            require("node:fs").writeFileSync("gemini-models.txt", text + "\n");
+            console.log(`gemini models total: ${rows.length}, usable for a page: ${usable.length}`);
+            console.log(text);
+            console.log(`::notice::gemini models usable for a page: ${usable.map((row) => row.id).join(", ").slice(0, 800)}`);
+          '
+
       - name: Read the pages in every mode
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
@@ -272,5 +299,6 @@ jobs:
           path: |
             report.md
             models.txt
+            gemini-models.txt
             probe-image.txt
           if-no-files-found: warn
