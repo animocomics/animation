@@ -48,14 +48,21 @@ const PROVIDER = (() => {
   const index = process.argv.indexOf("--provider");
   const named = index >= 0 ? String(process.argv[index + 1] || "") : "";
   if (named) return named.trim().toLowerCase();
+  // No provider named: use whichever key is present, preferring the one that is known to have a
+  // seeing model on a free tier.
+  if (process.env.GEMINI_API_KEY) return "gemini";
   if (process.env.OPENROUTER_API_KEY) return "openrouter";
   return "tokenrouter";
 })();
 
-const BASE = (PROVIDER === "openrouter"
-  ? process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
-  : process.env.TOKENROUTER_BASE_URL || "https://api.tokenrouter.com/v1").replace(/\/$/, "");
-const KEY = String((PROVIDER === "openrouter" ? process.env.OPENROUTER_API_KEY : process.env.TOKENROUTER_API_KEY) || "").trim();
+const BASE = (PROVIDER === "gemini"
+  ? process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta"
+  : PROVIDER === "openrouter"
+    ? process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
+    : process.env.TOKENROUTER_BASE_URL || "https://api.tokenrouter.com/v1").replace(/\/$/, "");
+const KEY = String((PROVIDER === "gemini"
+  ? process.env.GEMINI_API_KEY
+  : PROVIDER === "openrouter" ? process.env.OPENROUTER_API_KEY : process.env.TOKENROUTER_API_KEY) || "").trim();
 
 /* ── arguments ─────────────────────────────────────────────────────────────────────────────── */
 
@@ -135,7 +142,7 @@ let promptChars = 0;
 let imageCount = 0;
 
 async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
-  if (!KEY) throw new Error(`${PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
+  if (!KEY) throw new Error(`${PROVIDER === "gemini" ? "GEMINI_API_KEY" : PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   const content = [{ type: "text", text: user }];
   for (const image of images) {
     content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } });
@@ -156,6 +163,35 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
   promptChars += user.length + system.length;
   imageCount += images.length;
   const started = Date.now();
+
+  /*
+   * Gemini speaks its own contract, and it is the provider whose free tier is the one the operator
+   * has already seen read a handwritten page correctly on Google's own site. Supporting it here is
+   * not a preference: it is the difference between "no model can be used without paying" and "a
+   * free model reads these pages today".
+   */
+  if (PROVIDER === "gemini") {
+    const parts = [{ text: `${system}\n\n${user}` }];
+    for (const image of images) parts.push({ inline_data: { mime_type: "image/jpeg", data: image } });
+    const response = await fetch(`${BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(KEY)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { maxOutputTokens: maxTokens, temperature: 0 } }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${model} → HTTP ${response.status}: ${text.slice(0, 400).replace(KEY, "[key]")}`);
+    const payload = JSON.parse(text);
+    const candidate = payload.candidates && payload.candidates[0];
+    const answer = (candidate?.content?.parts || []).map((part) => part.text || "").join("").trim();
+    return {
+      answer,
+      ms: Date.now() - started,
+      finish: candidate?.finishReason,
+      usage: payload.usageMetadata || {},
+    };
+  }
+
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", "X-Title": "Nomreh reading bench" },
@@ -221,6 +257,18 @@ function declaresImage(model) {
 }
 
 async function catalogue() {
+  if (PROVIDER === "gemini") {
+    // The Gemini list carries `supportedGenerationMethods`; only the ones that generate content can
+    // answer anything at all, and only flash/pro models read a page well enough to be worth a call.
+    const response = await fetch(`${BASE}/models?pageSize=1000&key=${encodeURIComponent(KEY)}`, { signal: AbortSignal.timeout(60_000) });
+    if (!response.ok) throw new Error(`GET /models → HTTP ${response.status}`);
+    const payload = await response.json();
+    return (payload.models || []).map((model) => ({
+      id: String(model.name || "").replace(/^models\//, ""),
+      input_modalities: ["text", "image"],
+      output_modalities: ["text"],
+    }));
+  }
   const response = await fetch(`${BASE}/models`, {
     headers: { Authorization: `Bearer ${KEY}` },
     signal: AbortSignal.timeout(60_000),
@@ -576,7 +624,7 @@ async function readPage(file, mode, split) {
 }
 
 async function main() {
-  if (!KEY) throw new Error(`${PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
+  if (!KEY) throw new Error(`${PROVIDER === "gemini" ? "GEMINI_API_KEY" : PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   if (!options.images || !options.images.length) throw new Error("--images is required");
   if (!options.visionModel) throw new Error("--vision-model is required (the model that must see the page)");
   if (options.images.length === 1 && /^auto$/i.test(options.images[0])) {

@@ -66,22 +66,32 @@ jobs:
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Confirm the key is present (never printing it)
+      - name: Note which keys are present (never printing them)
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${TOKENROUTER_API_KEY:-}" ]; then
-            echo "::error::The repository secret TOKENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions."
+          for name in TOKENROUTER_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY; do
+            value="${!name:-}"
+            if [ -n "$value" ]; then echo "$name present (${#value} characters)"; else echo "$name absent"; fi
+          done
+          if [ -z "${TOKENROUTER_API_KEY:-}${OPENROUTER_API_KEY:-}${GEMINI_API_KEY:-}" ]; then
+            echo "::error::No API key is configured. Add one of TOKENROUTER_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          echo "key present, length ${#TOKENROUTER_API_KEY} characters"
 
       - name: List the models this key can see
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
         run: |
           set -euo pipefail
+          if [ -z "${TOKENROUTER_API_KEY:-}" ]; then
+            echo "no TokenRouter key; skipping its catalogue"
+            echo "(no TokenRouter key)" > models.txt
+            exit 0
+          fi
           curl --fail --silent --show-error --max-time 60 \
             -H "Authorization: Bearer $TOKENROUTER_API_KEY" \
             https://api.tokenrouter.com/v1/models -o models.json
@@ -176,6 +186,7 @@ jobs:
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
           run_bench() {
@@ -196,13 +207,19 @@ jobs:
           # If the first provider cannot read images, try the second one before giving up: a key can
           # be perfectly valid and still have no vision entitlement, and the operator should not have
           # to discover which of their keys works by hand.
-          if [ -f report.md ] && grep -q "تصویر خوانده نشد" report.md && [ -n "${OPENROUTER_API_KEY:-}" ]; then
-            echo "no vision model on the first provider; retrying through OpenRouter" | tee -a bench.err
+          # Try every key the repository has, in the order most likely to have a free seeing model.
+          for fallback in openrouter gemini; do
+            if [ -f report.md ] && ! grep -q "تصویر خوانده نشد" report.md; then break; fi
+            case "$fallback" in
+              openrouter) [ -n "${OPENROUTER_API_KEY:-}" ] || continue ;;
+              gemini) [ -n "${GEMINI_API_KEY:-}" ] || continue ;;
+            esac
+            echo "no vision model on the previous provider; retrying through $fallback" | tee -a bench.err
             set +e
-            run_bench openrouter
+            run_bench "$fallback"
             status=$?
             set -e
-          fi
+          done
 
           cat bench.err
           # An unreadable image is reported in the report itself (and in the summary), not as a red
