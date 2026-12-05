@@ -1085,6 +1085,8 @@ function buildReport(results, started, visionFailure) {
 }
 
 main().catch((error) => {
-  process.stderr.write(`\n${String(error.message || error)}\n`);
+  // The message alone was not enough to locate a crash: "Invalid array length" says nothing about
+  // which line threw it. The stack goes to stderr so the run's log tail names the file and line.
+  process.stderr.write(`\n${String(error.message || error)}\n${String(error.stack || "").split("\n").slice(1, 5).join("\n")}\n`);
   process.exit(1);
 });
