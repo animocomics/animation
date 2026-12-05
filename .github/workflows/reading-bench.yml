@@ -29,7 +29,7 @@ on:
       modes:
         description: "Modes: A whole page, B equal bands, C line crops, D line crops upscaled"
         required: true
-        default: "L"
+        default: "A,B,C"
       provider:
         description: "tokenrouter (default) or openrouter — same bench, different key"
         required: false
@@ -189,34 +189,33 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
+          # Order matters and is not cosmetic: Gemini's free tier is the one the operator has already
+          # seen read a handwritten page, so it goes first when its key exists. TokenRouter is last
+          # because its key, measured, can only reach a text model.
+          ORDER=""
+          [ -n "${GEMINI_API_KEY:-}" ] && ORDER="$ORDER gemini"
+          [ -n "${OPENROUTER_API_KEY:-}" ] && ORDER="$ORDER openrouter"
+          [ -n "${TOKENROUTER_API_KEY:-}" ] && ORDER="$ORDER tokenrouter"
+          echo "provider order:${ORDER:- (none)}" | tee -a bench.err
+
           run_bench() {
             node tools/reading-bench/live-reading.cjs \
               --provider "$1" \
               --images "${{ inputs.images || 'auto' }}" \
               --vision-model "${{ inputs.vision_model || 'auto' }}" \
               --review-model "${{ inputs.review_model || 'auto' }}" \
-              --modes "${{ inputs.modes || 'L' }}" \
+              --modes "${{ inputs.modes || 'A,B,C' }}" \
               --out report.md 2>> bench.err
           }
           : > bench.err
-          set +e
-          run_bench "${{ inputs.provider || 'tokenrouter' }}"
-          status=$?
-          set -e
-
-          # If the first provider cannot read images, try the second one before giving up: a key can
-          # be perfectly valid and still have no vision entitlement, and the operator should not have
-          # to discover which of their keys works by hand.
-          # Try every key the repository has, in the order most likely to have a free seeing model.
-          for fallback in openrouter gemini; do
+          status=1
+          for provider in ${ORDER:-tokenrouter}; do
+            # Stop as soon as one provider actually read something.
             if [ -f report.md ] && ! grep -q "تصویر خوانده نشد" report.md; then break; fi
-            case "$fallback" in
-              openrouter) [ -n "${OPENROUTER_API_KEY:-}" ] || continue ;;
-              gemini) [ -n "${GEMINI_API_KEY:-}" ] || continue ;;
-            esac
-            echo "no vision model on the previous provider; retrying through $fallback" | tee -a bench.err
+            if [ -n "${{ inputs.provider }}" ] && [ "${{ inputs.provider }}" != "$provider" ] && [ "${{ inputs.provider }}" != "auto" ]; then continue; fi
+            echo "── provider: $provider" | tee -a bench.err
             set +e
-            run_bench "$fallback"
+            run_bench "$provider"
             status=$?
             set -e
           done
