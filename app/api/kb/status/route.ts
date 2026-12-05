@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { crawl, measureAccuracy, storeStats, topWords } from "@/lib/server/handwriting-kb";
+import { backgroundState } from "@/lib/server/kb-background";
 import { listLearned, SHEETS_TO_LEARN } from "@/lib/server/vocabulary";
 
 export const runtime = "nodejs";
@@ -46,6 +47,10 @@ export async function GET(request: Request) {
           };
         })(),
         topWords: topWords(8),
+        // The loop that keeps learning on its own: rounds done, words accepted, and why it is idle
+        // when it is. A page that shows learned words but not whether the loop is running invites
+        // the reader to assume it is.
+        background: backgroundState(),
         accuracy,
         crawl: {
           running: crawl.running,

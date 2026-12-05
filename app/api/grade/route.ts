@@ -18,6 +18,8 @@ import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
 import { candidateWords, checkReading, readSamples, storeStats } from "@/lib/server/handwriting-kb";
 import { applyFixes, buildReviewPrompt, findUnknownWords, judgeFixes, suggestFor, type ReadingFix } from "@/lib/server/reading-review";
 import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
+import { judgeImageQuality } from "@/lib/server/image-quality";
+import { measurePageQuality } from "@/lib/server/page-quality";
 import { historyEvidence, saveReading, wordsOf } from "@/lib/server/reading-history";
 import { learnWord } from "@/lib/server/vocabulary";
 import { isConfirmable, type Evidence } from "@/lib/server/reading-review";
@@ -164,10 +166,47 @@ export async function POST(request: Request) {
     if (preparedBytes > providerByteLimit) {
       throw new ProviderError("حجم تصاویر صفحات پس از آماده‌سازی برای مدل زیاد است؛ تعداد صفحات را کمتر یا PDF را به دسته‌های کوچک‌تر تقسیم کنید.", 413);
     }
+    /*
+     * Before a single token is spent: can this photograph be read at all?
+     *
+     * The measurement is the same line finder the importer uses, so this is not a separate
+     * opinion — it is the number of pixels each line of handwriting will actually have. On the
+     * operator's own pages the range was 85 px (readable with effort) to 25 px (guesses), and no
+     * model closes that gap. The result is written to the job as a flag the teacher sees, and a
+     * page below the floor is still sent — refusing outright would hide the readable parts — but
+     * the reading is marked uncertain instead of being presented as settled.
+     */
+    let qualityNote = "";
+    const flagsForQuality: Array<{ quality: ReturnType<typeof judgeImageQuality>; file: string }> = [];
+    try {
+      const measured = await measurePageQuality(input.files);
+      if (measured) {
+        const quality = judgeImageQuality(measured);
+        qualityNote = quality.verdict;
+        if (!quality.usable) {
+          flagsForQuality.push({ quality, file: measured.file });
+        }
+      }
+    } catch {
+      // A photograph that cannot be decoded is handled by the model call itself; a quality check
+      // that fails must never be the reason a sheet is not graded.
+    }
+    /*
+     * A page too coarse to read is a flag on the result, not a refusal to grade: the readable lines
+     * still count, and the teacher is told which page needs a better photograph. Silence here would
+     * be the worst option — the marks would look as confident as on a sharp scan.
+     */
+    const qualityFlags = flagsForQuality.map(({ quality, file }) => ({
+      id: `flag_quality_${randomUUID()}`,
+      type: "ambiguous" as const,
+      severity: "warning" as const,
+      message: `کیفیت عکس «${file}» برای خواندن مطمئن کافی نیست: ${quality.verdict}`,
+    }));
     setImportStep(startedGrade.job.id, "در حال خواندن برگهٔ دانش‌آموز");
     const firstCall = await callProvider({ ...config, prompt: buildGradingPrompt(input), files: providerFiles });
     usage = { ...firstCall.usage };
     let normalized = normalizeGradingResult(firstCall.result, input, config.provider, config.model, usage);
+    if (qualityFlags.length) normalized = { ...normalized, flags: [...qualityFlags, ...normalized.flags] };
 
     const shouldVerify = input.exam.settings.gradingMode === "precise"
       ? normalized.flags.length > 0 || normalized.questions.some((question) => question.needsReview)

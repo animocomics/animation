@@ -21,6 +21,8 @@ import { faNumber } from "../../lib/utils";
 
 type Status = {
   stats: { samples: number; words: number; writers: number; corpora: number; bytes: number };
+  /** The loop that keeps learning without anyone pressing a button. */
+  background?: BackgroundState;
   topWords?: Array<{ word: string; samples: number }>;
   /** What the base learned from its own sheets — separate from the dictionary. */
   vocabulary?: { learned: number; waiting: number; sheetsNeeded: number; recent: string[] };
@@ -100,7 +102,20 @@ function InkShape({ sig, aspect, label }: { sig: number[]; aspect: number; label
 
 type AgentLog = { at: number; kind: "accept" | "reject" | "same" | "round" | "error"; text: string };
 
+type BackgroundState = {
+  running: boolean;
+  startedAt: number;
+  rounds: number;
+  accepted: number;
+  rejected: number;
+  nextRoundAt: number;
+  lastError: string;
+  idleReason: string;
+};
+
 type AgentAnswer = {
+  /** Present on the loop commands and on GET; a round answered without them leaves it undefined. */
+  background?: BackgroundState;
   accepted: number;
   rejected: number;
   inputTokens: number;
@@ -117,6 +132,7 @@ export function HandwritingKnowledge() {
   // request the operator asked for, not a background job that spends tokens on its own.
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentAnswer, setAgentAnswer] = useState<AgentAnswer | null>(null);
+  const [loopBusy, setLoopBusy] = useState(false);
   const [word, setWord] = useState("با");
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [evidenceError, setEvidenceError] = useState("");
@@ -270,7 +286,33 @@ export function HandwritingKnowledge() {
     }
   }
 
+  /**
+   * Turn the background loop on or off, and show the answer as returned.
+   *
+   * The server owns the truth about whether the loop is running — it may have been started at boot
+   * from the environment, or stopped by another tab — so the button never guesses: it asks, then
+   * reloads the status this page already renders.
+   */
+  async function toggleLoop(action: "start-loop" | "stop-loop") {
+    setLoopBusy(true);
+    setError("");
+    try {
+      const answer = await readJson<AgentAnswer>(await fetch("/api/kb/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      }));
+      setAgentAnswer((previous) => (previous ? { ...previous, background: answer.background } : previous));
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تغییر وضعیت یادگیری پس‌زمینه انجام نشد.");
+    } finally {
+      setLoopBusy(false);
+    }
+  }
+
   const stats = status?.stats;
+  const background = agentAnswer?.background ?? status?.background;
   const crawl = status?.crawl;
   // A measured value or none: every branch below reads this, so it is narrowed once.
   const accuracy = status && status.accuracy.queries > 0 ? status.accuracy : null;
@@ -571,7 +613,30 @@ export function HandwritingKnowledge() {
           <button className="btn btn-primary" type="button" onClick={() => void runAgentRound()} disabled={agentBusy}>
             {agentBusy ? "مدل دارد نگاه می‌کند…" : "یک دور با مدل"}
           </button>
+          {/*
+            The background loop, as a switch with its own state on screen. It is off until asked:
+            a loop that spends a provider's quota without anyone turning it on is not a feature,
+            it is a bill. What it does while running is stated here, in the same words the server
+            uses, so "it is learning in the background" can be checked against counters.
+          */}
+          <button
+            className="btn"
+            type="button"
+            onClick={() => void toggleLoop(background?.running ? "stop-loop" : "start-loop")}
+            disabled={loopBusy}
+          >
+            {loopBusy ? "…" : background?.running ? "توقف یادگیری خودکار" : "یادگیری خودکار در پس‌زمینه"}
+          </button>
         </div>
+        <div className={`kb-accuracy-row ${background?.running ? "kb-live" : ""}`}>
+          <span>یادگیری پس‌زمینه</span>
+          <strong>
+            {background?.running
+              ? `روشن · ${faNumber(background.rounds)} دور · ${faNumber(background.accepted)} واژه ثبت‌شده`
+              : `خاموش${background?.idleReason ? ` — ${background.idleReason}` : ""}`}
+          </strong>
+        </div>
+        {background?.lastError ? <p className="kb-muted">آخرین خطای دور: {background.lastError}</p> : null}
         {agentAnswer ? (
           <>
             <div className="kb-accuracy">
