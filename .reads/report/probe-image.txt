@@ -1,0 +1,25 @@
+=== deepseek/deepseek-v4.1-flash-1017-free ===
+model: deepseek/deepseek-v4.1-flash-1017-free
+image: 357025_274.jpg (155862 bytes)
+HTTP 200 in 56863 ms
+{"content":"متن داخل تصویر به شرح زیر است:\n\nدر ایران همه در پی مدنیت سخنهای رودکی میماند\nهیچ شاعی نیست اندر این جهان\nبهتر از دیدار روی دوستان\nخیلی خوشحال شدم از بازگشت\nبه وطن خود یعنی ایران زمین\nو امیدوارم که خدا بعد چند سال\nدیگر بماند برای خدمت ایران\nدر کره المبرز - بیاد فزای ایران دوست\n۱۳۲۱ تیرماه ۳\nکوشکک - لولر","reasoning":"1.  **Analyze the Request:**\n    *   **Goal:** Read the text in the provided image and transcribe it exactly as written.\n    *   **Condition:** If the image is not visible, output \"تصویر را نمی‌بینم\" ","finish":"stop","usage":{"completion_tokens":2553,"completion_tokens_details":{"reasoning_tokens":2427},"prompt_cache_hit_tokens":512,"prompt_cache_miss_tokens":4,"prompt_tokens":516,"total_tokens":3069}}
+=== deepseek/deepseek-v4.1-flash ===
+model: deepseek/deepseek-v4.1-flash
+image: 357025_274.jpg (155862 bytes)
+HTTP 403 in 495 ms
+{"error":{"code":"","message":"Forbidden. (request id: 20261205225746307424486dz2uPIv9)","type":"api_error"}}
+=== qwen/qwen3-vl-plus ===
+model: qwen/qwen3-vl-plus
+image: 357025_274.jpg (155862 bytes)
+HTTP 403 in 484 ms
+{"error":{"code":"","message":"Forbidden. (request id: 202612052257468104352985E4xwTsy)","type":"api_error"}}
+=== gemini-2.5-flash ===
+model: gemini-2.5-flash
+image: 357025_274.jpg (155862 bytes)
+HTTP 403 in 470 ms
+{"error":{"code":"","message":"Forbidden. (request id: 202612052257473086828311cALZ8EB)","type":"api_error"}}
+=== deepseek/deepseek-v4.1-flash-1017-free (text only, no image) ===
+model: deepseek/deepseek-v4.1-flash-1017-free
+image: (none, text only)
+HTTP 200 in 2573 ms
+{"content":"تصویر را نمی‌بینم.","reasoning":"We need answer in Persian. User asks: \"این تصویر چه می‌گوید؟ متن داخل تصویر را عیناً بازنویسی کن. اگر تصویر را نمی‌بینی، فقط بنویس: تصویر را نمی‌بینم.\" There is no image attached in prompt. Need say o","finish":"stop","usage":{"completion_tokens":97,"completion_tokens_details":{"reasoning_tokens":86},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":77,"prompt_tokens":77,"total_tokens":174}}
