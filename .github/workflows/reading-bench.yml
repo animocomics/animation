@@ -16,6 +16,11 @@ on:
     paths:
       - tools/reading-bench/**
       - .github/workflows/reading-bench.yml
+  # A free tier allows twenty requests a day, so covering three pages in three modes cannot happen in
+  # one run. The schedule continues where the last run stopped, and a resumed reading is never paid
+  # for twice; whatever is already read is kept even when today's quota runs out.
+  schedule:
+    - cron: "20 2 * * *"
   workflow_dispatch:
     inputs:
       vision_model:
@@ -209,6 +214,27 @@ jobs:
             console.log(`::notice::gemini models usable for a page: ${usable.map((row) => row.id).join(", ").slice(0, 800)}`);
           '
 
+      - name: Bring back the readings already made
+        run: |
+          set -euo pipefail
+          mkdir -p .reads/report
+          # The report branch is the durable memory between runs: it holds the last report and its
+          # JSON twin. Fetching it is one request and saves a day's quota.
+          if git fetch --depth 1 origin reading-report 2>/dev/null; then
+            git show FETCH_HEAD:.reads/report/report.json > .reads/report/report.json 2>/dev/null || true
+            git show FETCH_HEAD:.reads/report/report.md > .reads/previous-report.md 2>/dev/null || true
+            node -e '
+              const fs = require("node:fs");
+              const file = ".reads/report/report.json";
+              if (!fs.existsSync(file)) { console.log("no previous readings"); process.exit(0); }
+              const data = JSON.parse(fs.readFileSync(file, "utf8"));
+              const done = (data.pages || []).flatMap((page) => Object.entries(page.modes || {}).filter(([, e]) => e && e.answer).map(([mode]) => `${page.title}:${mode}`));
+              console.log(`previous readings available to resume: ${done.length} (${done.join(", ") || "none"})`);
+            '
+          else
+            echo "first run: nothing to resume"
+          fi
+
       - name: Read the pages in every mode
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
@@ -232,6 +258,7 @@ jobs:
               --vision-model "${{ inputs.vision_model || 'auto' }}" \
               --review-model "${{ inputs.review_model || 'auto' }}" \
               --modes "${{ inputs.modes || 'A,B,C' }}" \
+              --resume .reads/report/report.json \
               --out report.md 2>> bench.err
           }
           : > bench.err
@@ -281,10 +308,11 @@ jobs:
             git checkout -q -B reading-report
             mkdir -p .reads/report
             cp report.md .reads/report/report.md
+            [ -f report.json ] && cp report.json .reads/report/report.json
             # The raw answer the free model gave to a real page, kept beside the report: it is the
             # evidence for the claim "a text model cannot read a photograph".
             [ -f probe-image.txt ] && cp probe-image.txt .reads/report/probe-image.txt
-            git add -f .reads/report/report.md .reads/report/probe-image.txt
+            git add -f .reads/report/report.md .reads/report/report.json .reads/report/probe-image.txt 2>/dev/null || git add -f .reads/report/report.md
             git commit -q -m "Reading report: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "nothing new"
             if git push --force origin HEAD:reading-report 2> push.err; then
               echo "report committed to reading-report"
@@ -304,6 +332,7 @@ jobs:
           name: reading-report
           path: |
             report.md
+            report.json
             models.txt
             gemini-models.txt
             probe-image.txt

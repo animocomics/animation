@@ -78,6 +78,7 @@ function args(argv) {
     else if (name === "vision-model") out.visionModel = value;
     else if (name === "review-model") out.reviewModel = value;
     else if (name === "out") out.out = value;
+    else if (name === "resume") out.resume = value;
     else if (name === "max-tokens") out.maxTokens = Number(value);
     index += 1;
   }
@@ -922,9 +923,47 @@ async function main() {
     byFile.set(file, page);
     results.push(page);
   }
+
+  /*
+   * Resume from the previous run.
+   *
+   * A free tier allows twenty requests a day — about one page, one mode. A comparison of three pages
+   * across three modes therefore takes several days, and it is worthless if each day throws away the
+   * last one's work. So the bench writes a small JSON next to the report, and a later run keeps every
+   * reading that already exists: a mode that was read is not paid for twice, and a mode that the
+   * quota blocked is attempted first today.
+   */
+  if (options.resume && fs.existsSync(options.resume)) {
+    try {
+      const previous = JSON.parse(fs.readFileSync(options.resume, "utf8"));
+      let kept = 0;
+      for (const old of previous.pages || []) {
+        const page = byFile.get(old.file);
+        if (!page) continue;
+        for (const [mode, entry] of Object.entries(old.modes || {})) {
+          if (!entry || entry.error || !entry.answer) continue;
+          page.modes[mode] = { ...entry, fromPreviousRun: old.readAt || previous.startedAt };
+          kept += 1;
+        }
+      }
+      if (kept) process.stderr.write(`  resumed ${kept} reading(s) from the previous run\n`);
+    } catch (error) {
+      process.stderr.write(`  could not resume: ${String(error.message || error)}\n`);
+    }
+  }
+  // Attemp the unread and the quota-blocked work first.
+  const needsWork = (file, mode) => {
+    const entry = byFile.get(file).modes[mode];
+    return !entry || (!entry.answer && !entry.skipped);
+  };
+  tasks.sort((a, b) => Number(needsWork(b.file, b.mode)) - Number(needsWork(a.file, a.mode)));
   for (const task of tasks) {
     const { file, mode } = task;
     const page = byFile.get(file);
+    if (!needsWork(file, mode)) {
+      process.stderr.write(`  ${path.basename(file)} · ${mode} · already read, keeping it\n`);
+      continue;
+    }
     {
       let entry;
       if (!options.visionModel && mode !== "L") {
@@ -1013,6 +1052,23 @@ async function main() {
   if (options.out) {
     fs.mkdirSync(path.dirname(options.out), { recursive: true });
     fs.writeFileSync(options.out, report);
+    // The machine-readable twin: what the next run resumes from. Kept beside the report so the two
+    // can never disagree about what was read.
+    const jsonPath = options.out.replace(/\.md$/, "") + ".json";
+    fs.writeFileSync(jsonPath, JSON.stringify({
+      startedAt: started,
+      provider: PROVIDER,
+      visionModel: options.visionModel,
+      reviewModel: options.reviewModel,
+      quotaExhausted,
+      pages: results.map((page) => ({
+        file: page.file,
+        title: page.title,
+        readAt: Date.now(),
+        agreement: page.agreement || {},
+        modes: page.modes,
+      })),
+    }, null, 1));
     process.stderr.write(`\nreport: ${options.out}\n`);
   } else {
     process.stdout.write(report);
