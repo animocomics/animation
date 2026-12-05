@@ -309,6 +309,12 @@ jobs:
             set +e
             git config user.name "reading-bench"
             git config user.email "reading-bench@users.noreply.github.com"
+            # A run that read nothing must not erase a run that read everything: the report branch is
+            # the only memory of readings already paid for out of the day's quota.
+            if grep -q "تصویر خوانده نشد" report.md && [ -f .reads/report/report.md ]; then
+              echo "this run read no pages; keeping the report already on the branch"
+              exit 0
+            fi
             git checkout -q -B reading-report
             mkdir -p .reads/report
             cp report.md .reads/report/report.md
