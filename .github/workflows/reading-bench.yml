@@ -247,6 +247,12 @@ jobs:
             set -e
           done
 
+          # The last lines of the bench's own log, as an annotation: a crash and a missing key look
+          # identical from the run page otherwise.
+          if [ -s bench.err ]; then
+            tail -n 6 bench.err | tr '\n' ' ' | cut -c1-800 | sed 's/%/%25/g; s/\r//g' > /tmp/bencherr
+            echo "::notice::bench log tail: $(cat /tmp/bencherr)"
+          fi
           cat bench.err
           # An unreadable image is reported in the report itself (and in the summary), not as a red
           # run: the bench did its job, the key simply cannot pay for a seeing model.
