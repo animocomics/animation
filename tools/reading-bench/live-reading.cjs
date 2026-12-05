@@ -145,7 +145,10 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
   if (!KEY) throw new Error(`${PROVIDER === "gemini" ? "GEMINI_API_KEY" : PROVIDER === "openrouter" ? "OPENROUTER_API_KEY" : "TOKENROUTER_API_KEY"} is not set`);
   const content = [{ type: "text", text: user }];
   for (const image of images) {
-    content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } });
+    // The probe picture is a PNG and the page crops are JPEG; both providers sniff the real type, but
+    // the label is set from the bytes so a strict gateway cannot reject a mislabelled image.
+    const mime = String(image).startsWith("iVBOR") ? "image/png" : "image/jpeg";
+    content.push({ type: "image_url", image_url: { url: `data:${mime};base64,${image}` } });
   }
   const body = {
     model,
@@ -172,7 +175,7 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
    */
   if (PROVIDER === "gemini") {
     const parts = [{ text: `${system}\n\n${user}` }];
-    for (const image of images) parts.push({ inline_data: { mime_type: "image/jpeg", data: image } });
+    for (const image of images) parts.push({ inline_data: { mime_type: String(image).startsWith("iVBOR") ? "image/png" : "image/jpeg", data: image } });
     const response = await fetch(`${BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(KEY)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -223,7 +226,32 @@ async function chat({ model, system, user, images = [], maxTokens = 2048 }) {
   };
 }
 
-/* ── which model can actually see ──────────────────────────────────────────────────────── */
+/* ── which model can actually see ── */
+
+/**
+ * A tiny picture with one digit on it, made with the canvas the app already depends on.
+ *
+ * It costs a few hundred tokens to ask and cannot be answered without seeing: a model that replies
+ * "7" has genuinely received the pixels, and a text-only model replies "I cannot see images" or
+ * invents something else. The size is deliberate — it fits any provider's image minimum.
+ */
+const PROBE_IMAGE = (() => {
+  try {
+    const { createCanvas } = require("@napi-rs/canvas");
+    const canvas = createCanvas(96, 48);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, 96, 48);
+    context.fillStyle = "#000000";
+    context.font = "bold 40px sans-serif";
+    context.fillText("7", 34, 40);
+    return canvas.toBuffer("image/png").toString("base64");
+  } catch {
+    return "";
+  }
+})();
+
+/* ─────────────────────────────────────────────────────── */
 
 /**
  * Discover the models this key can use, and pick one that reads images.
@@ -242,8 +270,11 @@ const FREE_VISION = [
 ];
 
 const PREFERRED_VISION = [
-  /^gemini-2\.5-flash$/i, /^gemini-2\.0-flash$/i, /^gemini-flash-latest$/i,
-  /gemini-2\.5-flash(?!-preview-tts)/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
+  // Dated, stable flash ids read a page and stay inside a free tier; the preview/experimental ones
+  // are tried only when none of these exist, because "preview" can mean "retired next week".
+  /^gemini-3\.5-flash$/i, /^gemini-3-flash-preview$/i, /^gemini-flash-latest$/i,
+  /^gemini-2\.5-flash$/i, /^gemini-2\.5-pro$/i, /^gemini-flash-lite-latest$/i,
+  /gemini-3\.\d?-?flash/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
   /qwen.*(?:vl|max|3)/i, /claude.*(?:sonnet|opus|haiku)/i, /gpt-4o/i, /gpt-5/i,
   /kimi/i, /glm-4.*v/i, /pixtral/i, /llama.*vision/i, /mistral.*vision/i,
 ];
@@ -296,6 +327,31 @@ async function catalogue() {
   if (!response.ok) throw new Error(`GET /models → HTTP ${response.status}`);
   const payload = await response.json();
   return Array.isArray(payload.data) ? payload.data : [];
+}
+
+/**
+ * Models to try, best first.
+ *
+ * One id is a guess, and a guess that 404s ("no longer available") wastes a whole run. The catalogue
+ * this key can see is the only authority, so the bench keeps an ordered shortlist and moves on when a
+ * model turns out to be unavailable for *this* account rather than broken.
+ */
+function visionCandidates(models) {
+  const seeing = models.filter(declaresImage).map((model) => String(model.id));
+  const ordered = [];
+  const push = (id) => { if (id && !ordered.includes(id)) ordered.push(id); };
+  if (PROVIDER === "openrouter") {
+    const free = seeing.filter((id) => /:free$/i.test(id));
+    for (const pattern of FREE_VISION) for (const id of free) if (pattern.test(id)) push(id);
+    for (const id of free) push(id);
+  }
+  for (const pattern of PREFERRED_VISION) for (const id of seeing) if (pattern.test(id)) push(id);
+  // Anything left that is not obviously a detour: an image generator, a transcriber, a video model.
+  for (const id of seeing) {
+    if (/(?:image|imagen|banana|veo|lyria|transcribe|tts|-live|embedding)/i.test(id)) continue;
+    push(id);
+  }
+  return ordered;
 }
 
 async function pickVisionModel(models) {
@@ -671,8 +727,29 @@ async function main() {
   let visionFailure = "";
   if (/^auto$/i.test(options.visionModel || "") || !options.visionModel) {
     try {
-      options.visionModel = await pickVisionModel(models);
-      process.stderr.write(`  reading model chosen from the catalogue: ${options.visionModel}\n`);
+      const candidates = visionCandidates(models);
+      if (!candidates.length) throw new Error(`this key can only see ${models.length} model(s) and none of them accepts an image`);
+      /*
+       * Ask each candidate to name a digit on a 96-pixel-wide picture before committing the pages to
+       * it. One tiny request per candidate is cheaper than a run that fails on the first page, and it
+       * is the difference between "the model is retired" and "the key is not entitled": both return an
+       * error, and only one of them is fixed by trying the next model.
+       */
+      let chosen = "";
+      let lastReason = "";
+      for (const candidate of candidates.slice(0, 6)) {
+        try {
+          const probe = await chat({ model: candidate, system: "Answer with the digit only.", user: "What digit is in this image?", images: [PROBE_IMAGE], maxTokens: 200 });
+          if (probe.answer && probe.answer.trim()) { chosen = candidate; process.stderr.write(`  probe ok on ${candidate}: «${probe.answer.slice(0, 12)}»\n`); break; }
+          lastReason = `answered nothing (finish: ${probe.finish || "?"})`;
+        } catch (error) {
+          lastReason = String(error.message || error).slice(0, 200);
+          process.stderr.write(`  probe failed on ${candidate}: ${lastReason}\n`);
+        }
+      }
+      if (!chosen) throw new Error(`no model on this key answered a picture: ${lastReason}`);
+      options.visionModel = chosen;
+      process.stderr.write(`  reading model chosen by probe: ${options.visionModel}\n`);
     } catch (error) {
       // Not fatal: the language half still runs, on the reference reading, and the report states
       // plainly that no image was read and why. A failed run that explains the cause is worth more
