@@ -1004,7 +1004,9 @@ async function main() {
         page.agreement[`${ok[i]}~${ok[j]}`] = agreement(page.modes[ok[i]].answer, page.modes[ok[j]].answer);
       }
     }
-    results.push(page);
+    // `results` already holds every page (built before the read loop so the report lists all three
+    // even when the quota stops early). Pushing here again grew the array while it was being
+    // iterated — the crash that ended a run with "Invalid array length".
   }
 
   const report = buildReport(results, started, visionFailure);
