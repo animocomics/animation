@@ -694,6 +694,7 @@ function editDistance(a, b, limit = 2) {
 }
 
 function suggestions(word) {
+  if (!word || word.length > 30) return [];
   const words = loadLexicon();
   const hits = [];
   // Only nearby spellings: a broader search over 100k words per unknown word would dominate runtime.
@@ -932,19 +933,31 @@ async function main() {
       }
       try {
         const result = await readPage(file, mode, split);
+        // Clean first, analyse second: a word list built from the model's narration would report
+        // «Wait» and «line» as unknown Persian words, which is both wrong and confusing.
+        const reading = cleanReading(result.answer);
         entry = {
           mode,
-          answer: cleanReading(result.answer),
+          answer: reading,
           crops: result.crops,
           note: result.note,
           ms: result.ms,
-          unknown: unknownWords(result.answer),
-          plausible: plausibility(result.answer),
+          unknown: unknownWords(reading),
+          plausible: plausibility(reading),
         };
         if (entry.unknown.length) {
-          // Suggestions are evidence for the reviewer, not a correction: a word one edit from a
-          // dictionary word may be a perfectly good handwritten word the lexicon lacks.
-          entry.hints = Object.fromEntries(entry.unknown.slice(0, 25).map((word) => [word, suggestions(word)]));
+          try {
+            // Suggestions are evidence for the reviewer, not a correction: a word one edit from a
+            // dictionary word may be a perfectly good handwritten word the lexicon lacks. Every step
+            // here is guarded, because one unusual token must not be able to end a whole run — that
+            // is exactly what "Invalid array length" did to the first covered run.
+            const pairs = [];
+            for (const word of entry.unknown.slice(0, 25)) pairs.push([word, suggestions(word) || []]);
+            entry.hints = Object.fromEntries(pairs);
+          } catch (error) {
+            entry.hints = {};
+            entry.hintsError = String(error.message || error).slice(0, 200);
+          }
         }
         if (options.reviewModel && result.answer) {
           try {
