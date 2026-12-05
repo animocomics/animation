@@ -219,18 +219,22 @@ jobs:
           set -euo pipefail
           mkdir -p .reads/report
           # The report branch is the durable memory between runs: it holds the last report and its
-          # JSON twin. Fetching it is one request and saves a day's quota.
+          # JSON twin. Fetching it is one request and saves a day's quota. Nothing here may fail the
+          # run — a missing branch on the first day is the normal case, not an error.
+          fetched=0
           if git fetch --depth 1 origin reading-report 2>/dev/null; then
-            git show FETCH_HEAD:.reads/report/report.json > .reads/report/report.json 2>/dev/null || true
+            if git show FETCH_HEAD:.reads/report/report.json > .reads/report/report.json 2>/dev/null; then
+              fetched=1
+            fi
             git show FETCH_HEAD:.reads/report/report.md > .reads/previous-report.md 2>/dev/null || true
+          fi
+          if [ "$fetched" = "1" ]; then
             node -e '
               const fs = require("node:fs");
-              const file = ".reads/report/report.json";
-              if (!fs.existsSync(file)) { console.log("no previous readings"); process.exit(0); }
-              const data = JSON.parse(fs.readFileSync(file, "utf8"));
-              const done = (data.pages || []).flatMap((page) => Object.entries(page.modes || {}).filter(([, e]) => e && e.answer).map(([mode]) => `${page.title}:${mode}`));
-              console.log(`previous readings available to resume: ${done.length} (${done.join(", ") || "none"})`);
-            '
+              const data = JSON.parse(fs.readFileSync(".reads/report/report.json", "utf8"));
+              const done = (data.pages || []).flatMap((page) => Object.entries(page.modes || {}).filter(([, entry]) => entry && entry.answer).map(([mode]) => `${page.title}:${mode}`));
+              console.log(`previous readings available to resume: ${done.length}${done.length ? ` (${done.join(", ")})` : ""}`);
+            ' || rm -f .reads/report/report.json
           else
             echo "first run: nothing to resume"
           fi
