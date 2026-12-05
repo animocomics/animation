@@ -242,7 +242,8 @@ const FREE_VISION = [
 ];
 
 const PREFERRED_VISION = [
-  /gemini-2\.5-flash/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
+  /^gemini-2\.5-flash$/i, /^gemini-2\.0-flash$/i, /^gemini-flash-latest$/i,
+  /gemini-2\.5-flash(?!-preview-tts)/i, /gemini-3.*flash/i, /gemini-2\.0-flash/i, /gemini.*flash/i,
   /qwen.*(?:vl|max|3)/i, /claude.*(?:sonnet|opus|haiku)/i, /gpt-4o/i, /gpt-5/i,
   /kimi/i, /glm-4.*v/i, /pixtral/i, /llama.*vision/i, /mistral.*vision/i,
 ];
@@ -263,11 +264,30 @@ async function catalogue() {
     const response = await fetch(`${BASE}/models?pageSize=1000&key=${encodeURIComponent(KEY)}`, { signal: AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error(`GET /models → HTTP ${response.status}`);
     const payload = await response.json();
-    return (payload.models || []).map((model) => ({
-      id: String(model.name || "").replace(/^models\//, ""),
-      input_modalities: ["text", "image"],
-      output_modalities: ["text"],
-    }));
+    /*
+     * Not every model in this list can look at a picture — and the first run proved how badly that
+     * matters: the picker chose `gemini-2.5-flash-preview-tts`, a text-to-speech model, because the
+     * catalogue was being described as if everything in it accepted images. The API then answered
+     * "Image input modality is not enabled" and every mode failed for a reason that had nothing to
+     * do with this bench.
+     *
+     * So the catalogue is described by what the API itself says (`supportedGenerationMethods`) and
+     * by what the model id is for: tts, embeddings, image generation, video, and the AQA endpoint all
+     * generate something that is not a reading of a page.
+     */
+    return (payload.models || [])
+      .filter((model) => {
+        const methods = Array.isArray(model.supportedGenerationMethods) ? model.supportedGenerationMethods : [];
+        if (methods.length && !methods.includes("generateContent")) return false;
+        const id = String(model.name || "").replace(/^models\//, "");
+        return !/(?:tts|embedding|aqa|imagen|veo|image-generation|nano-banana|-live)/i.test(id);
+      })
+      .map((model) => {
+        const id = String(model.name || "").replace(/^models\//, "");
+        // Everything that survives the filter above is a Gemini text/image model: its prompt can carry
+        // inline image data. Saying so explicitly is what lets the picker prefer it over anything else.
+        return { id, input_modalities: ["text", "image"], output_modalities: ["text"] };
+      });
   }
   const response = await fetch(`${BASE}/models`, {
     headers: { Authorization: `Bearer ${KEY}` },
@@ -750,7 +770,7 @@ async function main() {
  */
 function buildReport(results, started, visionFailure) {
   const lines = [];
-  lines.push("# خوانش عکس‌ها با TokenRouter", "");
+  lines.push(`# خوانش عکس‌ها — ${PROVIDER === "gemini" ? "Google Gemini" : PROVIDER === "openrouter" ? "OpenRouter" : "TokenRouter"}`, "");
   lines.push(`- سرویس‌دهنده: \`${PROVIDER}\``);
   lines.push(`- مدل بینایی (خواندن): \`${options.visionModel || "—"}\``);
   lines.push(`- مدل بازبینی (رایگان، بدون تصویر): ${options.reviewModel ? `\`${options.reviewModel}\`` : "—"}`);
