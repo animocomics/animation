@@ -167,12 +167,33 @@ async function pace() {
 let promptChars = 0;
 let imageCount = 0;
 
+/**
+ * Set when the provider says no more today.
+ *
+ * A per-minute limit deserves waiting; a daily cap does not. The free tier measured here allows 20
+ * requests a day for a flash model, so four retries against it spend nothing but time and lose the
+ * chance to read another page with the requests that are left. Once this is set, every call fails
+ * fast with the same sentence, and the report says which pages were reached and which were not.
+ */
+let quotaExhausted = "";
+
+function quotaMessage(error) {
+  const message = String(error.message || error);
+  if (!/HTTP 429/.test(message)) return "";
+  if (/per ?day|daily|free_tier_requests|GenerateRequestsPerDay/i.test(message)) {
+    const limit = (message.match(/limit:\s*(\d+)/) || [])[1];
+    return `سهمیهٔ روزانهٔ مدل رایگان تمام شد${limit ? ` (سقف ${limit} درخواست در روز)` : ""}. بقیهٔ صفحه‌ها در اجرای بعدی خوانده می‌شوند؛ خوانش‌های همین اجرا از دست نمی‌روند.`;
+  }
+  return "";
+}
+
 async function chat(options_) {
   /*
    * Retry the two failures that mean "not now" rather than "not possible". A 429 on a free key is the
    * first kind; a 404 for a retired model or a 403 for an unentitled one is the second and is passed
    * up immediately, so the caller can try a different model instead of waiting out a clock.
    */
+  if (quotaExhausted) throw new Error(quotaExhausted);
   let lastError = null;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
@@ -180,6 +201,11 @@ async function chat(options_) {
       return await chatOnce(options_);
     } catch (error) {
       lastError = error;
+      const daily = quotaMessage(error);
+      if (daily) {
+        quotaExhausted = daily;
+        throw new Error(daily);
+      }
       const message = String(error.message || error);
       const retryable = /HTTP (?:429|500|502|503|504)/.test(message) || /timeout|aborted/i.test(message);
       if (!retryable) throw error;
@@ -874,10 +900,31 @@ async function main() {
     process.stderr.write(`  review model: ${options.reviewModel || "(none free found, skipping)"}\n`);
   }
   const split = await loadSplitter();
+  /*
+   * Order of work: every page once, cheapest mode first, before any page gets a second mode.
+   *
+   * The first paced run proved why this matters. It read the worksheet completely and beautifully,
+   * then the free tier's daily cap (20 requests) stopped it — and pages two and three, which had not
+   * been touched yet, got nothing at all. A reading of all three pages in one mode is worth more than
+   * a comparison on one page, so the order is: mode A on every page, then C, then B. Whatever the
+   * quota allows, the operator gets the widest coverage it can buy.
+   */
+  const MODE_ORDER = ["A", "C", "B", "D", "L"];
+  const tasks = [];
+  for (const mode of [...options.modes].sort((a, b) => MODE_ORDER.indexOf(a) - MODE_ORDER.indexOf(b))) {
+    for (const file of options.images) tasks.push({ file, mode });
+  }
   const results = [];
+  const byFile = new Map();
   for (const file of options.images) {
     const page = { file, title: path.basename(file), modes: {} };
-    for (const mode of options.modes) {
+    byFile.set(file, page);
+    results.push(page);
+  }
+  for (const task of tasks) {
+    const { file, mode } = task;
+    const page = byFile.get(file);
+    {
       let entry;
       if (!options.visionModel && mode !== "L") {
         page.modes[mode] = { mode, error: `تصویری خوانده نشد: ${visionFailure || "مدل بینایی پیکربندی نشده"}`, unknown: [], plausible: 0 };
@@ -924,7 +971,16 @@ async function main() {
       }
       page.modes[mode] = entry;
       process.stderr.write(`  ${path.basename(file)} · ${mode} · ${entry.error ? `FAILED ${entry.error.slice(0, 80)}` : `${entry.answer.split("\n").length} lines, ${entry.plausible}% known words`}\n`);
+      if (quotaExhausted) {
+        // Record the gap honestly rather than leaving a silent hole.
+        for (const rest of tasks.slice(tasks.indexOf(task) + 1)) {
+          byFile.get(rest.file).modes[rest.mode] = { mode: rest.mode, error: quotaExhausted, unknown: [], plausible: 0, skipped: true };
+        }
+        break;
+      }
     }
+  }
+  for (const page of results) {
     // Cross-reading agreement: the modes disagreeing with each other is itself the finding, because
     // two independent passes that differ on a word mean that word is not really read.
     const ok = options.modes.filter((mode) => page.modes[mode] && !page.modes[mode].error && page.modes[mode].answer);
@@ -962,6 +1018,10 @@ function buildReport(results, started, visionFailure) {
   lines.push(`- حالت‌ها: ${options.modes.map(modeLabel).join(" · ")}`);
   lines.push(`- مدت اجرا: ${Math.round((Date.now() - started) / 1000)} ثانیه · ${requests} درخواست · ${imageCount} تصویر ارسالی`);
   lines.push("");
+  if (quotaExhausted) {
+    lines.push(`> **سهمیهٔ روزانه تمام شد.** ${quotaExhausted}`);
+    lines.push("");
+  }
   if (visionFailure) {
     lines.push(`> **تصویر خوانده نشد.** ${visionFailure}`);
     lines.push("> این گزارش فقط نیمهٔ زبانی کار را نشان می‌دهد؛ هیچ مدلی این عکس‌ها را ندیده است.");

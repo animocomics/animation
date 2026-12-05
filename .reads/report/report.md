@@ -4,7 +4,7 @@
 - مدل بینایی (خواندن): `gemini-3.5-flash`
 - مدل بازبینی (رایگان، بدون تصویر): —
 - حالت‌ها: A · ب) شش نوار افقی مساوی · ج) خط‌به‌خط با برشگر برنامه
-- مدت اجرا: 354 ثانیه · 18 درخواست · 18 تصویر ارسالی
+- مدت اجرا: 1506 ثانیه · 39 درخواست · 39 تصویر ارسالی
 
 > عدد «واژه‌های شناخته‌شده» درصد واژه‌هایی است که در واژه‌نامهٔ ۱۰۰٫۸۰۷ واژه‌ای فارسی هست. خوانشی که واژهٔ ساختگی زیاد دارد، خوانش نیست.
 > عدد «توافق» درصد هم‌خوانی دو حالت مستقل است؛ جایی که حالت‌ها اختلاف دارند، آن واژه واقعاً خوانده نشده.
@@ -13,42 +13,79 @@
 
 | حالت | بخش‌ها | خط | واژهٔ ناشناس | واژه‌های شناخته‌شده |
 |---|---|---|---|---|
-| A | 1 | 5 | 8 | 75.6٪ |
-| ب) شش نوار افقی مساوی | 1 | 4 | 3 | 72.2٪ |
+| A | 1 | 46 | 14 | 78.8٪ |
+| ب) شش نوار افقی مساوی | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
 | ج) خط‌به‌خط با برشگر برنامه | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
   "error": {
     "code": 429,
     "message": "You exceeded your current quota, please che |
 
-توافق حالت‌ها: A~B = 6.3٪
-
 ### A
 
 ```
 پاسخنامه نهایی آزمون فصل دوم
-۱) خردمندهای و خرد دلگشای خرد، دست گیرد به هر دو سرای
-به دانش گرای و به دستور دار چو خواهی که از بد نیابی گزند
-۳) الف) ناصرخسرو ب) محمدعوفی
-۴) در آینده که باد یا چیزی برمن دروز
+۱) خردمندهای و خرد دلگشای
+خرد، دست گیرد به هر دو سرای
+به دانش گرای و بدو شو بلند
+چو خواهی که از بد نبینی گزند
+۲) دل تنگ و کوته هم از دست نادان شتایی است و بی ناله زیرا که انسان نادان در نزد هیچ کس، عظمت و بزرگی ندارد
+۳) الف) ناصرخسرو
+ب) محمد عوفی
+۴) در آینده که باد یا چیزی بر سن در بوزد آن وقت مشخص می‌شود که سرور و نامرد چه کسی است؟
+۵) نپذیرد
+ویژگی
+مزاحم
+غم
+سال خورده، پیر
+بی‌خبری
+روشنایی
+آسیب
+۶) تنبلی
+دور
+نامرد
+جیر؟
+جدید
+خوش‌بو
+کوتاه‌قامت
+نری
+۷) زیادی
+راهنما
+غافل
+مهر
+قصد
+فاضل، فضل
+۸) روزگار
+طبیب
+حادثه
+۹) هرکس که در این چند ویژگی تنبلی کند به هدف نمی‌رسد
+روشنایی آتش با هر چه سعی کنند که خاموش شود (کم شود) باز هم شعله‌اش بیشتری می‌شود.
+۱۰) ج
+۱۱) بیشتر از آنچه حرف می‌زنیم با گوش بدهیم
+۱۲) الف) شنیدن
+ب) گوش دادنی
+ج) گوش دادنی
+د) گوش دادنی
+۱۳) ب) ۲
+۱۴) ناربن $\leftarrow$ نار + بن $\leftarrow$ ریشه درخت انار
+آموزگار $\leftarrow$ آموز + گار $\leftarrow$ کسی که آموزش می‌دهد.
+روزگار $\leftarrow$ روز + گار $\leftarrow$ به دوره‌ای از زمان می‌گویند
 ```
 
-واژه‌های ناشناس: نهایی، خردمندهای، دلگشای، سرای، گرای، محمدعوفی، چیزی، دروز
+واژه‌های ناشناس: نهایی، خردمندهای، دلگشای، سرای، گرای، شتایی، چیزی، است؟، خبری، جیر؟، اش، ناربن، $\leftarrow$، گار
 
 بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
 
 ### ب) شش نوار افقی مساوی
 
 ```
-ژ):
-۸) روزگار               طبیب               حادثه
-
-Line 11 (Question 9):
-۹) هرکس که در این چند ویژگی تنبلی کند
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
-
-واژه‌های ناشناس: Line، 11، Question
-
-بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
 
 ### ج) خط‌به‌خط با برشگر برنامه
 
@@ -56,38 +93,34 @@ Line 11 (Question 9):
 gemini-3.5-flash → HTTP 429: {
   "error": {
     "code": 429,
-    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 5, model
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
 
 ## 233405_300.jpg
 
 | حالت | بخش‌ها | خط | واژهٔ ناشناس | واژه‌های شناخته‌شده |
 |---|---|---|---|---|
-| A | 1 | 9 | 5 | 84.2٪ |
+| A | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
 | ب) شش نوار افقی مساوی | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
   "error": {
     "code": 429,
     "message": "You exceeded your current quota, please che |
-| ج) خط‌به‌خط با برشگر برنامه | — | — | — | خطا: The operation was aborted due to timeout |
+| ج) خط‌به‌خط با برشگر برنامه | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
 
 ### A
 
 ```
-تاریخ امتحان:
-ساعت برگزاری امتحان:
-در این قسمت چیزی ننویسید
-نام: کوروش
-نام خانوادگی: ناخوانا
-شماره دانشجویی: ۸۵ ناخوانا
-استاد: جناب آقای مهندس ناخوانا
-نام درس: اصول میکروکامپیوتر
-
-۱. RAM و ROM فوق را به طور صحیح به
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
-
-واژه‌های ناشناس: چیزی، آقای، میکروکامپیوتر، RAM، ROM
-
-بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
 
 ### ب) شش نوار افقی مساوی
 
@@ -95,73 +128,58 @@ gemini-3.5-flash → HTTP 429: {
 gemini-3.5-flash → HTTP 429: {
   "error": {
     "code": 429,
-    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 5, model
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
 
 ### ج) خط‌به‌خط با برشگر برنامه
 
 ```
-The operation was aborted due to timeout
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
 
 ## 357025_274.jpg
 
 | حالت | بخش‌ها | خط | واژهٔ ناشناس | واژه‌های شناخته‌شده |
 |---|---|---|---|---|
-| A | 1 | 10 | 8 | 80٪ |
-| ب) شش نوار افقی مساوی | 1 | 4 | 3 | 88٪ |
-| ج) خط‌به‌خط با برشگر برنامه | 3 | 10 | 23 | 50.7٪ |
-
-توافق حالت‌ها: A~B = 60٪ · A~C = 45.9٪ · B~C = 15.2٪
+| A | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
+| ب) شش نوار افقی مساوی | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
+| ج) خط‌به‌خط با برشگر برنامه | — | — | — | خطا: gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please che |
 
 ### A
 
 ```
-مرا ایران همیشه در یاد من سخنهای رودکی میماند
-هیچ شادی نیست اندر این جهان
-بهتر از دیدار روی دوستان
-خیلی خوشحال شدم از بازگشت
-به وطن خود یعنی ایرانزمین
-و امیدوارم که خدا بمن چند سال
-دیگر بدهد برای خدمت ایران
-در کوه البرز - ریچارد فرای ایراندوست
-۱۳۸۳ تیرماه ۳
-کوشکک - لورا
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
-
-واژه‌های ناشناس: سخنهای، میماند، ایرانزمین، امیدوارم، بمن، فرای، ایراندوست، کوشکک
-
-بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
 
 ### ب) شش نوار افقی مساوی
 
 ```
-مرا ایران همیشه در یاد من سخنهای رودکی میماند
-هیچ شادی نیست اندر این جهان
-بهتر از دیدار روی دوستان
-خیلی خوشحال شدم از بازگ
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
-
-واژه‌های ناشناس: سخنهای، میماند، بازگ
-
-بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
 
 ### ج) خط‌به‌خط با برشگر برنامه
 
 ```
-خود یعنی ایران‌زمین` -> `به وطن خود یعنی ایرانزمین`
-Wait, line 5: `به وطن خود یعنی ایرانزمین`
-
-Let's carefully verify line
-ناخوانا
-خیلی خوشحال شدم از بازگشت
-به وطن خود یعنی ایران‌زمین
-و امیدوارم که خدا به من چند سال
-دیگر بدهد برای خدمت ایران
-در کوه البرز - ریچارد فرای ایران‌دوست
-ارد فرای ایراندوست (there's a kasra under r? "رِچارد" or "ریچارد"? It says "ریچارد" with
+gemini-3.5-flash → HTTP 429: {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, mode
 ```
-
-واژه‌های ناشناس: زمین`، ->، `به، ایرانزمین`، Wait، line، Lets، carefully، verify، امیدوارم، فرای، ارد، ایراندوست، theres، kasra، under، r?، رِچارد، or، ریچارد?، It، says، with
-
-بازبین هیچ اصلاحی پیشنهاد نداد (پاسخ خالی)
