@@ -214,6 +214,21 @@ jobs:
             console.log(`::notice::gemini models usable for a page: ${usable.map((row) => row.id).join(", ").slice(0, 800)}`);
           '
 
+      - name: Probe both GapGPT API hosts (.ir now, .app before)
+        run: |
+          set -uo pipefail
+          # The vendor's API address moved from api.gapgpt.app to api.gapgpt.ir. Both are probed,
+          # because "the address changed" and "this network blocks the new address" look identical
+          # from one failed request — and the fix for those two is different.
+          for host in "api.gapgpt.ir" "api.gapgpt.app"; do
+            code=$(curl --silent --show-error --max-time 25 -o /tmp/body -w "%{http_code}" "https://$host/v1/models" 2>/tmp/err || echo 000)
+            body=$(head -c 150 /tmp/body 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')
+            err=$(head -c 100 /tmp/err 2>/dev/null | tr '\n' ' ')
+            echo "$host -> HTTP $code | ${body:-no body} | ${err:+error: $err}"
+            echo "::notice::gapgpt $host -> HTTP $code | ${body:-no body} | ${err:+error: $err}"
+          done
+          echo "401 from a host means the gateway answered and only wants a key — that is the good sign."
+
       - name: Bring back the readings already made
         run: |
           set -euo pipefail
