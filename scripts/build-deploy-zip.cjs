@@ -21,6 +21,14 @@
 //   * .git, nomreh-vm (3.3 GB), .next/cache, data/, any .env file
 //   * the obsolete 40 MB `nomreh-deploy-*.zip` artifact committed earlier
 //
+// Two shapes, because a Node 17 host needs the second one:
+//
+//   source build (default)  source + .next + vendored lockfile. The host runs
+//                           `npm run build:plesk`, which installs its own Node 22 and compiles.
+//   prepared bundle         NOMREH_DEPLOY_PREPARED=1 also ships `.next/standalone`, whose own
+//                           node_modules (12 MB, already compiled against glibc 2.17) is all the
+//                           server needs. Nothing is installed or built on the host.
+//
 // The script refuses to write an archive that contains a dotenv file, a private
 // key, or anything matching a secret-looking token, and prints only its size,
 // entry count and SHA-256.
@@ -61,6 +69,9 @@ const EXCLUDE_FRAGMENTS = [
   // A dev server writes its turbopack cache here. It is not the production build, it is
   // tens of megabytes, and shipping it tripled the archive once — so it never ships.
   "/.next/dev/",
+  // The standalone build ships whole because it is what makes a Node 17 host work without a
+  // compiler. Its .next/cache is a compiler cache and belongs to nobody.
+  "/.next/standalone/.next/cache/",
   "/public/_next/.static-staging-",
   "/public/_next/.static-backup-",
   "nomreh-deploy-b4847c0.zip",

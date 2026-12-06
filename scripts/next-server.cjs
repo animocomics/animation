@@ -1,4 +1,42 @@
 const { createServer } = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+
+/*
+ * Two ways to serve, and which one applies decides whether this host needs a compiler.
+ *
+ *   prebuilt bundle  `.next/standalone` exists (a release built with NOMREH_DEPLOY_PREPARED=1).
+ *                    The standalone server carries its own node_modules, already compiled on a
+ *                    machine with glibc 2.17 — so nothing is installed and nothing is built here.
+ *                    This is the path for a Plesk account that cannot compile Next.js.
+ *
+ *   source bundle    no standalone output: `require("next")` from the application root and let
+ *                    Next's handler serve the compiled `.next` that shipped with the sources.
+ *
+ * Both run on the vendored Node 22 that `server.js` hands over to; neither needs Node 22 on the host.
+ */
+const standaloneServer = path.join(__dirname, "..", ".next", "standalone", "server.js");
+if (fs.existsSync(standaloneServer)) {
+  // The standalone server reads PORT/HOSTNAME itself and is the same Next runtime, so it is spawned
+  // rather than imported: importing it would bind this process to its own module graph and lose the
+  // signal handling below.
+  const { spawn } = require("node:child_process");
+  const child = spawn(process.execPath, [standaloneServer], {
+    cwd: path.dirname(standaloneServer),
+    env: { ...process.env, NODE_ENV: "production" },
+    stdio: "inherit",
+  });
+  const forward = (signal) => {
+    child.kill(signal);
+    const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    timer.unref();
+  };
+  process.on("SIGTERM", () => forward("SIGTERM"));
+  process.on("SIGINT", () => forward("SIGINT"));
+  child.on("exit", (code) => { process.exitCode = code === null ? 1 : code; });
+  return;
+}
+
 const next = require("next");
 
 // Nomreh's launcher — plain Next.js, one transport, no side systems.

@@ -471,6 +471,65 @@ function compactProduction(runtime) {
 
 
 
+/**
+ * Every native binary this bundle will load, and the oldest glibc it demands.
+ *
+ * Measured in the bundle this was written for:
+ *
+ *   @napi-rs/canvas-linux-x64-gnu  → GLIBC_2.8   (needs nothing newer than a decade-old host)
+ *   @img/sharp-linux-x64           → GLIBC_2.17  (Next's own image optimiser)
+ *
+ * So the real floor is 2.17, not 2.28 — and that is why the vendored runtime is the glibc-2.17
+ * build of Node. A host below 2.17 cannot load sharp at all, and the honest answer there is the
+ * musl or a rebuild, not another attempt at the same binary. This function is what turns "it does
+ * not start" into a sentence that says which file and which minimum.
+ */
+function nativeRequirements() {
+  const root = path.join(APP_ROOT, ".next", "standalone", "node_modules");
+  const findings = [];
+  const walk = (directory) => {
+    let entries = [];
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) { walk(absolute); continue; }
+      if (!absolute.endsWith(".node")) continue;
+      let newest = "";
+      try {
+        const output = spawnSync("readelf", ["-V", absolute], { encoding: "utf8" }).stdout || "";
+        const versions = [...new Set(output.match(/GLIBC_2\.\d+/g) || [])]
+          .sort((a, b) => Number(a.split(".")[2]) - Number(b.split(".")[2]));
+        newest = versions[versions.length - 1] || "none";
+      } catch {
+        newest = "unknown";
+      }
+      findings.push({ file: path.relative(APP_ROOT, absolute), glibc: newest });
+    }
+  };
+  walk(root);
+  return findings;
+}
+
+function reportNativeRequirements() {
+  const findings = nativeRequirements();
+  if (!findings.length) return;
+  /*
+   * Sort by the numeric minor version, not by string. "GLIBC_2.8" sorts after "GLIBC_2.17" as text,
+   * and the first run of this function duly reported a floor of 2.8 for a bundle whose real floor is
+   * 2.17 — the exact number an operator would compare against their host and get wrong.
+   */
+  const minor = (value) => Number(String(value).replace("GLIBC_2.", ""));
+  const floor = findings
+    .map((item) => item.glibc)
+    .filter((value) => /^GLIBC_2\.\d+$/.test(value))
+    .sort((a, b) => minor(a) - minor(b))
+    .pop();
+  console.log(`Native binaries in this bundle: ${findings.length}.`);
+  for (const item of findings) console.log(`  ${String(item.glibc).padEnd(11)} ${item.file}`);
+  if (floor) console.log(`This bundle needs glibc ${floor} or newer on the host.`);
+  return floor;
+}
+
 function smokeRuntime(runtime) {
   const source = `
     const { DatabaseSync } = require("node:sqlite");
@@ -488,6 +547,57 @@ function smokeRuntime(runtime) {
     console.log("Node " + process.version + ", SQLite and canvas are ready.");
   `;
   execute(runtime.nodeBinary, ["-e", source], { cwd: APP_ROOT, env: runtimeEnvironment(runtime) });
+}
+
+/**
+ * A bundle that ships its own build, for a host that cannot be asked to compile.
+ *
+ * The full path (`build:plesk`) installs dependencies with a domain-local Node 22 and runs Next:
+ * correct, and slow — on a small shared host it is minutes of CPU and a lot of memory, and if the
+ * host's glibc is older than the box that built this bundle, the compiler that runs is a WASM one
+ * and it crawls. The prepared path does something different and much smaller:
+ *
+ *   1. take the vendored Node 22 runtime out of the archive and verify its sha256 (already done by
+ *      ensureRuntime — the same code, the same check);
+ *   2. confirm `.next/standalone` is present, because that is the prebuilt server;
+ *   3. run the same smoke test the build path runs: node:sqlite, and @napi-rs/canvas actually
+ *      drawing a pixel. That single check is what proves the native module in the bundle matches
+ *      *this* host's libc — the one thing that cannot be judged from the machine that built it;
+ *   4. write nothing else.
+ *
+ * Then `npm run start:plesk` serves it, and `server.js` — the file Plesk boots on Node 17 — hands
+ * over to the vendored runtime.
+ */
+async function prepare() {
+  progressStartedAt = Date.now();
+  progressEnabled = true;
+  progress("Checking or installing the private Node 22 runtime");
+  const runtime = await ensureRuntime();
+  const standalone = path.join(APP_ROOT, ".next", "standalone");
+  if (!fs.existsSync(path.join(standalone, "server.js"))) {
+    throw new Error("This bundle has no prebuilt server (.next/standalone is missing). Use it from a release archive built with NOMREH_DEPLOY_PREPARED=1, or run build:plesk instead.");
+  }
+  if (!fs.existsSync(path.join(standalone, "node_modules"))) {
+    throw new Error("The prebuilt server has no node_modules; the bundle was not built as a standalone output.");
+  }
+  progress("Verifying the prebuilt server against this host");
+  // Two checks, in this order: say what the bundle needs, then prove it loads here. A failure after
+  // the first line names the file and the minimum instead of leaving a stack trace.
+  const floor = reportNativeRequirements();
+  try {
+    smokeRuntime(runtime);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `The prebuilt server could not load on this host${floor ? ` (it needs glibc ${floor})` : ""}: ${message}\n`
+      + "Run build:plesk on this host instead: it compiles against this machine's libc rather than this bundle's.",
+    );
+  }
+  progress("The prebuilt server is ready", "OK");
+  console.log("");
+  console.log("Nothing was compiled. Next: npm run start:plesk");
+  console.log("If the canvas smoke test above failed, this host's glibc is older than the bundle's —");
+  console.log("in that case run build:plesk, which builds against this host instead.");
 }
 
 async function build() {
@@ -598,6 +708,7 @@ function launchServer() {
 async function main() {
   const command = process.argv[2] || "setup";
   if (command === "build") await build();
+  else if (command === "prepare") await prepare();
   else if (command === "setup") await setup();
   else if (command === "compact") {
     const runtime = await ensureRuntime();
@@ -617,4 +728,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { build, discardPublicStaticBackup, ensureRuntime, launchServer, passengerLaunchArguments, probeNode, readActiveRuntime, restoreObsoleteRouteConflicts, restorePublicStaticAfterBuild, smokeRuntime, stashObsoleteRouteConflicts, stashPublicStaticForBuild, syncPublicStatic };
+module.exports = { build, prepare, nativeRequirements, discardPublicStaticBackup, ensureRuntime, launchServer, passengerLaunchArguments, probeNode, readActiveRuntime, restoreObsoleteRouteConflicts, restorePublicStaticAfterBuild, smokeRuntime, stashObsoleteRouteConflicts, stashPublicStaticForBuild, syncPublicStatic };
