@@ -32,8 +32,8 @@ test("the model picker keeps the operator's choice and never silently swaps it",
 });
 
 test("the GapGPT endpoint defaults to the vendor's API host and honours a configured one", () => {
-  assert.equal(gapgptBaseUrl(undefined), "https://api.gapgpt.app/v1");
-  assert.equal(gapgptBaseUrl({ host: "", bindAddress: "" }), "https://api.gapgpt.app/v1");
+  assert.equal(gapgptBaseUrl(undefined), "https://api.gapgpt.ir/v1");
+  assert.equal(gapgptBaseUrl({ host: "", bindAddress: "" }), "https://api.gapgpt.ir/v1");
   // A bare hostname is completed with the /v1 prefix the OpenAI contract needs.
   assert.equal(gapgptBaseUrl({ host: "api.gapapi.com", bindAddress: "" }), "https://api.gapapi.com/v1");
   // A full URL is used verbatim, minus any trailing slash.

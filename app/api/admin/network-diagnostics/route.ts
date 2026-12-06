@@ -36,7 +36,11 @@ const TARGETS = [
   { label: "Kaya AI", url: "https://kayaai.ir/api/chat/completions" },
   // The address that must open for GapGPT is the API host, not the website: the
   // marketing domain answering says nothing about the gateway being reachable.
-  { label: "GapGPT API", url: "https://api.gapgpt.app/v1/models" },
+  { label: "GapGPT API (.ir)", url: "https://api.gapgpt.ir/v1/models" },
+  // Kept, and labelled as the old address: if it is the only one that answers from a host, the
+  // finding is "the vendor still serves the old host here", which is not the same as "the network is
+  // fine". A single probe of the new host would report a failure with no way to interpret it.
+  { label: "GapGPT API (.app، آدرس پیشین)", url: "https://api.gapgpt.app/v1/models" },
   // OpenRouter is the one provider here that a filtered network may block even when
   // every other gateway opens, so it gets its own line in the same report.
   { label: "OpenRouter API", url: "https://openrouter.ai/api/v1/models" },

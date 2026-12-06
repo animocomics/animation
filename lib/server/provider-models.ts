@@ -42,7 +42,7 @@ const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
   // Kaya returns an OpenAI-style list; the same URL also accepts POST.
   kaya: "https://kayaai.ir/api/chat/completions",
   // Standard OpenAI catalogue endpoint.
-  gapgpt: "https://api.gapgpt.app/v1/models",
+  gapgpt: "https://api.gapgpt.ir/v1/models",
   // Public catalogue: no key needed, and it carries modalities and price per model.
   openrouter: "https://openrouter.ai/api/v1/models",
   // Same OpenAI contract: GET /v1/models on the router's host.

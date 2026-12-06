@@ -40,8 +40,9 @@ const TIMEOUT_MS = 10000;
 // reachability and spends no tokens.
 const TARGETS = [
   { group: "ai", label: "Kaya AI", host: "kayaai.ir", path: "/api/models", note: "سرویس فعلی" },
-  { group: "ai", label: "GapGPT API", host: "api.gapgpt.app", path: "/v1/models", note: "درگاه چندمدلی" },
-  { group: "ai", label: "GapGPT (سایت)", host: "gapgpt.app", path: "/", note: "فقط وب‌سایت؛ باز بودنش درگاه را ثابت نمی‌کند" },
+  { group: "ai", label: "GapGPT API (.ir)", host: "api.gapgpt.ir", path: "/v1/models", note: "درگاه چندمدلی — آدرس فعلی" },
+  { group: "ai", label: "GapGPT API (.app، پیشین)", host: "api.gapgpt.app", path: "/v1/models", note: "آدرس پیشین؛ اگر تنها همین جواب دهد یعنی میزبان قدیمی هنوز سرو می‌کند" },
+  { group: "ai", label: "GapGPT (سایت)", host: "gapgpt.ir", path: "/", note: "فقط وب‌سایت؛ باز بودنش درگاه را ثابت نمی‌کند" },
   // OpenRouter's catalogue is public, so this check needs no key and spends nothing.
   // It matters because OpenRouter is reached through its own domain: a host that can
   // reach the Iranian gateways may still be unable to open this one.
@@ -239,14 +240,20 @@ async function main() {
     console.log(`  ${mark} ${result.target.label.padEnd(16)} ${result.verdict.layer}: ${result.verdict.text}`);
   }
 
-  const gapgpt = results.find((result) => result.target.host === "api.gapgpt.app");
+  const gapgpt = results.find((result) => result.target.host === "api.gapgpt.ir");
+  const gapgptOld = results.find((result) => result.target.host === "api.gapgpt.app");
   console.log("");
   if (gapgpt) {
     if (gapgpt.verdict.ok) {
       console.log("GapGPT: درگاه از این سرور جواب می‌دهد. کلید را در پنل مدیر ذخیره کنید و «تست اتصال» را بزنید.");
     } else {
-      console.log("GapGPT: درگاه از این سرور جواب نداد. اگر gapgpt.app باز بود ولی api.gapgpt.app نه،");
+      console.log("GapGPT: درگاه از این سرور جواب نداد. اگر gapgpt.ir باز بود ولی api.gapgpt.ir نه،");
       console.log("یعنی فقط دامنهٔ سایت باز است و درگاه بسته — همان الگویی که کایا داشت.");
+      // The old host is the most useful single fact at this point: it separates a wrong address from
+      // a closed network, and those need opposite fixes.
+      if (gapgptOld && gapgptOld.verdict.ok) {
+        console.log("ولی آدرس پیشین (api.gapgpt.app) از همین سرور جواب می‌دهد؛ در پنل، «آدرس خروجی» را روی همان بگذارید.");
+      }
     }
   }
   const anyFail = results.some((result) => !result.verdict.ok);

@@ -804,12 +804,15 @@ const KAYA_BASE_URL = "https://kayaai.ir/api";
 
 /**
  * GapGPT speaks the OpenAI Chat Completions contract, so it is reached through the
- * same call path as Kaya — one implementation, not a second copy. The base URL is
- * configurable because the vendor documents two hosts (api.gapgpt.app for local
- * traffic, api.gapapi.com as an external CDN); the operator picks one in the panel
- * instead of needing a new release to switch.
+ * same call path as Kaya — one implementation, not a second copy.
+ *
+ * The host moved: the vendor's API used to answer on `api.gapgpt.app` and now answers on
+ * `api.gapgpt.ir`. The old host is kept in the list of targets the network screen probes, because
+ * "the API address changed" and "the network blocks the new address" look identical from inside a
+ * failing request, and only a probe of both can tell them apart. Everything that *sends* traffic uses
+ * the `.ir` host, and the panel's host override still wins for an operator who needs a mirror.
  */
-const GAPGPT_BASE_URL = "https://api.gapgpt.app/v1";
+const GAPGPT_BASE_URL = "https://api.gapgpt.ir/v1";
 
 function gatewayBaseUrl(defaultUrl: string, egress: KayaEgressConfig | undefined): string {
   const host = (egress?.host || "").trim();

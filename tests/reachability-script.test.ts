@@ -80,8 +80,11 @@ test("the script sends one request per target and defines no timer", async () =>
 test("the gapgpt-only mode targets the API host, not the marketing site", async () => {
   const fs = await import("node:fs");
   const body = fs.readFileSync(script, "utf8");
-  // Reaching gapgpt.app says nothing about api.gapgpt.app; the filter must cover the
-  // API host or the operator learns the wrong thing.
+  // Reaching the marketing site says nothing about the API host; the filter must cover the
+  // API host or the operator learns the wrong thing. Both the current (.ir) and the previous
+  // (.app) API hosts are probed, because a host that moved and a network that blocks the new
+  // address are indistinguishable from one failed request.
+  assert.match(body, /api\.gapgpt\.ir/);
   assert.match(body, /api\.gapgpt\.app/);
   assert.match(body, /only === "ai-gapgpt"\) return target\.host\.includes\("gapgpt"\)/);
 });
