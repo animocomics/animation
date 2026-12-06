@@ -1,12 +1,6 @@
 name: GapGPT host check
 
-# One question, and only a runner can answer it: does the new GapGPT API host (.ir) actually serve
-# the gateway from a machine with real internet, or was only the address changed and something else
-# moved with it? Running this from the repository's own network on purpose — a result from the
-# operator's own host says something different, and the reachability script covers that case.
-
-"on":
-  workflow_dispatch:
+on: [workflow_dispatch]
 
 permissions:
   contents: read
@@ -21,11 +15,9 @@ jobs:
           set -uo pipefail
           for host in "api.gapgpt.ir" "api.gapgpt.app"; do
             code=$(curl --silent --show-error --max-time 25 -o /tmp/body -w "%{http_code}" "https://$host/v1/models" 2>/tmp/err || echo 000)
-            head=$(head -c 180 /tmp/body 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')
+            body=$(head -c 180 /tmp/body 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')
             err=$(head -c 120 /tmp/err 2>/dev/null | tr '\n' ' ')
-            echo "$host → HTTP $code | ${head:-no body} | ${err:+error: $err}"
-            echo "::notice::$host → HTTP $code | ${head:-no body} | ${err:+error: $err}"
+            echo "$host -> HTTP $code | ${body:-no body} | ${err:+error: $err}"
+            echo "::notice::$host -> HTTP $code | ${body:-no body} | ${err:+error: $err}"
           done
-          # A key is not needed for this: /v1/models answered 401 to an unauthenticated request on the
-          # old host, which proves the gateway is there. 404 or a DNS failure proves it is not.
-          echo "401 is the good outcome here: it means a gateway answered and only wants a key."
+          echo "401 is the good outcome: a gateway answered and only wants a key."
