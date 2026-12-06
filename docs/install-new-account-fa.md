@@ -111,11 +111,16 @@ PORT=3000
 **تنها کار شما در Plesk:**
 
 1. زیردامنه بسازید → SSL رایگان + Force HTTPS.
-2. Git deploy روی همین شاخه؛ Deployment directory را ریشهٔ همان زیردامنه بگذارید.
-3. در تنظیمات Node.js: **Application startup file** = `scripts/plesk-bootstrap.cjs`
-4. `NOMREH_DATA_DIR` و `NOMREH_SECRET_KEY` را در Environment variables پنل بگذارید (اگر نگذارید،
+2. Git deploy روی همین شاخه؛ Deployment directory را ریشهٔ همان زیردامنه بگذارید
+   (مثل `/var/www/vhosts/example.com/nomreh.example.com`).
+3. **Document root** همان ریشهٔ زیردامنه می‌ماند، **نه `public/`**: مسیردهی و فایل‌های ایستا را خود
+   برنامه انجام می‌دهد و اگر Document root را روی `public/` بگذارید، `.next` و `node_modules` از
+   دسترس برنامه بیرون می‌مانند و سایت بالا نمی‌آید.
+4. در تنظیمات Node.js: **Application root** = همان ریشهٔ زیردامنه
+   و **Application startup file** = `scripts/plesk-bootstrap.cjs`
+5. `NOMREH_DATA_DIR` و `NOMREH_SECRET_KEY` را در Environment variables پنل بگذارید (اگر نگذارید،
    داده‌ها کنار برنامه ذخیره می‌شوند و با آپلود بعدی از بین می‌روند).
-5. Restart.
+6. Restart.
 
 بار اول، خودِ `plesk-bootstrap.cjs` این کارها را می‌کند و بعد سرویس می‌دهد:
 
