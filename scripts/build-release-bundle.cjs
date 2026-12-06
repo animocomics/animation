@@ -35,6 +35,7 @@ const INCLUDE = [
   "package.json",
   "server.js",
   "scripts/next-server.cjs",
+  "scripts/plesk-node22.cjs",
   "scripts/plesk-bootstrap.cjs",
   "scripts/plesk-runtime",
   "next.config.ts",
@@ -86,12 +87,16 @@ function verifyBuild() {
   const required = [
     path.join(STANDALONE, "server.js"),
     path.join(STANDALONE, "node_modules", "@napi-rs", "canvas-linux-x64-gnu", "skia.linux-x64-gnu.node"),
-    path.join(STANDALONE, "node_modules", "@img", "sharp-linux-x64", "lib", "sharp-linux-x64-0.35.5.node"),
+    // sharp is optional at runtime (Next's image optimiser only), and this machine installed with
+    // --omit=optional, so it is not a reliable requirement. Its absence is reported, not fatal.
+
     path.join(ROOT, ".next", "BUILD_ID"),
   ];
   for (const file of required) {
     if (!fs.existsSync(file)) throw new Error(`the build is missing ${path.relative(ROOT, file)}; run npm run build first`);
   }
+  const sharp = path.join(STANDALONE, "node_modules", "@img", "sharp-linux-x64", "lib", "sharp-linux-x64-0.35.5.node");
+  if (!fs.existsSync(sharp)) console.warn("  note: sharp is not in this build; Next's image optimiser will be unavailable (the app does not use it).");
   // Next writes static assets next to the standalone tree; the app serves them from .next/static.
   if (!fs.existsSync(path.join(ROOT, ".next", "static"))) throw new Error("the build has no .next/static");
 }

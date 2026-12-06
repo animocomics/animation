@@ -45,7 +45,15 @@ function say(message) {
   const line = `[${new Date().toISOString()}] ${message}`;
   console.log(line);
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    /*
+     * 0755, not 0700.
+     *
+     * The log and the unpacked runtime have to be readable by the account Plesk itself uses to show
+     * files and logs in the panel, otherwise a failed start leaves an empty log — the one place the
+     * operator was told to look. The secrets live in the database file and in the environment, not
+     * here, so this directory does not need to be private.
+     */
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o755 });
     fs.appendFileSync(LOG, line + "\n");
   } catch {
     /* A read-only data directory must not stop the server that is otherwise fine. */
@@ -84,13 +92,32 @@ function extract(archive, destination, label) {
   if (result.status !== 0) fatal(`tar failed while unpacking the ${label} (exit ${result.status}).`);
 }
 
+/**
+ * Record the runtime the same way `scripts/plesk-node22.cjs` does.
+ *
+ * That installer decides "the runtime is ready" by reading `.nomreh/runtime.json`, not by looking for
+ * the binary. Without this file, an installation prepared by the bootstrap would still be told by
+ * `prepare:plesk` that no runtime exists, and it would install a second copy.
+ */
+function writeRuntimeManifest() {
+  try {
+    fs.writeFileSync(
+      path.join(RUNTIME_DIR, "runtime.json"),
+      `${JSON.stringify({ nodeVersion: process.versions.node, kind: "bundled-glibc-217", installedAt: new Date().toISOString() }, null, 2)}\n`,
+      { mode: 0o644 },
+    );
+  } catch (error) {
+    say(`note: could not write the runtime manifest (${error.message}); the bootstrap still works.`);
+  }
+}
+
 function ensureRuntime() {
   if (fs.existsSync(NODE_BIN)) return NODE_BIN;
   if (!fs.existsSync(NODE_ARCHIVE)) {
     if (fs.existsSync(LEGACY_NODE_ARCHIVE)) {
       // A repository clone rather than the release bundle: the .tar.xz is here, so unpack that.
       say("Using scripts/plesk-runtime (the repository archive) for the Node 22 runtime…");
-      fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o755 });
       const result = spawnSync("tar", ["-xJf", LEGACY_NODE_ARCHIVE, "-C", RUNTIME_DIR], { stdio: "inherit" });
       if (result.status !== 0) {
         fatal(
@@ -105,6 +132,7 @@ function ensureRuntime() {
       fs.rmSync(target, { recursive: true, force: true });
       fs.renameSync(path.join(RUNTIME_DIR, inner[0]), target);
       fs.chmodSync(NODE_BIN, 0o755);
+      writeRuntimeManifest();
       say("Node runtime ready.");
       return NODE_BIN;
     }
@@ -114,7 +142,7 @@ function ensureRuntime() {
     );
   }
   say("Unpacking the Node 22 runtime (first run only)…");
-  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o755 });
   extract(NODE_ARCHIVE, RUNTIME_DIR, "Node runtime");
   // The archive contains a single versioned directory; move it to a stable name so the launcher
   // does not have to know the version.
@@ -131,6 +159,7 @@ function ensureRuntime() {
       + "This usually means the host's glibc is older than 2.17, which the runtime needs.",
     );
   }
+  writeRuntimeManifest();
   say(`Node runtime ready: ${version.stdout.trim()}`);
   return NODE_BIN;
 }
@@ -143,9 +172,19 @@ function ensureApplication() {
       + "Deploy the release bundle (with vendor/) rather than the repository archive.",
     );
   }
-  const fingerprint = digestOf(PAYLOAD);
+  /*
+   * The stamp is `size:mtime:sha256`.
+   *
+   * An 80 MB digest takes seconds on a small host, and every restart paid it. Hashing is kept for
+   * the case it protects against — a truncated upload with the same size and mtime, which is exactly
+   * what a resumable FTP transfer leaves behind — and skipped when the cheap fields already match.
+   */
+  const stat = fs.statSync(PAYLOAD);
+  const cheap = `${stat.size}:${Math.round(stat.mtimeMs)}`;
   let stamp = "";
   try { stamp = fs.readFileSync(STAMP, "utf8").trim(); } catch { /* first run */ }
+  const stampCheap = stamp.split(":").slice(0, 2).join(":");
+  const fingerprint = stampCheap === cheap ? stamp : `${cheap}:${digestOf(PAYLOAD)}`;
   if (stamp === fingerprint && fs.existsSync(APP_MARKER)) {
     say("The prebuilt application is already unpacked.");
     return;
@@ -157,10 +196,107 @@ function ensureApplication() {
   say("The prebuilt application is ready. Nothing was compiled.");
 }
 
+/**
+ * Is Phusion Passenger — Plesk's Node.js handler — the thing that started us?
+ *
+ * This matters more than it looks. Passenger replaces `http.Server.listen` with its own, so the
+ * port and socket a process "listens" on are decided by Passenger, and a child process started with
+ * `spawn()` inherits none of that: it would listen on a real port for a port number Passenger never
+ * told it about, while Passenger waits forever for a handshake that never comes. The visible result
+ * is a default Plesk page, which looks like a deployment mistake rather than a process mistake.
+ *
+ * Four signals are checked, because older Plesk releases set only some of them: the injected global,
+ * the spawn/work directory variables, the PASSENGER_* environment block, and the argv, which
+ * contains Passenger's own loader.
+ */
+function passengerActive() {
+  if (global.PhusionPassenger) return true;
+  if (process.env.PASSENGER_SPAWN_WORK_DIR || process.env.PASSENGER_APP_ENV) return true;
+  if (Object.keys(process.env).some((key) => key.startsWith("PASSENGER_"))) return true;
+  return process.argv.some((argument) => /passenger|node-loader/i.test(argument));
+}
+
+/**
+ * Get Plesk's own placeholder page out of the way.
+ *
+ * A new subscription ships an `index.html` in the document root, and nginx serves `index.html`
+ * before it ever proxies to the Node application. The symptom is the most misleading one in this
+ * whole setup: a perfect deployment, a running application, and the host's default page — which
+ * reads as "the app was never deployed".
+ *
+ * Only Plesk's placeholder is touched, recognised by the text only it contains, and it is renamed
+ * rather than deleted so nothing is lost.
+ */
+function removePlaceholderIndex() {
+  const index = path.join(APP_ROOT, "index.html");
+  let content;
+  try {
+    if (!fs.existsSync(index)) return;
+    if (fs.statSync(index).size > 65536) return; // a real page, not a placeholder
+    content = fs.readFileSync(index, "utf8");
+  } catch {
+    return;
+  }
+  const placeholder = /Web Server's Default Page|This page is used to test the proper operation of|Plesk/i.test(content);
+  if (!placeholder) return;
+  const backup = `${index}.plesk-default.bak`;
+  try {
+    fs.renameSync(index, backup);
+    say(`Renamed Plesk's placeholder page to ${path.basename(backup)}; nginx would have served it instead of the application.`);
+  } catch (error) {
+    say(`Could not rename the Plesk placeholder page (${error.message}). Rename or delete index.html in the application root yourself.`);
+  }
+}
+
 function serve(nodeBinary) {
+  /*
+   * Under Passenger: re-run *Passenger's own loader* with the Node 22 binary and stay in the
+   * foreground until it exits.
+   *
+   * Phusion Passenger does not run `node server.js`; it runs its loader (node-loader.js, found in the
+   * argv), and that loader is what performs the startup handshake and decides the socket. A child
+   * process started by `spawn()` inherits none of that, listens on a port Passenger never agreed to,
+   * and Passenger waits for a handshake that never arrives — nginx then serves the default page.
+   *
+   * Passing the same argv to the new binary means the loader itself runs under Node 22, reads the
+   * real entry point from its own args.json, and starts this application on the socket Passenger
+   * expects. This mirrors scripts/plesk-node22.cjs, the path that already worked on Plesk.
+   */
+  if (passengerActive() && process.env.NOMREH_NODE22_DELEGATED !== "1") {
+    /*
+     * First pass: this process is Node 17 on Passenger's loader. Re-enter *that loader* with Node 22
+     * and wait. Passenger's loader performs the handshake and decides the socket, so the application
+     * has to be started by it, not by a `spawn()` that inherits none of it.
+     */
+    const entry = process.argv[1];
+    if (!entry) fatal("Passenger is active but this process has no entry point argument to hand over.");
+    say(`Passenger is supervising this process; re-entering its loader (${path.basename(entry)}) on Node 22.`);
+    const result = spawnSync(nodeBinary, process.argv.slice(1), {
+      cwd: APP_ROOT,
+      env: { ...process.env, NOMREH_NODE22_DELEGATED: "1" },
+      stdio: "inherit",
+    });
+    if (result.error) fatal(`the Node 22 runtime could not take over: ${result.error.message}`);
+    process.exit(result.status === null ? 1 : result.status);
+  }
+
+  if (passengerActive()) {
+    /*
+     * Second pass, now on Node 22 *inside Passenger's loader*: serve in this very process.
+     *
+     * This is the detail that produces a default Plesk page when it is wrong. Passenger replaces
+     * `http.Server.listen` inside the process it started; a child process would listen on a real
+     * port that nginx never proxies to. Requiring the handler here keeps the patched listen.
+     */
+    say("Serving inside Passenger's process on the Node 22 runtime.");
+    process.env.NODE_ENV = "production";
+    require("./next-server.cjs");
+    return;
+  }
+
+  // No Passenger (a `start:plesk` script, a container, a manual run): an ordinary child that owns
+  // the HTTP port and is supervised by whatever started us.
   const server = path.join(APP_ROOT, "scripts", "next-server.cjs");
-  // The same launcher the npm scripts use, so there is one behaviour to reason about: it serves
-  // `.next/standalone` when it exists and this runtime is what executes it.
   const child = spawn(nodeBinary, [server], {
     cwd: APP_ROOT,
     env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), NOMREH_HOST: HOST, NOMREH_NODE22_DELEGATED: "1" },
@@ -180,11 +316,15 @@ function serve(nodeBinary) {
   });
 }
 
-if (require.main === module) {
-  say(`Nomreh bootstrap on Node ${process.version}`);
+function run() {
+  say(`Nomreh bootstrap on Node ${process.version} in ${APP_ROOT}`);
+  say(`Passenger: ${passengerActive() ? "yes" : "no"}; PORT: ${process.env.PORT || "(unset)"}; startup file: ${process.argv[1] || "(unknown)"}`);
+  removePlaceholderIndex();
   ensureApplication();
   const nodeBinary = ensureRuntime();
   serve(nodeBinary);
 }
 
-module.exports = { ensureApplication, ensureRuntime };
+if (require.main === module) run();
+
+module.exports = { ensureApplication, ensureRuntime, passengerActive, removePlaceholderIndex, run };

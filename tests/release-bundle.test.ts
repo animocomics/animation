@@ -20,9 +20,10 @@ test("the payload exists and is a real gzip archive, not a placeholder", () => {
   const payload = path.join(root, "vendor", "nomreh-app.tar.gz");
   assert.ok(fs.existsSync(payload), "vendor/nomreh-app.tar.gz is the application the host unpacks");
   const size = fs.statSync(payload).size;
-  // 80 MB is the measured size of a production build; anything near zero means the packer failed
-  // and wrote an empty archive, which would look like a successful build.
-  assert.ok(size > 60 * 1024 * 1024, `payload is only ${size} bytes`);
+  // Measured: 80 MB with every optional binary present, 52 MB when the machine that built it had
+  // installed with --omit=optional. Anything near zero means the packer wrote an empty archive,
+  // which would look like a successful build.
+  assert.ok(size > 40 * 1024 * 1024, `payload is only ${size} bytes`);
   const header = Buffer.alloc(2);
   const handle = fs.openSync(payload, "r");
   fs.readSync(handle, header, 0, 2, 0);
