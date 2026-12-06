@@ -33,3 +33,9 @@ tools/handwriting-lab/dist/
 tools/platform-exe/dist/
 .kbwork/
 .cache/
+
+# Stages used while assembling a release bundle
+.nomreh-bundle-stage/
+.nomreh-runtime-stage/
+# A build stashes public/_next here so Next.js can compile; it is generated, never committed.
+/public/.static-backup-*/

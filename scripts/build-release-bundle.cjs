@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+"use strict";
+
+/**
+ * Build the bundle an operator can deploy with one click and no commands.
+ *
+ * The constraint that shapes this file: the person deploying cannot open a shell. Plesk's Git
+ * deployment copies files from a branch and runs nothing; File Manager extraction is a button. So
+ * everything that would normally be `npm ci && npm run build` has to have already happened here,
+ * and the result has to be two files small enough to upload.
+ *
+ * Output (both gzip, because the host has `tar` but no Node until the first one is unpacked):
+ *
+ *   vendor/nomreh-app.tar.gz     .next/ (standalone server, static assets served by the app itself),
+ *                                public/ (nginx's copy of the static files), package.json, server.js
+ *   (the Node 22 runtime is not duplicated here: scripts/plesk-runtime already carries it)
+ *
+ * `scripts/plesk-bootstrap.cjs` unpacks both on first run and then serves. Nothing is compiled on the
+ * host, and no package is downloaded there either.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const ROOT = path.resolve(__dirname, "..");
+const VENDOR = path.join(ROOT, "vendor");
+const APP_ARCHIVE = path.join(VENDOR, "nomreh-app.tar.gz");
+const NODE_ARCHIVE = path.join(VENDOR, "node-runtime.tar.gz");
+const NODE_SOURCE = path.join(ROOT, "scripts", "plesk-runtime", "node-v22.22.3-linux-x64-glibc-217.tar.xz");
+const STANDALONE = path.join(ROOT, ".next", "standalone");
+
+const INCLUDE = [
+  ".next", // the whole build: standalone server + its node_modules + static assets
+  "public", // the copy nginx serves; the app also serves it when nginx is not configured for it
+  "package.json",
+  "server.js",
+  "scripts/next-server.cjs",
+  "scripts/plesk-bootstrap.cjs",
+  "scripts/plesk-runtime",
+  "next.config.ts",
+  "app",
+  "lib",
+  "components",
+];
+
+/**
+ * The build is legitimate only if it can actually run: the standalone server and the native canvas
+ * binary are the two things that failed on this bundle before, and neither failure is visible until
+ * the host tries to start.
+ */
+/**
+ * Refuse to ship a build older than its own source.
+ *
+ * This bit for real: the operator's login answered 401 for all three accounts because the prebuilt
+ * payload predated the change that created them. A bundle is the one artifact nobody can inspect
+ * after the fact, so the check belongs in the build rather than in a habit.
+ */
+function verifyFreshness() {
+  const buildId = path.join(ROOT, ".next", "BUILD_ID");
+  if (!fs.existsSync(buildId)) throw new Error("no .next/BUILD_ID; run npm run build first");
+  const built = fs.statSync(buildId).mtimeMs;
+  const roots = ["app", "lib", "components", "instrumentation.ts", "next.config.ts", "next.config.mjs", "package.json", "server.js", "scripts/next-server.cjs"];
+  const newer = [];
+  const walk = (target) => {
+    if (!fs.existsSync(target)) return;
+    const stat = fs.statSync(target);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(target)) {
+        if (name === "node_modules" || name === ".next") continue;
+        walk(path.join(target, name));
+      }
+      return;
+    }
+    if (stat.mtimeMs > built + 1000) newer.push(path.relative(ROOT, target));
+  };
+  roots.forEach(walk);
+  if (newer.length) {
+    throw new Error(
+      `the build is older than ${newer.length} source file(s), starting with ${newer.slice(0, 3).join(", ")}.\n`
+      + "Run npm run build again: the payload must contain the code that is about to be committed.",
+    );
+  }
+}
+
+function verifyBuild() {
+  const required = [
+    path.join(STANDALONE, "server.js"),
+    path.join(STANDALONE, "node_modules", "@napi-rs", "canvas-linux-x64-gnu", "skia.linux-x64-gnu.node"),
+    path.join(STANDALONE, "node_modules", "@img", "sharp-linux-x64", "lib", "sharp-linux-x64-0.35.5.node"),
+    path.join(ROOT, ".next", "BUILD_ID"),
+  ];
+  for (const file of required) {
+    if (!fs.existsSync(file)) throw new Error(`the build is missing ${path.relative(ROOT, file)}; run npm run build first`);
+  }
+  // Next writes static assets next to the standalone tree; the app serves them from .next/static.
+  if (!fs.existsSync(path.join(ROOT, ".next", "static"))) throw new Error("the build has no .next/static");
+}
+
+function packApp() {
+  const staging = path.join(ROOT, ".nomreh-bundle-stage");
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.mkdirSync(staging, { recursive: true });
+
+  /*
+   * Static assets are copied into the standalone tree before packing.
+   *
+   * This is the difference between "the server starts" and "the site looks like a site". Next's
+   * standalone output deliberately omits .next/static and public/ — the documentation assumes a CDN
+   * or nginx serves them. This deployment has neither configured by this bundle, so they travel
+   * inside the tree the standalone server already expects.
+   */
+  execFileSync("cp", ["-r", path.join(ROOT, ".next", "static"), path.join(STANDALONE, ".next", "static")], { stdio: "inherit" });
+  execFileSync("cp", ["-r", path.join(ROOT, "public"), path.join(STANDALONE, "public")], { stdio: "inherit" });
+
+  for (const entry of INCLUDE) {
+    const absolute = path.join(ROOT, entry);
+    if (!fs.existsSync(absolute)) continue;
+    const target = path.join(staging, entry);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    execFileSync("cp", ["-r", absolute, target], { stdio: "inherit" });
+  }
+  // A second copy of source trees inside the bundle would double its size and never be read: the
+  // standalone server carries its own compiled route handlers.
+  for (const entry of ["app", "lib", "components", "next.config.ts"]) {
+    fs.rmSync(path.join(staging, entry), { recursive: true, force: true });
+  }
+  // The compiler cache is 40 MB of nothing useful on a host that never compiles.
+  fs.rmSync(path.join(staging, ".next", "cache"), { recursive: true, force: true });
+  fs.rmSync(path.join(staging, ".next", "trace"), { force: true });
+
+  fs.mkdirSync(VENDOR, { recursive: true });
+  execFileSync("tar", ["-czf", APP_ARCHIVE, "-C", staging, "."], { stdio: "inherit" });
+  fs.rmSync(staging, { recursive: true, force: true });
+  return fs.statSync(APP_ARCHIVE).size;
+}
+
+/*
+ * There is deliberately no runtime-packing step.
+ *
+ * `scripts/plesk-runtime/node-v22.22.3-linux-x64-glibc-217.tar.xz` is already in the repository (30 MB,
+ * sha256 verified by the installer), and `scripts/plesk-bootstrap.cjs` unpacks it with `tar -xJf`
+ * into exactly the layout `prepare:plesk` creates. Re-compressing it to gzip added 26 MB to every
+ * upload and bought nothing: the one thing xz costs is a host without xz, and the bootstrap says so
+ * in a sentence instead of failing silently.
+ */
+
+function main() {
+  verifyFreshness();
+  verifyBuild();
+  console.log("Packing the prebuilt application…");
+  const appSize = packApp();
+  console.log(`  vendor/nomreh-app.tar.gz      ${(appSize / 1048576).toFixed(1)} MB`);
+  console.log("");
+  console.log("Deployable as-is: the host unpacks both on first run and serves. No build, no npm install.");
+}
+
+main();

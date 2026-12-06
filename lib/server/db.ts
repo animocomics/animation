@@ -4,6 +4,18 @@ import path from "path";
 import { Database, type DatabaseConnection } from "./sqlite";
 import { hashPassword } from "./password";
 
+/**
+ * The starting passwords, in one place, because three things must agree about them: the seed below,
+ * the login form's one-click demo buttons, and the install guide. `123456789` is what the operator
+ * asked for on a fresh installation — it is not a secret, it is a first-run convenience, and the
+ * panel shows the accounts openly so nobody has to guess.
+ */
+export const DEFAULT_PASSWORDS = {
+  admin: process.env.NOMREH_ADMIN_PASSWORD || "123456789",
+  teacher: process.env.NOMREH_TEACHER_PASSWORD || "123456789",
+  reviewer: process.env.NOMREH_REVIEWER_PASSWORD || "123456789",
+} as const;
+
 const dataDirectory = () => process.env.NOMREH_DATA_DIR || path.join(process.cwd(), "data");
 mkdirSync(dataDirectory(), { recursive: true });
 
@@ -119,29 +131,37 @@ function createDatabase(): DatabaseConnection {
 
   database.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(new Date().toISOString());
 
-  const userCount = database.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
-  if (userCount.count === 0) {
-    const now = new Date().toISOString();
-    const seed = database.transaction(() => {
-      database.prepare(`INSERT INTO users (id, username, display_name, password_hash, role, active, created_at)
-        VALUES (?, ?, ?, ?, 'admin', 1, ?)`).run(
-        randomUUID(),
-        process.env.NOMREH_ADMIN_USERNAME || "admin",
-        "مدیر سامانه",
-        hashPassword(process.env.NOMREH_ADMIN_PASSWORD || "Admin@1405"),
-        now,
-      );
-      database.prepare(`INSERT INTO users (id, username, display_name, password_hash, role, active, created_at)
-        VALUES (?, ?, ?, ?, 'teacher', 1, ?)`).run(
-        randomUUID(),
-        process.env.NOMREH_TEACHER_USERNAME || "teacher",
-        "معلم نمونه",
-        hashPassword(process.env.NOMREH_TEACHER_PASSWORD || "Teacher@1405"),
-        now,
-      );
-    });
-    seed();
-  }
+  /*
+   * The three accounts an installation starts with.
+   *
+   * The operator asked for `admin`, `teacher` and `knowledge` with one password, so that a teacher
+   * who has never seen the panel can log in. Every value is read from the environment first: a
+   * deployment that sets NOMREH_*_PASSWORD gets its own password, and the documented defaults apply
+   * only where nothing was set.
+   *
+   * The third one is the `reviewer` role, not a second teacher. Reviewers read the handwriting
+   * knowledge base and the grading queue but cannot add samples (app/api/kb/crawl) or open the
+   * management pages. If all three accounts were teachers, `knowledge` would be a duplicate.
+   *
+   * Existing accounts are never overwritten: the loop only creates what is missing, which is also
+   * how an installation upgraded from the two-account build gains `knowledge` without anyone
+   * editing SQLite by hand.
+   */
+  const accounts = [
+    { username: process.env.NOMREH_ADMIN_USERNAME || "admin", displayName: "مدیر سامانه", password: process.env.NOMREH_ADMIN_PASSWORD || DEFAULT_PASSWORDS.admin, role: "admin" },
+    { username: process.env.NOMREH_TEACHER_USERNAME || "teacher", displayName: "معلم نمونه", password: process.env.NOMREH_TEACHER_PASSWORD || DEFAULT_PASSWORDS.teacher, role: "teacher" },
+    { username: process.env.NOMREH_REVIEWER_USERNAME || "knowledge", displayName: "کارشناس پایگاه دانش", password: process.env.NOMREH_REVIEWER_PASSWORD || DEFAULT_PASSWORDS.reviewer, role: "reviewer" },
+  ];
+  const exists = database.prepare("SELECT id FROM users WHERE username = ?");
+  const insert = database.prepare(`INSERT INTO users (id, username, display_name, password_hash, role, active, created_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?)`);
+  const seed = database.transaction(() => {
+    for (const account of accounts) {
+      if (exists.get(account.username)) continue;
+      insert.run(randomUUID(), account.username, account.displayName, hashPassword(account.password), account.role, new Date().toISOString());
+    }
+  });
+  seed();
   return database;
 }
 

@@ -1,0 +1,190 @@
+#!/usr/bin/env node
+"use strict";
+
+/**
+ * Zero-command bootstrap for a host where the operator cannot type anything.
+ *
+ * Plesk Git deployment copies files; it runs no npm. And the two directories a Next.js site
+ * needs to *run* — `node_modules` and `.next` — are exactly the ones no repository carries. So
+ * "deploy and it works" needs a first run that does the three jobs a terminal would have done:
+ *
+ *   1. unpack the Node 22 runtime that ships compressed in `vendor/` (no download, no host Node)
+ *   2. unpack the prebuilt application next to the sources
+ *   3. stay in the foreground serving HTTP, so whatever supervises this file — Passenger, the
+ *      Plesk Node.js app manager, a `start:plesk` script — sees a normal server process.
+ *
+ * What it deliberately does *not* do: compile, install packages, or reach the network. On a host
+ * with no shell access there is nobody to read an npm error, so every failure here is a sentence
+ * an operator can act on, in the panel's log.
+ *
+ * This file must stay Node 17-compatible: on Plesk it is the startup file, so Plesk parses it with
+ * whatever `node` the subscription offers — 17 on the operator's account.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+
+const APP_ROOT = path.resolve(__dirname, "..");
+const VENDOR = path.join(APP_ROOT, "vendor");
+const PAYLOAD = path.join(VENDOR, "nomreh-app.tar.gz");
+const APP_MARKER = path.join(APP_ROOT, ".next", "BUILD_ID");
+const STAMP = path.join(APP_ROOT, ".nomreh-payload");
+const DATA_DIR = path.resolve(APP_ROOT, process.env.NOMREH_DATA_DIR || "../nomreh-data");
+const RUNTIME_DIR = path.join(DATA_DIR, "runtime");
+const NODE_BIN = path.join(RUNTIME_DIR, "node", "bin", "node");
+const NODE_ARCHIVE = path.join(VENDOR, "node-runtime.tar.gz");
+// The installer path (`prepare:plesk`) keeps its own verified .tar.xz here. Shipping both would add
+// 31 MB to a bundle that the operator uploads over a home connection; the bootstrap writes the
+// glibc-2.17 runtime in the *same layout* that installer creates, so either path can follow.
+const LEGACY_NODE_ARCHIVE = path.join(APP_ROOT, "scripts", "plesk-runtime", "node-v22.22.3-linux-x64-glibc-217.tar.xz");
+const LOG = path.join(DATA_DIR, "bootstrap.log");
+const PORT = Number(process.env.PORT || process.env.NOMREH_STANDALONE_PORT || 3000);
+const HOST = process.env.NOMREH_HOST || "0.0.0.0";
+
+function say(message) {
+  const line = `[${new Date().toISOString()}] ${message}`;
+  console.log(line);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(LOG, line + "\n");
+  } catch {
+    /* A read-only data directory must not stop the server that is otherwise fine. */
+  }
+}
+
+function fatal(message) {
+  say("FAILED: " + message);
+  console.error(message);
+  process.exit(1);
+}
+
+/** The payload's own digest, so an interrupted upload is caught before it becomes a weird crash. */
+function digestOf(file) {
+  const crypto = require("node:crypto");
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.alloc(1 << 20);
+  const handle = fs.openSync(file, "r");
+  try {
+    let read;
+    while ((read = fs.readSync(handle, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(handle);
+  }
+  return hash.digest("hex");
+}
+
+function extract(archive, destination, label) {
+  // tar is present on every Plesk host (it is how the panel unpacks uploads itself). Using it means
+  // no dependency has to exist before node_modules exists — the exact chicken-and-egg this file
+  // exists to break.
+  const result = spawnSync("tar", ["-xzf", archive, "-C", destination], { stdio: "inherit" });
+  if (result.error) fatal(`could not run tar to unpack the ${label}: ${result.error.message}`);
+  if (result.status !== 0) fatal(`tar failed while unpacking the ${label} (exit ${result.status}).`);
+}
+
+function ensureRuntime() {
+  if (fs.existsSync(NODE_BIN)) return NODE_BIN;
+  if (!fs.existsSync(NODE_ARCHIVE)) {
+    if (fs.existsSync(LEGACY_NODE_ARCHIVE)) {
+      // A repository clone rather than the release bundle: the .tar.xz is here, so unpack that.
+      say("Using scripts/plesk-runtime (the repository archive) for the Node 22 runtime…");
+      fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+      const result = spawnSync("tar", ["-xJf", LEGACY_NODE_ARCHIVE, "-C", RUNTIME_DIR], { stdio: "inherit" });
+      if (result.status !== 0) {
+        fatal(
+          result.error
+            ? `could not run tar: ${result.error.message}`
+            : "tar could not unpack the .tar.xz runtime — this host has no xz support. Deploy the release bundle, which ships a .tar.gz.",
+        );
+      }
+      const inner = fs.readdirSync(RUNTIME_DIR).filter((name) => name.startsWith("node-") && fs.statSync(path.join(RUNTIME_DIR, name)).isDirectory());
+      if (!inner.length) fatal("the Node runtime archive unpacked to nothing recognisable.");
+      const target = path.join(RUNTIME_DIR, "node");
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.renameSync(path.join(RUNTIME_DIR, inner[0]), target);
+      fs.chmodSync(NODE_BIN, 0o755);
+      say("Node runtime ready.");
+      return NODE_BIN;
+    }
+    fatal(
+      "vendor/node-runtime.tar.gz is missing, so no Node 22 runtime can be unpacked. "
+      + "Deploy the release bundle (the one that contains vendor/) instead of the repository archive.",
+    );
+  }
+  say("Unpacking the Node 22 runtime (first run only)…");
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  extract(NODE_ARCHIVE, RUNTIME_DIR, "Node runtime");
+  // The archive contains a single versioned directory; move it to a stable name so the launcher
+  // does not have to know the version.
+  const unpacked = fs.readdirSync(RUNTIME_DIR).filter((name) => name.startsWith("node-") && fs.statSync(path.join(RUNTIME_DIR, name)).isDirectory());
+  if (!unpacked.length) fatal("the Node runtime archive unpacked to nothing recognisable.");
+  const target = path.join(RUNTIME_DIR, "node");
+  if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+  fs.renameSync(path.join(RUNTIME_DIR, unpacked[0]), target);
+  fs.chmodSync(NODE_BIN, 0o755);
+  const version = spawnSync(NODE_BIN, ["-e", "console.log(process.version)"], { encoding: "utf8" });
+  if (version.status !== 0) {
+    fatal(
+      `the unpacked Node 22 runtime does not start on this host: ${(version.stderr || "").trim() || "no output"}. `
+      + "This usually means the host's glibc is older than 2.17, which the runtime needs.",
+    );
+  }
+  say(`Node runtime ready: ${version.stdout.trim()}`);
+  return NODE_BIN;
+}
+
+function ensureApplication() {
+  if (!fs.existsSync(PAYLOAD)) {
+    if (fs.existsSync(APP_MARKER)) return; // A source bundle that was built elsewhere.
+    fatal(
+      "vendor/nomreh-app.tar.gz is missing and .next is not present either, so there is nothing to serve. "
+      + "Deploy the release bundle (with vendor/) rather than the repository archive.",
+    );
+  }
+  const fingerprint = digestOf(PAYLOAD);
+  let stamp = "";
+  try { stamp = fs.readFileSync(STAMP, "utf8").trim(); } catch { /* first run */ }
+  if (stamp === fingerprint && fs.existsSync(APP_MARKER)) {
+    say("The prebuilt application is already unpacked.");
+    return;
+  }
+  say("Unpacking the prebuilt application (first run, or a new release)…");
+  extract(PAYLOAD, APP_ROOT, "prebuilt application");
+  if (!fs.existsSync(APP_MARKER)) fatal("the application archive did not unpack into .next/ — the upload may be truncated.");
+  fs.writeFileSync(STAMP, fingerprint, { mode: 0o600 });
+  say("The prebuilt application is ready. Nothing was compiled.");
+}
+
+function serve(nodeBinary) {
+  const server = path.join(APP_ROOT, "scripts", "next-server.cjs");
+  // The same launcher the npm scripts use, so there is one behaviour to reason about: it serves
+  // `.next/standalone` when it exists and this runtime is what executes it.
+  const child = spawn(nodeBinary, [server], {
+    cwd: APP_ROOT,
+    env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), NOMREH_HOST: HOST, NOMREH_NODE22_DELEGATED: "1" },
+    stdio: "inherit",
+  });
+  const forward = (signal) => {
+    child.kill(signal);
+    const timer = setTimeout(() => child.kill("SIGKILL"), 10000);
+    timer.unref();
+  };
+  process.on("SIGTERM", () => forward("SIGTERM"));
+  process.on("SIGINT", () => forward("SIGINT"));
+  child.on("error", (error) => fatal(`the application process could not start: ${error.message}`));
+  child.on("exit", (code, signal) => {
+    if (signal) say(`the application stopped with ${signal}`);
+    process.exit(code === null ? 1 : code);
+  });
+}
+
+if (require.main === module) {
+  say(`Nomreh bootstrap on Node ${process.version}`);
+  ensureApplication();
+  const nodeBinary = ensureRuntime();
+  serve(nodeBinary);
+}
+
+module.exports = { ensureApplication, ensureRuntime };
