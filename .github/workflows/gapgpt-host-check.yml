@@ -5,13 +5,8 @@ name: GapGPT host check
 # moved with it? Running this from the repository's own network on purpose — a result from the
 # operator's own host says something different, and the reachability script covers that case.
 
-on:
+"on":
   workflow_dispatch:
-    inputs:
-      host:
-        description: "Host to check"
-        required: false
-        default: "api.gapgpt.ir"
 
 permissions:
   contents: read
@@ -24,7 +19,7 @@ jobs:
       - name: Probe the current and previous API hosts
         run: |
           set -uo pipefail
-          for host in "api.gapgpt.ir" "api.gapgpt.app" "gapgpt.ir"; do
+          for host in "api.gapgpt.ir" "api.gapgpt.app"; do
             code=$(curl --silent --show-error --max-time 25 -o /tmp/body -w "%{http_code}" "https://$host/v1/models" 2>/tmp/err || echo 000)
             head=$(head -c 180 /tmp/body 2>/dev/null | tr '\n' ' ' | sed 's/%/%25/g')
             err=$(head -c 120 /tmp/err 2>/dev/null | tr '\n' ' ')

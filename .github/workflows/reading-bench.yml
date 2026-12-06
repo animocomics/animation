@@ -7,7 +7,7 @@ name: Read the three photographs (live, TokenRouter)
 # It is manual on purpose (workflow_dispatch): it spends the operator's quota, and the report is
 # something a person asks for, not something a push triggers overnight.
 
-on:
+"on":
   # A push to the branch that carries the bench runs it too, with the defaults below. That way the
   # operator does not have to find the Actions tab and fill a form: a run happens because the code
   # that measures arrived, which is the moment the measurement is worth making.
