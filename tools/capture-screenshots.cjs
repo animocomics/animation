@@ -58,17 +58,17 @@ async function main() {
   });
   page.on("pageerror", (error) => problems.push(`pageerror: ${error.message.slice(0, 200)}`));
 
-  async function shot(name, { url, waitFor, fullPage = false }) {
+  async function shot(name, { url, waitFor, fullPage = false, scrollTo = 0 }) {
     await page.goto(`${BASE}${url}`, { waitUntil: "networkidle", timeout: 120000 });
     if (waitFor) await page.waitForSelector(waitFor, { timeout: 60000 }).catch(() => {});
     // Let web fonts finish and any layout shift settle before the frame is taken.
     await page.evaluate(() => document.fonts.ready);
     /* The workspace shell scrolls its own content pane rather than the window, so a page that
      * remounted after navigation could otherwise be photographed part-way down. */
-    await page.evaluate(() => {
-      document.querySelector(".page-content")?.scrollTo({ top: 0 });
-      window.scrollTo({ top: 0 });
-    });
+    await page.evaluate((top) => {
+      document.querySelector(".page-content")?.scrollTo({ top });
+      window.scrollTo({ top });
+    }, scrollTo);
     await page.waitForTimeout(900);
     const file = path.join(OUT, `${name}.png`);
     await page.screenshot({ path: file, fullPage });
@@ -102,6 +102,18 @@ async function main() {
 
   /* The grading wizard, as a teacher meets it: step one of four. */
   await shot("06-grading-wizard", { url: "/grading", waitFor: "form, main" });
+
+  /*
+   * The rest of the wizard is where the work actually happens — the rubric, the paper upload and
+   * the run that turns papers into drafts. Opening the seeded exam at a given step is the same
+   * route the app itself uses when a teacher comes back to finish an exam.
+   */
+  await shot("09-wizard-questions", { url: "/grading?exam=exam-mid-10a&step=2", waitFor: "main" });
+  await shot("10-wizard-upload", { url: "/grading?exam=exam-mid-10a&step=3", waitFor: "main" });
+  /* The same step, scrolled to the list of papers, so the deck also shows what a filled upload
+   * looks like: one card per student, with file name, size and the pages attached. */
+  await shot("10b-upload-list", { url: "/grading?exam=exam-mid-10a&step=3", waitFor: "main", scrollTo: 330 });
+  await shot("11-wizard-run", { url: "/grading?exam=exam-mid-10a&step=4", waitFor: "main" });
 
   /* Classes, which is where a presentation usually begins. */
   await shot("07-classes", { url: "/classes", waitFor: "main" });
