@@ -1,0 +1,124 @@
+/**
+ * Takes real screenshots of a running Nomreh instance.
+ *
+ * "Real" is the point: this drives a headless Chromium against the actual application, logged in as
+ * the sample teacher, so every pixel in the output was rendered by the product's own components with
+ * the sample data seeded by `tools/demo-data.ts`. Nothing here draws a card or writes a number.
+ *
+ *   node tools/capture-screenshots.cjs            # expects http://127.0.0.1:6501
+ *   BASE=http://127.0.0.1:6501 node tools/capture-screenshots.cjs
+ *
+ * Chromium comes from @sparticuz/chromium, because Playwright's own download is blocked in this
+ * sandbox; both are dev-only tools and are not part of the application's dependencies.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { chromium: browser } = require("playwright-core");
+const { default: chromium } = require("@sparticuz/chromium");
+
+const BASE = process.env.BASE || "http://127.0.0.1:6501";
+const OUT = path.join(__dirname, "..", "presentation", "screenshots");
+const ACCOUNT = { username: process.env.SHOT_USER || "teacher", password: process.env.SHOT_PASSWORD || "123456789" };
+
+/* 1440×900 at 2× reads well on a projector and in a printed deck. */
+const VIEWPORT = { width: 1440, height: 900 };
+
+async function main() {
+  fs.mkdirSync(OUT, { recursive: true });
+  const executablePath = await chromium.executablePath();
+  const instance = await browser.launch({
+    executablePath,
+    args: [...chromium.args, "--font-render-hinting=none"],
+    headless: true,
+  });
+
+  const context = await instance.newContext({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 2,
+    locale: "fa-IR",
+    timezoneId: "Asia/Tehran",
+    colorScheme: "light",
+  });
+
+  const page = await context.newPage();
+  const problems = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(`console: ${message.text().slice(0, 200)}`);
+  });
+  page.on("pageerror", (error) => problems.push(`pageerror: ${error.message.slice(0, 200)}`));
+
+  async function shot(name, { url, waitFor, fullPage = false }) {
+    await page.goto(`${BASE}${url}`, { waitUntil: "networkidle", timeout: 120000 });
+    if (waitFor) await page.waitForSelector(waitFor, { timeout: 60000 }).catch(() => {});
+    // Let web fonts finish and any layout shift settle before the frame is taken.
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(700);
+    const file = path.join(OUT, `${name}.png`);
+    await page.screenshot({ path: file, fullPage });
+    const { width, height } = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }));
+    console.log(`${name}.png  ${Math.round(fs.statSync(file).size / 1024)} KB  (page ${width}×${height})`);
+    return file;
+  }
+
+  /* Login first: every other page requires the session. */
+  await page.goto(`${BASE}/login`, { waitUntil: "networkidle" });
+  await page.fill('input[name="username"]', ACCOUNT.username);
+  await page.fill('input[name="password"]', ACCOUNT.password);
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 60000 }),
+    page.click('button[type="submit"]'),
+  ]);
+  await page.waitForLoadState("networkidle");
+  console.log(`logged in as ${ACCOUNT.username} → ${page.url()}`);
+
+  await shot("01-dashboard", { url: "/", waitFor: "main" });
+  await shot("02-exams", { url: "/exams", waitFor: "main" });
+  await shot("03-exam-detail", { url: "/exams/exam-mid-10a", waitFor: "main" });
+  await shot("04-review", { url: "/review", waitFor: "main" });
+  await shot("05-reports", { url: "/reports", waitFor: "main" });
+
+  /* The grading wizard, as a teacher meets it: step one of four. */
+  await shot("06-grading-wizard", { url: "/grading", waitFor: "form, main" });
+
+  /* Classes, which is where a presentation usually begins. */
+  await shot("07-classes", { url: "/classes", waitFor: "main" });
+
+  /*
+   * The admin panel needs an admin session. It is captured in its own context so the teacher's session
+   * is not replaced halfway through the set.
+   */
+  const adminContext = await context.browser().newContext({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 2,
+    locale: "fa-IR",
+    timezoneId: "Asia/Tehran",
+    colorScheme: "light",
+  });
+  const adminPage = await adminContext.newPage();
+  await adminPage.goto(`${BASE}/login`, { waitUntil: "networkidle" });
+  await adminPage.fill('input[name="username"]', process.env.SHOT_ADMIN || "admin");
+  await adminPage.fill('input[name="password"]', process.env.SHOT_ADMIN_PASSWORD || ACCOUNT.password);
+  await Promise.all([
+    adminPage.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 60000 }),
+    adminPage.click('button[type="submit"]'),
+  ]);
+  await adminPage.waitForLoadState("networkidle");
+  await adminPage.goto(`${BASE}/admin`, { waitUntil: "networkidle", timeout: 120000 });
+  await adminPage.evaluate(() => document.fonts.ready);
+  await adminPage.waitForTimeout(700);
+  const adminFile = path.join(OUT, "08-admin.png");
+  await adminPage.screenshot({ path: adminFile });
+  console.log(`08-admin.png  ${Math.round(fs.statSync(adminFile).size / 1024)} KB`);
+
+  if (problems.length) {
+    console.log(`\n${problems.length} browser error(s):`);
+    for (const problem of [...new Set(problems)].slice(0, 12)) console.log(`  ${problem}`);
+  }
+
+  await instance.close();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
