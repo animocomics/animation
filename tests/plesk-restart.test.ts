@@ -35,8 +35,12 @@ test("unpacking is re-done when a deploy removes generated files", () => {
 });
 
 test("every essentials path is checked before the server is started", () => {
-  const ensure = source.slice(source.indexOf("function ensureApplication()"), source.indexOf("function serve("));
-  const checksAt = ensure.indexOf("const missing");
-  const serveAt = source.indexOf("require(\"./next-server.cjs\")");
-  assert.ok(checksAt > 0 && serveAt > checksAt, "the check must run before the first request is served");
+  const ensureAt = source.indexOf("function ensureApplication(");
+  const checksAt = source.indexOf("const missing = essentials", ensureAt);
+  assert.ok(ensureAt > 0 && checksAt > ensureAt, "the check lives in ensureApplication");
+  // run() calls ensureApplication before serve(), and both are the only entry points.
+  const runAt = source.indexOf("function run()");
+  const runBody = source.slice(runAt, source.indexOf("if (require.main === module)"));
+  assert.ok(runBody.indexOf("ensureApplication()") < runBody.indexOf("serve(nodeBinary)"), "unpack before serving");
 });
+

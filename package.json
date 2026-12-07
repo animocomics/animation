@@ -22,6 +22,8 @@
     "typecheck": "tsc --noEmit",
     "test": "NODE_ENV=test NOMREH_OUTBOUND_WINDOW_LIMIT=100000 NOMREH_DATA_DIR=../nomreh-data-test tsx --test tests/**/*.test.ts",
     "diagnose": "node scripts/nomreh-diagnose.cjs",
+    "repair:plesk": "\"$npm_node_execpath\" scripts/plesk-repair.cjs",
+    "doctor:plesk": "\"$npm_node_execpath\" scripts/plesk-diagnose.cjs",
     "delta": "node scripts/nomreh-delta-update.cjs",
     "kaya:watch": "node scripts/kaya-reachability-watch.cjs",
     "kaya:check": "node scripts/kaya-reachability-watch.cjs --once",

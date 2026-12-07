@@ -29,15 +29,29 @@ const VENDOR = path.join(APP_ROOT, "vendor");
 const PAYLOAD = path.join(VENDOR, "nomreh-app.tar.gz");
 const APP_MARKER = path.join(APP_ROOT, ".next", "BUILD_ID");
 const STAMP = path.join(APP_ROOT, ".nomreh-payload");
-const DATA_DIR = path.resolve(APP_ROOT, process.env.NOMREH_DATA_DIR || "../nomreh-data");
-const RUNTIME_DIR = path.join(DATA_DIR, "runtime");
-const NODE_BIN = path.join(RUNTIME_DIR, "node", "bin", "node");
+/*
+ * Resolved at load time, and again after any caller sets NOMREH_DATA_DIR.
+ *
+ * That is not paranoia: `plesk-repair.cjs` chooses a data directory outside the application root and
+ * then asks for the runtime, and a value captured at require-time sent the 30 MB runtime to the
+ * default location instead — two directories, one of them invisible.
+ */
+let DATA_DIR = path.resolve(APP_ROOT, process.env.NOMREH_DATA_DIR || "../nomreh-data");
+let RUNTIME_DIR = path.join(DATA_DIR, "runtime");
+let NODE_BIN = path.join(RUNTIME_DIR, "node", "bin", "node");
+let LOG = path.join(DATA_DIR, "bootstrap.log");
+function refreshDataDirectory() {
+  DATA_DIR = path.resolve(APP_ROOT, process.env.NOMREH_DATA_DIR || "../nomreh-data");
+  RUNTIME_DIR = path.join(DATA_DIR, "runtime");
+  NODE_BIN = path.join(RUNTIME_DIR, "node", "bin", "node");
+  LOG = path.join(DATA_DIR, "bootstrap.log");
+  return DATA_DIR;
+}
 const NODE_ARCHIVE = path.join(VENDOR, "node-runtime.tar.gz");
 // The installer path (`prepare:plesk`) keeps its own verified .tar.xz here. Shipping both would add
 // 31 MB to a bundle that the operator uploads over a home connection; the bootstrap writes the
 // glibc-2.17 runtime in the *same layout* that installer creates, so either path can follow.
 const LEGACY_NODE_ARCHIVE = path.join(APP_ROOT, "scripts", "plesk-runtime", "node-v22.22.3-linux-x64-glibc-217.tar.xz");
-const LOG = path.join(DATA_DIR, "bootstrap.log");
 const PORT = Number(process.env.PORT || process.env.NOMREH_STANDALONE_PORT || 3000);
 const HOST = process.env.NOMREH_HOST || "0.0.0.0";
 
@@ -126,6 +140,7 @@ function writeRuntimeManifest() {
 }
 
 function ensureRuntime() {
+  refreshDataDirectory();
   if (fs.existsSync(NODE_BIN)) {
     /*
      * A runtime unpacked by an earlier release can carry a manifest naming the host's Node instead of
@@ -192,7 +207,8 @@ function ensureRuntime() {
   return NODE_BIN;
 }
 
-function ensureApplication() {
+function ensureApplication(options = {}) {
+  const force = options.force === true;
   if (!fs.existsSync(PAYLOAD)) {
     if (fs.existsSync(APP_MARKER)) return; // A source bundle that was built elsewhere.
     fatal(
@@ -227,7 +243,7 @@ function ensureApplication() {
     path.join(APP_ROOT, "public", "_next", "static"),
   ];
   const missing = essentials.filter((file) => !fs.existsSync(file));
-  if (stamp === fingerprint && !missing.length) {
+  if (!force && stamp === fingerprint && !missing.length) {
     say("The prebuilt application is already unpacked.");
     return;
   }
@@ -370,4 +386,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { ensureApplication, ensureRuntime, passengerActive, removePlaceholderIndex, run };
+module.exports = { ensureApplication, ensureRuntime, passengerActive, refreshDataDirectory, removePlaceholderIndex, run };
