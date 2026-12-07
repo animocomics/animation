@@ -13,6 +13,7 @@
  */
 import path from "node:path";
 import { getDb } from "../lib/server/db";
+import { encryptSecret } from "../lib/server/secret-crypto";
 import { saveWorkspace } from "../lib/server/workspace-store";
 import type { Exam, Question, SchoolClass, Student, Submission, WorkspaceData } from "../lib/types";
 
@@ -337,6 +338,19 @@ async function main() {
       at(6 - Math.floor(index / 3), 11),
     );
   }
+
+  /*
+   * Mark a model connection as saved, so the shell shows the state a configured installation is in
+   * ("سرویس متصل است") rather than "سرویس غیرفعال" on every screenshot. The stored value is a
+   * placeholder that was never a credential and is not a valid key: nothing in this data directory
+   * ever calls a provider, and the encryption key is the throwaway one passed in the environment.
+   */
+  const sealed = await encryptSecret("sample-workspace-placeholder-not-a-credential", "nomreh-provider-v1");
+  db.prepare(`INSERT INTO provider_settings (id, provider, model, encrypted_api_key, key_hint, updated_at)
+    VALUES (1, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model = excluded.model,
+      encrypted_api_key = excluded.encrypted_api_key, key_hint = excluded.key_hint, updated_at = excluded.updated_at`)
+    .run("gemini", "gemini-3.8-flash", sealed, "sample…key", new Date().toISOString());
 
   console.log(`sample workspace written for ${teacher.username}: ${exams.length} exams, ${classes.length} classes`);
 }
