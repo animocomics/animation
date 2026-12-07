@@ -21,9 +21,17 @@ if (fs.existsSync(standaloneServer)) {
   // rather than imported: importing it would bind this process to its own module graph and lose the
   // signal handling below.
   const { spawn } = require("node:child_process");
+  /*
+   * HOSTNAME must be overridden, and this is not cosmetic.
+   *
+   * Next's standalone server binds to `process.env.HOSTNAME || "0.0.0.0"`. On a Plesk host HOSTNAME is
+   * the machine's own name — `lp149.radcom.hosting` here — so the server bound to an address that is
+   * neither loopback nor necessarily reachable by nginx's proxy target. The process started cleanly
+   * and answered nothing, which is indistinguishable from a crash unless you read the banner.
+   */
   const child = spawn(process.execPath, [standaloneServer], {
     cwd: path.dirname(standaloneServer),
-    env: { ...process.env, NODE_ENV: "production" },
+    env: { ...process.env, NODE_ENV: "production", HOSTNAME: process.env.NOMREH_HOST || "0.0.0.0" },
     stdio: "inherit",
   });
   const forward = (signal) => {

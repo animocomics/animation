@@ -23,19 +23,21 @@ const path = require("node:path");
 const root = path.resolve(__dirname);
 const bootstrap = path.join(root, "scripts", "plesk-bootstrap.cjs");
 const payload = path.join(root, "vendor", "nomreh-app.tar.gz");
-const builtHere = fs.existsSync(path.join(root, ".next", "BUILD_ID"));
 
-/**
- * Serve, having first made sure the application exists.
+
+/*
+ * Always go through the bootstrap, whether or not the application is already unpacked.
  *
- * The order matters: the old code asked Passenger's loader to take over and only then failed on a
- * missing application, which is the wrong order to fail in — Passenger reports the failure as a
- * startup timeout, and the operator sees a default page rather than "the payload was not unpacked".
+ * The version before this branched on `.next` existing and took a different path once it did — which
+ * is why the site worked on the first request after a repair and answered 500 on the next restart.
+ * The bootstrap is not only an unpacker: it is also the component that knows Passenger replaced
+ * `http.Server.listen` in this process, and that the application therefore has to be loaded *here*
+ * rather than spawned. Skipping it when files were present skipped the half that matters.
  */
-if (!builtHere && fs.existsSync(payload) && fs.existsSync(bootstrap)) {
-  const { run } = require(bootstrap);
-  run();
+if (fs.existsSync(bootstrap)) {
+  require(bootstrap).run();
 } else {
+  // An installation laid out by hand, without the bootstrap: keep the old, plainer behaviour.
   const major = Number(process.versions.node.split(".")[0]);
   if (major >= 22) {
     require("./scripts/next-server.cjs");

@@ -349,7 +349,23 @@ function serve(nodeBinary) {
      */
     say("Serving inside Passenger's process on the Node 22 runtime.");
     process.env.NODE_ENV = "production";
-    require("./next-server.cjs");
+    /*
+     * Load the prebuilt server *in this process*, never as a child.
+     *
+     * Passenger replaces `http.Server.listen` inside the process it started, and that patch is what
+     * performs the startup handshake and decides the socket. Anything spawned inherits no patch, so
+     * it either listens somewhere nginx never reaches or waits for a handshake that never comes —
+     * the two symptoms that look like "default page" and "500" respectively.
+     *
+     * `require` of the standalone server keeps the patch: it is the same process, so the same patched
+     * prototype. HOSTNAME is cleared of Plesk's machine name first, because the standalone server
+     * binds to it and Plesk sets it to something like lp149.radcom.hosting.
+     */
+    process.env.HOSTNAME = process.env.NOMREH_HOST || "0.0.0.0";
+    const standalone = path.join(APP_ROOT, ".next", "standalone", "server.js");
+    if (!fs.existsSync(standalone)) fatal("the prebuilt server is missing; run: npm run repair:plesk");
+    process.chdir(path.dirname(standalone));
+    require(standalone);
     return;
   }
 

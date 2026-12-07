@@ -45,10 +45,10 @@ test("repair proves the server answers instead of assuming it", () => {
 test("repair writes the settings the Next.js server reads, not only the ones Passenger sees", () => {
   const source = read("scripts/plesk-repair.cjs");
   assert.match(source, /\.env\.local/);
-  assert.match(source, /NOMREH_DATA_DIR=\$\{merged\.NOMREH_DATA_DIR\}/);
-  // A data directory inside the application root is destroyed by the next deploy; repair must not
-  // create that situation itself.
-  assert.match(source, /path\.resolve\(ROOT, "\.\.", /);
+  assert.ok(source.includes("NOMREH_DATA_DIR=${merged.NOMREH_DATA_DIR}"), "the data directory must be written to .env.local");
+  // One default, shared with the bootstrap: an earlier repair invented a second directory and the
+  // host ended up with two 30 MB runtimes and two databases.
+  assert.match(source, /path\.resolve\(ROOT, "\.\.", "nomreh-data"\)/);
 });
 
 test("the runtime goes to the data directory that was chosen, not the default one", () => {

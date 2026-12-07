@@ -53,8 +53,14 @@ function freePort() {
 
 function dataRoot() {
   if (process.env.NOMREH_DATA_DIR) return path.resolve(process.env.NOMREH_DATA_DIR);
-  // A sibling of the application root, never inside it: a deploy replaces the contents of the root.
-  return path.resolve(ROOT, "..", `${path.basename(ROOT)}-data`);
+  /*
+   * The same default the bootstrap uses: a sibling of the application root, never inside it.
+   *
+   * An earlier repair invented `<subdomain>-data` while the startup file had already installed a
+   * runtime in `../nomreh-data`, so one repair produced two 30 MB runtimes and two databases. One
+   * name, in both files.
+   */
+  return path.resolve(ROOT, "..", "nomreh-data");
 }
 
 function readEnvFile() {
@@ -152,12 +158,19 @@ async function main() {
   const answer = await new Promise((resolve) => {
     const deadline = Date.now() + 90000;
     const attempt = () => {
-      const request = require("node:http").get({ host: "127.0.0.1", port, path: "/health", timeout: 3000 }, (response) => {
+      // Both loopback families: Next may bind to ::1 when asked for localhost, and a probe that only
+      // tries 127.0.0.1 then reports a perfectly healthy server as dead.
+      const request = require("node:http").get({ host: attempt.host || "127.0.0.1", port, path: "/health", timeout: 3000 }, (response) => {
         let text = "";
         response.on("data", (chunk) => { text += chunk.toString(); });
         response.on("end", () => resolve({ status: response.statusCode, text }));
       });
-      request.on("error", () => (Date.now() > deadline ? resolve({ status: 0, text: output }) : setTimeout(attempt, 700)));
+      request.on("error", () => {
+        if (Date.now() > deadline) return resolve({ status: 0, text: output });
+        // Alternate families between attempts.
+        attempt.host = attempt.host === "::1" ? "127.0.0.1" : "::1";
+        setTimeout(attempt, 500);
+      });
       request.on("timeout", () => request.destroy());
     };
     attempt();
@@ -181,13 +194,19 @@ async function main() {
     process.exit(0);
   }
 
-  console.log("FAILED: the server did not answer /health.");
+  const startedCleanly = /Ready in \d+ms/.test(String(output));
+  console.log(startedCleanly
+    ? "FAILED: the server started but did not answer on 127.0.0.1 or ::1."
+    : "FAILED: the server did not start.");
   console.log("");
   console.log("What it said:");
   const tail = String(answer.text || output).trim().split("\n").slice(-25).join("\n");
   console.log(tail || "(nothing)");
   console.log("");
-  console.log("That message is the actual error. Send it as-is; it names the file that failed.");
+  console.log("");
+  console.log(startedCleanly
+    ? "The banner above says which address it bound to. If that is a hostname and not 0.0.0.0, the\nstartup file is an older copy: pull the latest commit and run this again."
+    : "That message is the actual error. Send it as-is; it names the file that failed.");
   process.exit(1);
 }
 

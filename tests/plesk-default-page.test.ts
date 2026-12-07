@@ -50,18 +50,13 @@ test("Plesk's placeholder index.html is moved aside, and a real one is left alon
   void bootstrap;
 });
 
-test("under Passenger the application is required in-process, not spawned", () => {
-  const source = read("scripts/plesk-bootstrap.cjs");
-  const passengerBranch = source.slice(source.indexOf('if (passengerActive()) {\n    /*\n     * Second pass'), source.indexOf("// No Passenger (a `start:plesk` script"));
-  assert.match(passengerBranch, /require\("\.\/next-server\.cjs"\)/, "the patched listen must stay in this process");
-  assert.doesNotMatch(passengerBranch, /spawn\(/, "a child would listen on a port nginx never proxies to");
-});
 
-test("the startup file unpacks before it delegates, so a fresh deployment cannot fail instantly", () => {
+test("the startup file always goes through the bootstrap, unpacked or not", () => {
   const source = read("server.js");
-  const unpack = source.indexOf("plesk-bootstrap");
-  const delegate = source.indexOf("plesk-node22");
-  assert.ok(unpack > 0 && delegate > unpack, "unpacking must come first");
+  // The regression this guards: branching on `.next` existing meant the second start used a path
+  // that spawned a child under Passenger and could never complete the handshake.
+  assert.match(source, /if \(fs\.existsSync\(bootstrap\)\) \{\s*require\(bootstrap\)\.run\(\);/);
+  assert.doesNotMatch(source, /builtHere/, "there must be no second path chosen by whether .next exists");
   // Node 17 has to be able to parse this: it is what Plesk runs before any newer runtime exists.
   assert.doesNotMatch(source, /node:sqlite|\?\?=|\|\|=|&&=/);
 });
@@ -78,4 +73,17 @@ test("the runtime manifest is written, so the installer path does not install a 
   const source = read("scripts/plesk-bootstrap.cjs");
   assert.match(source, /runtime\.json/);
   assert.match(source, /writeRuntimeManifest\(\)/);
+});
+
+test("the server never binds to a bare HOSTNAME, which on Plesk is the machine's name", () => {
+  // Measured on the operator's host: HOSTNAME=lp149.radcom.hosting, and Next's standalone server
+  // binds to exactly that — 127.0.0.1 refused, so a healthy server looked dead.
+  const standalone = read("scripts/next-server.cjs");
+  assert.match(standalone, /HOSTNAME: process\.env\.NOMREH_HOST \|\| "0\.0\.0\.0"/);
+  const bootstrap = read("scripts/plesk-bootstrap.cjs");
+  assert.match(bootstrap, /process\.env\.HOSTNAME = process\.env\.NOMREH_HOST \|\| "0\.0\.0\.0"/);
+  // Under Passenger the prebuilt server must be loaded in-process, so its patched listen is used.
+  const passengerBranch = bootstrap.slice(bootstrap.indexOf('say("Serving inside Passenger'), bootstrap.indexOf("// No Passenger"));
+  assert.match(passengerBranch, /require\(standalone\)/);
+  assert.doesNotMatch(passengerBranch, /spawn\(/);
 });

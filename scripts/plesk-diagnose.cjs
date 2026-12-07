@@ -72,7 +72,27 @@ function main() {
   }
 
   // --- 4. Secrets: presence only, never the value.
-  if (process.env.NOMREH_SECRET_KEY) line("ok", "NOMREH_SECRET_KEY", `set (${process.env.NOMREH_SECRET_KEY.length} characters)`);
+  // .env.local counts: the Next.js server reads it even when Passenger's environment has nothing.
+  let envFileKey = "";
+  try {
+    const match = fs.readFileSync(path.join(ROOT, ".env.local"), "utf8").match(/^NOMREH_SECRET_KEY=(.+)$/m);
+    if (match) envFileKey = match[1].trim();
+  } catch {
+    /* No file. */
+  }
+  const fileDataDir = (() => {
+    try {
+      const match = fs.readFileSync(path.join(ROOT, ".env.local"), "utf8").match(/^NOMREH_DATA_DIR=(.+)$/m);
+      return match ? match[1].trim() : "";
+    } catch {
+      return "";
+    }
+  })();
+  if (fileDataDir) {
+    line("ok", ".env.local", `NOMREH_DATA_DIR=${fileDataDir}${runtimeNode.startsWith(fileDataDir) ? "" : " (the runtime above is somewhere else — run repair)"}`);
+  }
+  if (process.env.NOMREH_SECRET_KEY) line("ok", "NOMREH_SECRET_KEY", `set in the environment (${process.env.NOMREH_SECRET_KEY.length} characters)`);
+  else if (envFileKey) line("ok", "NOMREH_SECRET_KEY", `set in .env.local (${envFileKey.length} characters)`);
   else line("warn", "NOMREH_SECRET_KEY", "not set; a key file is generated in the data directory instead. Fine, unless that directory is ever deleted");
 
   // --- 5. The static assets a public/ document root serves.
