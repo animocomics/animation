@@ -103,35 +103,61 @@ PORT=3000
 
 ---
 
-## ۵) نصب بدون هیچ دستور (مسیر پیش‌فرض این بسته)
+## ۵) نصب از صفر — تنظیمات دقیق پلسک
 
-بستهٔ گیت‌هابی از قبل ساخته شده است: برنامهٔ کامپایل‌شده در `vendor/nomreh-app.tar.gz` و Node 22 در
-`scripts/plesk-runtime/`. پس روی هاست هیچ `npm` و هیچ build لازم نیست.
+**یک قاعده که همهٔ سردرگمی‌ها از آن می‌آید:** محل Deploy و محل Document root دو چیز جدا هستند.
 
-**تنها کار شما در Plesk:**
+| چه چیزی | کجا |
+|---|---|
+| فایل‌های برنامه (git) | ریشهٔ زیردامنه: `/var/www/vhosts/<domain>/<زیردامنه>` |
+| Document root (که nginx سرو می‌کند) | همان ریشه + `/public` |
+| Application root (که Node اجرا می‌شود) | همان ریشه (بدون `/public`) |
+| Application startup file | `server.js` |
 
-1. زیردامنه بسازید → SSL رایگان + Force HTTPS.
-2. Git deploy روی همین شاخه؛ Deployment directory را ریشهٔ همان زیردامنه بگذارید
-   (مثل `/var/www/vhosts/example.com/nomreh.example.com`).
-3. **Document root** = `public/` داخل همان ریشه. این همان چیزی است که در هاست شما قبلاً کار می‌کرد و
-   حالا دوباره کار می‌کند: بستهٔ `vendor/nomreh-app.tar.gz` نسخهٔ `public/_next/static` را هم دارد، پس
-   nginx فایل‌های ایستا را مستقیم از `public/` سرو می‌کند و بقیهٔ درخواست‌ها به Node می‌رود.
-   اگر `public/` را نگه دارید، `index.html` پیش‌فرض پلسک هم دیگر مزاحم نیست (آن فایل در ریشهٔ
-   زیردامنه است، نه داخل `public/`).
-4. در تنظیمات Node.js: **Application root** = همان ریشهٔ زیردامنه
-   و **Application startup file** = `server.js`
-5. `NOMREH_DATA_DIR` و `NOMREH_SECRET_KEY` را در Environment variables پنل بگذارید (اگر نگذارید،
-   داده‌ها کنار برنامه ذخیره می‌شوند و با آپلود بعدی از بین می‌روند).
-6. Restart.
+پس: **Pull/Deploy روی ریشهٔ زیردامنه انجام می‌شود، نه روی `public/`.** فقط Document root روی
+`public/` تنظیم می‌شود.
 
-بار اول، خودِ `plesk-bootstrap.cjs` این کارها را می‌کند و بعد سرویس می‌دهد:
+### ۵٫۰٫۱) Git
 
-- `vendor/nomreh-app.tar.gz` را باز می‌کند (۹۰ ثانیه، یک‌بار؛ با اثر انگشت sha256 تشخیص می‌دهد تازه است یا نه)
-- Node 22 را از `scripts/plesk-runtime/...tar.xz` باز می‌کند (بدون دانلود)
-- سرور آماده را با Node 22 بالا می‌آورد
+| فیلد | مقدار |
+|---|---|
+| Website files source | Remote repository |
+| Repository URL | `https://github.com/animocomics/animation.git` |
+| Repository name | `animation` |
+| Deployment mode | Manual (بار اول) |
+| Deployment directory | `/var/www/vhosts/<domain>/<زیردامنه>` |
+| شاخه | `arena/dfdcef22-animation` (بعد از Create → Change branch and path) |
 
-هیچ چیزی کامپایل نمی‌شود و هیچ بسته‌ای دانلود نمی‌شود. گزارش این مراحل در
-`<NOMREH_DATA_DIR>/bootstrap.log` نوشته می‌شود؛ اگر چیزی کم بود، همان‌جا با یک جملهٔ روشن می‌گوید.
+### ۵٫۰٫۲) Node.js
+
+| فیلد | مقدار |
+|---|---|
+| Node.js version | 17.9.1 (همان که دارید — کافی است) |
+| Document root | `<ریشهٔ زیردامنه>/public` |
+| Application root | `<ریشهٔ زیردامنه>` |
+| Application startup file | `server.js` |
+| Application mode | production |
+| Environment | `NOMREH_DATA_DIR` و `NOMREH_SECRET_KEY` (بخش ۴) |
+
+`npm install` را نزنید. هیچ دستوری لازم نیست.
+
+### ۵٫۰٫۳) ترتیب کار
+
+1. Git → Deploy now
+2. Node.js → **Restart App** (یا Enable)
+3. `https://<زیردامنه>/health` را باز کنید
+4. اگر `{"application":"nomreh","status":"ok"}` آمد، `/login` را باز کنید
+
+### ۵٫۰٫۴) اگر فایل‌های استایل نیامد
+
+`public/_next/static` را خودِ بسته می‌سازد، ولی Plesk ممکن است در Deploy بعدی پاکش کند (چون در گیت
+نیست). هر بار که سرویس بالا می‌آید، اگر آن پوشه یا `.next` نبود، خودش دوباره باز می‌کند:
+
+```
+[..] Re-unpacking: .next/BUILD_ID, .next/standalone/server.js, public/_next/static missing.
+```
+
+پس بعد از هر Deploy فقط **Restart** بزنید؛ نیازی به کار دیگری نیست.
 
 ### حساب‌های اولیه
 

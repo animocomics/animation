@@ -101,9 +101,23 @@ function extract(archive, destination, label) {
  */
 function writeRuntimeManifest() {
   try {
+    /*
+     * The manifest records the *unpacked runtime's* version, not `process.versions.node`.
+     *
+     * On Plesk this file is written by a process running Node 17, so "17.9.1" was recorded for a
+     * runtime that ships Node 22 — and the installer path reads this field to decide whether the
+     * runtime is usable. The next start then refused to run with "runtime is not ready" while a
+     * perfectly good Node 22 binary sat next to it.
+     */
+    let unpacked = "";
+    try {
+      unpacked = spawnSync(NODE_BIN, ["-e", "process.stdout.write(process.version)"], { encoding: "utf8" }).stdout || "";
+    } catch {
+      unpacked = "";
+    }
     fs.writeFileSync(
       path.join(RUNTIME_DIR, "runtime.json"),
-      `${JSON.stringify({ nodeVersion: process.versions.node, kind: "bundled-glibc-217", installedAt: new Date().toISOString() }, null, 2)}\n`,
+      `${JSON.stringify({ nodeVersion: unpacked.trim() || process.versions.node, kind: "bundled-glibc-217", installedAt: new Date().toISOString() }, null, 2)}\n`,
       { mode: 0o644 },
     );
   } catch (error) {
@@ -112,7 +126,21 @@ function writeRuntimeManifest() {
 }
 
 function ensureRuntime() {
-  if (fs.existsSync(NODE_BIN)) return NODE_BIN;
+  if (fs.existsSync(NODE_BIN)) {
+    /*
+     * A runtime unpacked by an earlier release can carry a manifest naming the host's Node instead of
+     * the runtime's. Repair it here rather than re-unpacking 30 MB: the binary is fine, the label was
+     * wrong, and the installer path reads that label.
+     */
+    const manifest = path.join(RUNTIME_DIR, "runtime.json");
+    try {
+      const recorded = JSON.parse(fs.readFileSync(manifest, "utf8")).nodeVersion || "";
+      if (!fs.existsSync(manifest) || recorded !== "v22.22.3") writeRuntimeManifest();
+    } catch {
+      writeRuntimeManifest();
+    }
+    return NODE_BIN;
+  }
   if (!fs.existsSync(NODE_ARCHIVE)) {
     if (fs.existsSync(LEGACY_NODE_ARCHIVE)) {
       // A repository clone rather than the release bundle: the .tar.xz is here, so unpack that.
@@ -185,10 +213,25 @@ function ensureApplication() {
   try { stamp = fs.readFileSync(STAMP, "utf8").trim(); } catch { /* first run */ }
   const stampCheap = stamp.split(":").slice(0, 2).join(":");
   const fingerprint = stampCheap === cheap ? stamp : `${cheap}:${digestOf(PAYLOAD)}`;
-  if (stamp === fingerprint && fs.existsSync(APP_MARKER)) {
+  /*
+   * The stamp is not enough on its own.
+   *
+   * Plesk's Git deployment removes files a commit deleted, and `public/_next` is generated rather
+   * than tracked — so a deploy can strip the stylesheets while the payload stamp still matches. The
+   * site then loads with no CSS and no obvious cause. Both of the directories that must exist for a
+   * working site are checked before the stamp is trusted.
+   */
+  const essentials = [
+    APP_MARKER,
+    path.join(APP_ROOT, ".next", "standalone", "server.js"),
+    path.join(APP_ROOT, "public", "_next", "static"),
+  ];
+  const missing = essentials.filter((file) => !fs.existsSync(file));
+  if (stamp === fingerprint && !missing.length) {
     say("The prebuilt application is already unpacked.");
     return;
   }
+  if (missing.length) say(`Re-unpacking: ${missing.map((file) => path.relative(APP_ROOT, file)).join(", ")} missing.`);
   say("Unpacking the prebuilt application (first run, or a new release)…");
   extract(PAYLOAD, APP_ROOT, "prebuilt application");
   if (!fs.existsSync(APP_MARKER)) fatal("the application archive did not unpack into .next/ — the upload may be truncated.");
