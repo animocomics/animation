@@ -118,6 +118,10 @@ async function main() {
   /* Classes, which is where a presentation usually begins. */
   await shot("07-classes", { url: "/classes", waitFor: "main" });
 
+  /* The remaining sections of the workspace, so the deck can cover all of them. */
+  await shot("13-knowledge", { url: "/knowledge", waitFor: "main" });
+  await shot("14-settings", { url: "/settings", waitFor: "main" });
+
   /*
    * The admin panel needs an admin session. It is captured in its own context so the teacher's session
    * is not replaced halfway through the set.
