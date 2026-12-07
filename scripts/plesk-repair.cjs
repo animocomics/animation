@@ -146,9 +146,16 @@ async function main() {
 
   // --- 7: start it and ask it. A repair that cannot prove the server answers is a guess.
   const port = await freePort();
-  const child = spawn(nodeBinary, [path.join(ROOT, "scripts", "next-server.cjs")], {
+  /*
+   * Test the *gateway*, not the bare server.
+   *
+   * The bare server proves the application works on Node 22, which is necessary and not sufficient:
+   * what nginx actually reaches is the Node 17 process Passenger starts. Testing that path is how the
+   * "Starting forever, then 500" state becomes visible here instead of in the browser.
+   */
+  const child = spawn(process.execPath, [path.join(ROOT, "scripts", "plesk-gateway.cjs")], {
     cwd: ROOT,
-    env: { ...process.env, ...merged, NODE_ENV: "production", PORT: String(port), NOMREH_HOST: "127.0.0.1", NOMREH_COOKIE_SECURE: "0", NOMREH_NODE22_DELEGATED: "1" },
+    env: { ...process.env, ...merged, NODE_ENV: "production", PORT: String(port), NOMREH_HOST: "127.0.0.1", NOMREH_COOKIE_SECURE: "0" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -185,7 +192,7 @@ async function main() {
     step("Self-test", `/health answered 200: ${String(answer.text).trim()}`);
     console.log("");
     console.log("Ready. In Plesk:");
-    console.log("  Node.js → Application startup file: server.js");
+    console.log("  Node.js → Application startup file: server.js  (server.js hands over to scripts/plesk-gateway.cjs)");
     console.log("  Node.js → Document root:             <this directory>/public");
     console.log("  Node.js → Application root:          <this directory>");
     console.log("  then Restart App, and open /health in the browser");

@@ -10,6 +10,7 @@
     "build:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs build",
     "prepare:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs prepare",
     "bootstrap:plesk": "\"$npm_node_execpath\" scripts/plesk-bootstrap.cjs",
+    "start:gateway": "\"$npm_node_execpath\" scripts/plesk-gateway.cjs",
     "build:bundle": "node scripts/build-release-bundle.cjs",
     "setup:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs setup",
     "compact:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs compact",

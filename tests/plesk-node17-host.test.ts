@@ -31,7 +31,10 @@ test("the Plesk startup file is valid Node 17 and delegates", () => {
   assert.match(source, /process\.versions\.node/);
   // The handoff marker is what stops an infinite respawn when the delegated runtime is also old.
   assert.match(source, /NOMREH_NODE22_DELEGATED/);
-  assert.match(source, /plesk-node22/);
+  // The handover is now two hops on paper: server.js → gateway (Node 17) → Node 22 child. Both files
+  // must exist and both must be Node 17-safe.
+  assert.match(source, /plesk-gateway/);
+  assert.ok(fs.existsSync(path.join(root, "scripts", "plesk-gateway.cjs")));
 });
 
 test("the vendored Node 22 archive is present and matches its documented digest", () => {

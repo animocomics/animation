@@ -53,10 +53,11 @@ test("Plesk's placeholder index.html is moved aside, and a real one is left alon
 
 test("the startup file always goes through the bootstrap, unpacked or not", () => {
   const source = read("server.js");
-  // The regression this guards: branching on `.next` existing meant the second start used a path
-  // that spawned a child under Passenger and could never complete the handshake.
-  assert.match(source, /if \(fs\.existsSync\(bootstrap\)\) \{\s*require\(bootstrap\)\.run\(\);/);
-  assert.doesNotMatch(source, /builtHere/, "there must be no second path chosen by whether .next exists");
+  // The regression this guards: branching on `.next` existing meant the second start chose a path
+  // that could not work under Passenger. The startup file now always goes through one entry point,
+  // and that entry point is the gateway (Node 17 code that owns Passenger's patched listen).
+  assert.match(source, /if \(fs\.existsSync\(gateway\)\) \{\s*require\(gateway\);/, "the gateway must be the first choice");
+  assert.doesNotMatch(source, /builtHere/, "there must be no path chosen by whether .next exists");
   // Node 17 has to be able to parse this: it is what Plesk runs before any newer runtime exists.
   assert.doesNotMatch(source, /node:sqlite|\?\?=|\|\|=|&&=/);
 });

@@ -26,25 +26,34 @@ const payload = path.join(root, "vendor", "nomreh-app.tar.gz");
 
 
 /*
- * Always go through the bootstrap, whether or not the application is already unpacked.
+ * The Passenger entry point.
  *
- * The version before this branched on `.next` existing and took a different path once it did — which
- * is why the site worked on the first request after a repair and answered 500 on the next restart.
- * The bootstrap is not only an unpacker: it is also the component that knows Passenger replaced
- * `http.Server.listen` in this process, and that the application therefore has to be loaded *here*
- * rather than spawned. Skipping it when files were present skipped the half that matters.
+ * Next.js 16 cannot run on Node 17, and Passenger starts this file with the subscription's Node. So
+ * the process Passenger talks to must be something Node 17 *can* run: scripts/plesk-gateway.cjs. It
+ * unpacks the application and the bundled Node 22 on first run, starts the real server on loopback,
+ * and forwards to it over the socket Passenger patched into this process.
+ *
+ * The alternative — trying to run Next here — produces exactly what the operator saw: Passenger
+ * reports "Starting" forever and nginx answers 500, because Node 17 cannot parse the application and
+ * because a spawned child never performs Passenger's handshake.
  */
-if (fs.existsSync(bootstrap)) {
+if (process.env.NOMREH_NODE22_DELEGATED === "1" && Number(process.versions.node.split(".")[0]) < 22) {
+  // The handover promised Node 22 and did not get it. Without this guard the two entry points can
+  // respawn each other forever, which reads as "the app never starts" in the panel.
+  console.error(`Nomreh requires its Node 22 runtime, but this process is ${process.version}.`);
+  process.exit(1);
+}
+const gateway = path.join(root, "scripts", "plesk-gateway.cjs");
+if (fs.existsSync(gateway)) {
+  require(gateway);
+} else if (fs.existsSync(bootstrap)) {
+  // An older layout without the gateway: unpack and serve in-process where possible.
   require(bootstrap).run();
 } else {
-  // An installation laid out by hand, without the bootstrap: keep the old, plainer behaviour.
   const major = Number(process.versions.node.split(".")[0]);
-  if (major >= 22) {
-    require("./scripts/next-server.cjs");
-  } else if (process.env.NOMREH_NODE22_DELEGATED === "1") {
-    console.error(`Nomreh requires its Node 22 runtime, but the delegated process is still ${process.version}.`);
+  if (major >= 22) require("./scripts/next-server.cjs");
+  else {
+    console.error(`Nomreh needs scripts/plesk-gateway.cjs, which is missing; this deployment is incomplete (Node ${process.version}).`);
     process.exit(1);
-  } else {
-    require("./scripts/plesk-node22.cjs").launchServer();
   }
 }

@@ -36,7 +36,10 @@ test("diagnose parses on Node 17 and never prints a secret", () => {
 test("repair proves the server answers instead of assuming it", () => {
   const source = read("scripts/plesk-repair.cjs");
   assert.match(source, /"\/health"/, "it must ask the server, not just inspect files");
-  assert.match(source, /spawn\(nodeBinary/, "it must start the server with the runtime it installed");
+  // It starts the *gateway* with the host's own node, because that is what Passenger starts; the
+  // gateway then uses the runtime it installed. Testing the bare server passed while the deployed
+  // path failed, which is why the assertion names the gateway.
+  assert.match(source, /spawn\(process\.execPath, \[path\.join\(ROOT, "scripts", "plesk-gateway\.cjs"\)\]/);
   assert.match(source, /status === 200/);
   // And when it fails it must hand over the real error rather than a guess.
   assert.match(source, /What it said/);

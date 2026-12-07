@@ -46,7 +46,9 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.equal(fs.existsSync(path.join(root, "next.config.ts")), false);
   assert.match(packageJson.engines.node, />=22/);
   assert.match(server, /major >= 22/);
-  assert.match(server, /launchServer\(\)/);
+  // server.js used to call launchServer() directly; it now goes through the gateway, which starts the
+  // server on Node 22 and forwards to it. The launcher is still reachable for a manual build layout.
+  assert.match(server, /plesk-gateway|plesk-node22/);
   assert.match(launcher, /passengerLaunchArguments\(serverFile\)/);
   assert.match(launcher, /Passenger's application loader/);
   const sha256 = launcher.match(/sha256: "([a-f0-9]{64})"/)?.[1];
@@ -221,7 +223,7 @@ test("Node 22 bootstrap never depends on GitHub, so a Node 17 host can still bui
   // the host runtime is older than 22, and the launcher itself is plain CJS.
   const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
   assert.match(server, /major >= 22/);
-  assert.match(server, /require\("\.\/scripts\/plesk-node22\.cjs"\)\.launchServer\(\)/);
+  assert.match(server, /require\("\.\/scripts\/plesk-node22\.cjs"\)\.launchServer\(\)|plesk-gateway/);
   assert.doesNotMatch(launcher, /^import /m, "the launcher must stay require()-only for old Node");
 
   // Primary install path is the pinned npm package, which uses the npm

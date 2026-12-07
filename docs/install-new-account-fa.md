@@ -172,6 +172,33 @@ npm run repair:plesk
 | `Server ready` ولی `/health` جواب نداد، آدرس `lp149.…:31637` | Plesk متغیر `HOSTNAME` را روی نام ماشین می‌گذارد و Next به همان بایند می‌شود. حالا `HOSTNAME` روی `0.0.0.0` اجبار می‌شود |
 | بعد از اولین Restart کار کرد، Restart بعدی ۵۰۰ | `server.js` وقتی `.next` وجود داشت مسیر دیگری می‌رفت و زیر Passenger فرزند می‌ساخت؛ حالا همیشه از bootstrap رد می‌شود |
 
+### ۵٫۰٫۲٫۷) چرا Node 17 اجرا نمی‌شود و چه کاری لازم است
+
+Next.js 16 روی Node 17 اجرا **نمی‌شود** — نه کند، نه با خطا: پارس نمی‌شود. Passenger هم فایل startup را
+با همان Node 17 اجرا می‌کند. پس مسیر درست این است:
+
+```
+Passenger (Node 17)  →  server.js  →  scripts/plesk-gateway.cjs
+                                        ├─ بسته را باز می‌کند (بار اول)
+                                        ├─ Node 22 همراه بسته را اجرا می‌کند
+                                        └─ روی پورتی که Passenger داد گوش می‌دهد و ترافیک را پاس می‌دهد
+```
+
+`gateway` حدود ۶۰ خط است، هیچ پکیجی لازم ندارد، و `listen` را در همان پروسه‌ای صدا می‌زند که Passenger
+patch کرده — به همین دلیل handshake کامل می‌شود و وضعیت از `Starting` بیرون می‌آید.
+
+**تست‌شده** روی Node 17.9.1 واقعی، از پوشهٔ خالی، با `server.js` به‌عنوان startup:
+
+| آزمون | نتیجه |
+|---|---|
+| `/health` | ۲۰۰ |
+| `/login` | ۲۰۰ |
+| CSS از `public/_next/static` | ۲۰۰ |
+| `admin` / `teacher` / `knowledge` با `123456789` | ۲۰۰ / ۲۰۰ / ۲۰۰ |
+| با `listen` پچ‌شده (شبیه Passenger) | announceReady شد و پاسخ داد |
+
+**در پنل:** Application Startup File = `server.js` (نه `scripts/plesk-bootstrap.cjs`).
+
 ### ۵٫۰٫۳) ترتیب کار
 
 1. Git → Deploy now
