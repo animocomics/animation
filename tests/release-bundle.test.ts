@@ -31,6 +31,15 @@ test("the payload exists and is a real gzip archive, not a placeholder", () => {
   assert.equal(header.toString("hex"), "1f8b", "must be gzip: the bootstrap runs tar -xzf");
 });
 
+test("the payload carries the static assets a public/ document root serves", () => {
+  // This is the regression that broke the operator's site: the first bundle shipped public/ with
+  // only its two source files, so a document root on public/ had no CSS, no JS and no fonts.
+  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+  const listing = execFileSync("tar", ["-tzf", path.join(root, "vendor", "nomreh-app.tar.gz")], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const staticEntries = listing.split("\n").filter((line) => line.includes("./public/_next/static/"));
+  assert.ok(staticEntries.length > 20, `only ${staticEntries.length} static entries under public/_next/static`);
+});
+
 test("the Node 22 runtime the bootstrap unpacks is the vendored, checksummed one", () => {
   const runtime = path.join(root, "scripts", "plesk-runtime", "node-v22.22.3-linux-x64-glibc-217.tar.xz");
   assert.ok(fs.existsSync(runtime));

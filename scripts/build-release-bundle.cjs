@@ -12,7 +12,8 @@
  * Output (both gzip, because the host has `tar` but no Node until the first one is unpacked):
  *
  *   vendor/nomreh-app.tar.gz     .next/ (standalone server, static assets served by the app itself),
- *                                public/ (nginx's copy of the static files), package.json, server.js
+ *                                public/ (including public/_next/static, for a document root that
+ *                                points at public/), package.json, server.js
  *   (the Node 22 runtime is not duplicated here: scripts/plesk-runtime already carries it)
  *
  * `scripts/plesk-bootstrap.cjs` unpacks both on first run and then serves. Nothing is compiled on the
@@ -56,6 +57,14 @@ const INCLUDE = [
  * payload predated the change that created them. A bundle is the one artifact nobody can inspect
  * after the fact, so the check belongs in the build rather than in a habit.
  */
+function syncNginxStatic() {
+  const nginxStatic = path.join(ROOT, "public", "_next", "static");
+  fs.rmSync(nginxStatic, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(nginxStatic), { recursive: true });
+  execFileSync("cp", ["-r", path.join(ROOT, ".next", "static"), nginxStatic], { stdio: "inherit" });
+  return nginxStatic;
+}
+
 function verifyFreshness() {
   const buildId = path.join(ROOT, ".next", "BUILD_ID");
   if (!fs.existsSync(buildId)) throw new Error("no .next/BUILD_ID; run npm run build first");
@@ -117,6 +126,20 @@ function packApp() {
   execFileSync("cp", ["-r", path.join(ROOT, ".next", "static"), path.join(STANDALONE, ".next", "static")], { stdio: "inherit" });
   execFileSync("cp", ["-r", path.join(ROOT, "public"), path.join(STANDALONE, "public")], { stdio: "inherit" });
 
+  /*
+   * public/_next/static — the nginx copy, restored.
+   *
+   * This bundle used to ship public/ with only the two source files in it, so a document root
+   * pointing at public/ (which is how the earlier direct-zip guide ran, and how the operator's host
+   * was configured) lost every stylesheet and script. The build:plesk path has always produced this
+   * copy through syncPublicStatic; the prebuilt path never did, and nothing said so.
+   *
+   * Both copies are real and neither replaces the other:
+   *   .next/static          the application serves it, and will not boot without it
+   *   public/_next/static   nginx serves it straight from disk when the document root is public/
+   */
+
+
   for (const entry of INCLUDE) {
     const absolute = path.join(ROOT, entry);
     if (!fs.existsSync(absolute)) continue;
@@ -152,6 +175,8 @@ function packApp() {
 function main() {
   verifyFreshness();
   verifyBuild();
+  const nginxCopy = syncNginxStatic();
+  if (!fs.readdirSync(nginxCopy).length) throw new Error("public/_next/static was not produced; a public/ document root would serve an unstyled site");
   console.log("Packing the prebuilt application…");
   const appSize = packApp();
   console.log(`  vendor/nomreh-app.tar.gz      ${(appSize / 1048576).toFixed(1)} MB`);

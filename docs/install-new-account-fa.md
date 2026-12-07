@@ -113,11 +113,13 @@ PORT=3000
 1. زیردامنه بسازید → SSL رایگان + Force HTTPS.
 2. Git deploy روی همین شاخه؛ Deployment directory را ریشهٔ همان زیردامنه بگذارید
    (مثل `/var/www/vhosts/example.com/nomreh.example.com`).
-3. **Document root** همان ریشهٔ زیردامنه می‌ماند، **نه `public/`**: مسیردهی و فایل‌های ایستا را خود
-   برنامه انجام می‌دهد و اگر Document root را روی `public/` بگذارید، `.next` و `node_modules` از
-   دسترس برنامه بیرون می‌مانند و سایت بالا نمی‌آید.
+3. **Document root** = `public/` داخل همان ریشه. این همان چیزی است که در هاست شما قبلاً کار می‌کرد و
+   حالا دوباره کار می‌کند: بستهٔ `vendor/nomreh-app.tar.gz` نسخهٔ `public/_next/static` را هم دارد، پس
+   nginx فایل‌های ایستا را مستقیم از `public/` سرو می‌کند و بقیهٔ درخواست‌ها به Node می‌رود.
+   اگر `public/` را نگه دارید، `index.html` پیش‌فرض پلسک هم دیگر مزاحم نیست (آن فایل در ریشهٔ
+   زیردامنه است، نه داخل `public/`).
 4. در تنظیمات Node.js: **Application root** = همان ریشهٔ زیردامنه
-   و **Application startup file** = `scripts/plesk-bootstrap.cjs`
+   و **Application startup file** = `server.js`
 5. `NOMREH_DATA_DIR` و `NOMREH_SECRET_KEY` را در Environment variables پنل بگذارید (اگر نگذارید،
    داده‌ها کنار برنامه ذخیره می‌شوند و با آپلود بعدی از بین می‌روند).
 6. Restart.
