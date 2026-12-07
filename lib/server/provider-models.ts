@@ -1,6 +1,6 @@
 import type { ProviderId } from "../types";
 import { FALLBACK_MODEL_OPTIONS, mergeModelOptions, SUPPORTS_ACCOUNT_MODEL_DISCOVERY } from "../provider-catalog";
-import { providerFetch } from "./provider-network";
+import { ProviderNetworkError, providerFetch } from "./provider-network";
 import { kayaBaseUrl, type KayaEgressConfig } from "./kaya-egress";
 import { gapgptBaseUrl, geminiBaseUrl, openRouterErrorDetail, openrouterBaseUrl, providerHttpRefusal, tokenrouterBaseUrl } from "./providers";
 import { ProviderError } from "./providers";
@@ -31,7 +31,7 @@ interface ProviderModelRecord {
   architecture?: { input_modalities?: string[]; output_modalities?: string[] };
 }
 
-const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
+export const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
   openai: "https://api.openai.com/v1/models",
   // Resolved through HOST_DRIVEN_DISCOVERY like the read, so the list and the grading call
   // always describe the same host.
@@ -50,7 +50,7 @@ const DISCOVERY_URLS: Partial<Record<ProviderId, string>> = {
 };
 
 /** Providers whose discovery URL depends on the operator's configured host. */
-const HOST_DRIVEN_DISCOVERY: Partial<Record<ProviderId, (egress: KayaEgressConfig | undefined) => string>> = {
+export const HOST_DRIVEN_DISCOVERY: Partial<Record<ProviderId, (egress: KayaEgressConfig | undefined) => string>> = {
   kaya: (egress) => `${kayaBaseUrl(egress)}/chat/completions`,
   gapgpt: (egress) => `${gapgptBaseUrl(egress)}/models`,
   openrouter: (egress) => `${openrouterBaseUrl(egress)}/models`,
@@ -221,8 +221,14 @@ async function discoveryJson(url: string, input: ProviderModelRequest): Promise<
     });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") throw new ProviderError("خواندن مدل‌ها بیش از حد طول کشید؛ دوباره تلاش کنید.", 504);
-    // A socket failure has no HTTP status; report the code instead of letting the
-    // route fall back to a generic "check the server connection" sentence.
+    /*
+     * A ProviderNetworkError is already a finished sentence naming the host — let it through.
+     *
+     * This catch used to rebuild every transport failure from the error code, which threw away the
+     * sentence providerFetch had just written (and the host with it), so the operator saw a generic
+     * message twice over. Only a raw socket error needs translating here.
+     */
+    if (error instanceof ProviderNetworkError) throw error;
     const value = error as { code?: string; cause?: { code?: string }; message?: string } | undefined;
     const code = value?.cause?.code || value?.code || "";
     if (code) {

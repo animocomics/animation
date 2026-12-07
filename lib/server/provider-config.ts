@@ -31,6 +31,27 @@ export async function getProviderStatus(includeKeyHint = false): Promise<Provide
   };
 }
 
+/**
+ * The stored configuration, or an empty one when nothing is saved yet.
+ *
+ * The admin panel's first action is reading the model list of a provider whose key has not been
+ * saved — that is the normal first step, not an error. `getProviderConfig` throws in that state
+ * (grading must never run unconfigured), so the routes that only *read* something use this.
+ */
+export async function getProviderConfigOrEmpty(): Promise<{
+  provider: ProviderId | null;
+  model: string;
+  apiKey: string;
+  egress: KayaEgressConfig;
+}> {
+  const row = await findProviderRow();
+  const { getKayaEgress } = await import("./kaya-egress-store");
+  const egressStatus = await getKayaEgress();
+  const egress: KayaEgressConfig = { bindAddress: egressStatus.bindAddress, host: egressStatus.host };
+  if (!row?.encrypted_api_key) return { provider: null, model: "", apiKey: "", egress };
+  return { provider: row.provider, model: row.model, apiKey: await decryptSecret(row.encrypted_api_key, PROVIDER_SECRET_PURPOSE), egress };
+}
+
 export async function getProviderConfig(): Promise<{
   provider: ProviderId;
   model: string;

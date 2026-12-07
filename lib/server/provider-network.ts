@@ -112,8 +112,15 @@ export async function providerFetch(url: string, init: RequestInit = {}): Promis
       detail: value?.message || String(error),
       attempt: 1,
     });
+    /*
+     * Every network failure names its destination.
+     *
+     * "The provider closed the connection" is not something an operator can act on; "…to
+     * api.gapgpt.ir" is, because they can test that host from their own server and hand the answer to
+     * their hosting provider. The hostname is already known here, so it belongs in the sentence.
+     */
     const explained = describeTransportFailure(String(code));
-    if (explained) throw new ProviderNetworkError(explained, "connection", { cause: error });
+    if (explained) throw new ProviderNetworkError(`${explained} (مقصد: ${hostname})`, "connection", { cause: error });
     throw error;
   }
 }

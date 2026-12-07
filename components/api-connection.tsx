@@ -268,6 +268,13 @@ export function ApiConnection() {
       setDiscoveryMessage(`${faNumber(payload.models.length)} مدل از حساب خوانده شد. هیچ کلید یا تنظیمی ذخیره نشد.`);
     } catch (error) {
       setDiscoveryState("error");
+      /*
+       * The server's sentence is shown unchanged.
+       *
+       * It already ends with the destination host for a transport failure, so repeating the address here
+       * produced it twice, and computing it locally meant a second table of hosts that disagreed with the
+       * server for the two providers that have no discovery endpoint at all.
+       */
       setDiscoveryMessage(error instanceof Error ? error.message : "خواندن مدل‌های حساب ناموفق بود.");
     }
   }
@@ -350,7 +357,7 @@ export function ApiConnection() {
             ))}
           </div>
         )}
-        {usage.kaya ? (
+        {provider === "kaya" && usage.kaya ? (
           <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #e5e7eb" }}>
             <strong>وضعیت مسیر Kaya: </strong>
             {usage.kaya.reachable ? (
@@ -377,11 +384,11 @@ export function ApiConnection() {
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : provider === "kaya" ? (
           <div className="form-hint" style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #e5e7eb" }}>
             وضعیت مسیر Kaya هنوز ثبت نشده است. برای فعال‌کردن بررسی خودکار: <code dir="ltr">npm run kaya:watch</code>
           </div>
-        )}
+        ) : null}
         {usage.anyBreakerOpen ? (
           <div className="form-hint" style={{ marginTop: 6, color: "#dc2626" }}>
             ارسال به یکی از سرویس‌دهنده‌ها موقتاً متوقف شده است؛ دلیلش را در «آخرین خطاها» پایین همین صفحه ببینید.
@@ -491,53 +498,55 @@ export function ApiConnection() {
           </div>
         )}
         </div>
-        <div className="form-field">
-          <label htmlFor="admin-kaya-egress">آدرس خروجی برای کایا <small className="key-hint">اختیاری</small></label>
-          <div className="input-with-action">
-            <Globe size={17} />
-            <input
-              id="admin-kaya-egress"
-              dir="ltr"
-              className="input"
-              value={egress.bindAddress}
-              onChange={(event) => setEgress((current) => ({ ...current, bindAddress: event.target.value, message: "", error: "" }))}
-              placeholder="185.192.112.49"
-              spellCheck={false}
-            />
-            <button className="input-action" type="button" onClick={() => void saveEgress()} disabled={egress.saving} aria-label="ذخیرهٔ آدرس خروجی">
-              {egress.saving ? <LoaderCircle className="spin-icon" size={17} /> : <Check size={17} />}
-            </button>
-          </div>
-          <span className="form-hint">
-            <Globe size={11} /> اگر کایا آدرس فعلی سرور را نمی‌پذیرد، همان IP ایرانی خودتان را اینجا بگذارید تا درخواست‌ها با آن آدرس خارج شوند. خالی بگذارید تا سرور خودش انتخاب کند.
-          </span>
-          <span className="form-hint">
-            <Globe size={11} /> این آدرس کدام است؟ آدرسی که سرور با آن به اینترنت می‌رود و کایا آن را رد می‌کند
-            {defaultEgress ? <b dir="ltr"> {defaultEgress}</b> : null}
-            {" — "}اگر آدرس ایرانی دیگری دارید که روی همین کارت شبکه است، همان را بگذارید؛ اگر ندارید، از هاستینگ بخواهید آدرس ایرانی را روی کارت شبکهٔ سرور بگذارد.
-          </span>
-          {egress.localAddresses.length > 0 && (
+        {provider === "kaya" && (
+          <div className="form-field">
+            <label htmlFor="admin-kaya-egress">آدرس خروجی برای کایا <small className="key-hint">اختیاری</small></label>
+            <div className="input-with-action">
+              <Globe size={17} />
+              <input
+                id="admin-kaya-egress"
+                dir="ltr"
+                className="input"
+                value={egress.bindAddress}
+                onChange={(event) => setEgress((current) => ({ ...current, bindAddress: event.target.value, message: "", error: "" }))}
+                placeholder="185.192.112.49"
+                spellCheck={false}
+              />
+              <button className="input-action" type="button" onClick={() => void saveEgress()} disabled={egress.saving} aria-label="ذخیرهٔ آدرس خروجی">
+                {egress.saving ? <LoaderCircle className="spin-icon" size={17} /> : <Check size={17} />}
+              </button>
+            </div>
             <span className="form-hint">
-              آدرس‌های موجود روی این سرور (برای انتخاب کلیک کنید):
-              {egress.localAddresses.map((address) => (
-                <button
-                  key={address}
-                  type="button"
-                  className="chip-button"
-                  dir="ltr"
-                  onClick={() => setEgress((current) => ({ ...current, bindAddress: address, message: "", error: "" }))}
-                >
-                  {address}
-                </button>
-              ))}
+              <Globe size={11} /> اگر کایا آدرس فعلی سرور را نمی‌پذیرد، همان IP ایرانی خودتان را اینجا بگذارید تا درخواست‌ها با آن آدرس خارج شوند. خالی بگذارید تا سرور خودش انتخاب کند.
             </span>
-          )}
-          {egress.addressMissing && (
-            <span className="api-test-message error"><TriangleAlert size={15} />این آدرس روی سرور وجود ندارد؛ درخواست‌ها با خطای EADDRNOTAVAIL رد می‌شوند.</span>
-          )}
-          {egress.message && <span className="api-test-message success"><CheckCircle2 size={15} />{egress.message}</span>}
-          {egress.error && <span className="api-test-message error"><TriangleAlert size={15} />{egress.error}</span>}
-        </div>
+            <span className="form-hint">
+              <Globe size={11} /> این آدرس کدام است؟ آدرسی که سرور با آن به اینترنت می‌رود و کایا آن را رد می‌کند
+              {defaultEgress ? <b dir="ltr"> {defaultEgress}</b> : null}
+              {" — "}اگر آدرس ایرانی دیگری دارید که روی همین کارت شبکه است، همان را بگذارید؛ اگر ندارید، از هاستینگ بخواهید آدرس ایرانی را روی کارت شبکهٔ سرور بگذارد.
+            </span>
+            {egress.localAddresses.length > 0 && (
+              <span className="form-hint">
+                آدرس‌های موجود روی این سرور (برای انتخاب کلیک کنید):
+                {egress.localAddresses.map((address) => (
+                  <button
+                    key={address}
+                    type="button"
+                    className="chip-button"
+                    dir="ltr"
+                    onClick={() => setEgress((current) => ({ ...current, bindAddress: address, message: "", error: "" }))}
+                  >
+                    {address}
+                  </button>
+                ))}
+              </span>
+            )}
+            {egress.addressMissing && (
+              <span className="api-test-message error"><TriangleAlert size={15} />این آدرس روی سرور وجود ندارد؛ درخواست‌ها با خطای EADDRNOTAVAIL رد می‌شوند.</span>
+            )}
+            {egress.message && <span className="api-test-message success"><CheckCircle2 size={15} />{egress.message}</span>}
+            {egress.error && <span className="api-test-message error"><TriangleAlert size={15} />{egress.error}</span>}
+          </div>
+        )}
         <div className="form-field"><label htmlFor="admin-api-key">API Key {providerStatus.keyHint && provider === providerStatus.provider ? <small className="key-hint" dir="ltr">{providerStatus.keyHint}</small> : null}</label><div className="input-with-icon input-with-action"><KeyRound size={17} /><input id="admin-api-key" dir="ltr" className="input api-key-input" type={showKey ? "text" : "password"} autoComplete="new-password" spellCheck={false} value={keyInput} onChange={(event) => { setKeyInput(event.target.value); resetResult(); setDiscoveryState("idle"); setDiscoveryMessage(""); }} placeholder={hasStoredProviderKey ? "برای حفظ کلید فعلی خالی بگذارید" : "کلید محرمانهٔ سرویس‌دهنده؛ کلید رایگان هم پذیرفته می‌شود"} /><button className="input-action" type="button" onClick={() => setShowKey((show) => !show)} aria-label={showKey ? "پنهان‌کردن کلید" : "نمایش کلید"}>{showKey ? <EyeOff size={17} /> : <Eye size={17} />}</button></div><span className="form-hint"><LockKeyhole size={11} /> کلید فقط روی سرور و با AES-256-GCM رمزنگاری می‌شود؛ هرگز به مرورگر معلم ارسال نمی‌شود.</span></div>
       </div>
       <div className="api-test-row">

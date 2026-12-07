@@ -39,3 +39,4 @@ tools/platform-exe/dist/
 .nomreh-runtime-stage/
 # A build stashes public/_next here so Next.js can compile; it is generated, never committed.
 /public/.static-backup-*/
+/.static-stash/

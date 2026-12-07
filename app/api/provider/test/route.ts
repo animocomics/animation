@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, requireAdmin } from "@/lib/server/auth";
-import { getProviderConfig } from "@/lib/server/provider-config";
+import { getProviderConfigOrEmpty } from "@/lib/server/provider-config";
 import { kayaBaseUrl, assertKayaHostAllowed } from "@/lib/server/kaya-egress";
 import { isChatCompletionsProvider } from "@/lib/server/provider-traits";
 import { providerFetch, ProviderNetworkError } from "@/lib/server/provider-network";
@@ -35,7 +35,8 @@ export async function POST(request: Request) {
     let apiKey = input.apiKey?.trim() || "";
     // Read the stored config even when a key is typed: it carries the Kaya host,
     // which decides where this test is actually sent.
-    const stored = await getProviderConfig();
+    // Nothing saved yet is the normal state during the first setup; only the key is required.
+    const stored = await getProviderConfigOrEmpty();
     if (!apiKey) {
       if (stored.provider !== input.provider) throw new ProviderError("برای آزمایش این سرویس، کلید همان سرویس را وارد کنید.", 400);
       apiKey = stored.apiKey;
