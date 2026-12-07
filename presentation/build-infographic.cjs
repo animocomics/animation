@@ -355,7 +355,7 @@ function sectionHead(g, x, y, index, title, lead) {
   roundRect(g, x - chipSize, y - 34, chipSize, chipSize, 15);
   g.fillStyle = C.brandDeep;
   g.fill();
-  label(g, faDigits(index), x - chipSize + 14, y - 2, { size: 24, weight: "Black", color: C.lime });
+  label(g, String(index), x - chipSize + 15, y - 2, { size: 25, weight: "Black", color: C.lime });
   label(g, title, x - chipSize - 18, y + 2, { size: 40, weight: "ExtraBold", color: C.ink });
   if (lead) label(g, lead, x - chipSize - 18, y + 40, { size: 22, weight: "Medium", color: C.muted });
   return lead ? y + 78 : y + 46;
@@ -367,135 +367,141 @@ function pageOne() {
   const canvas = createCanvas(W, H);
   const g = canvas.getContext("2d");
   backdrop(g);
-  header(g, 1, "پلتفرم تصحیح برگه‌های امتحانی");
+  header(g, 1, "سامانهٔ تصحیح برگه‌های امتحانی");
 
   const right = W - 96;
   const gutter = 96;
+  const FOOTER_TOP = H - 132;
+  let cursor = 0;
+  const advance = (value) => {
+    cursor = value;
+    if (process.env.DEBUG_LAYOUT) console.log(`  cursor -> ${Math.round(cursor)}`);
+    if (cursor > FOOTER_TOP - 30) console.warn(`  page 1: block ends at ${Math.round(cursor)}, past the footer at ${FOOTER_TOP}`);
+  };
 
-  /* Hero */
-  pill(g, "از کاغذ تا کارنامه", right, 198, { size: 22, bg: C.mint, fg: C.brand });
-  label(g, "وقتی نمره‌دادن", right, 366, { size: 100, weight: "Black", color: C.ink });
-  label(g, "دیگر وقت معلم را نمی‌خورد", right, 478, { size: 100, weight: "Black", color: C.brand });
-  /*
-   * The hero keeps its left side empty on purpose.
-   *
-   * A large faint initial was tried here and read as a stray shape rather than as a mark, because it
-   * sat behind body text. A title page can afford quiet space; a half-legible decoration cannot.
-   */
-
+  /* Title block. A definition, not a slogan: what the system is, in one paragraph. */
+  pill(g, "معرفی سامانه", right, 196, { size: 21, bg: C.mint, fg: C.brand });
+  label(g, "نمره", right, 330, { size: 92, weight: "Black", color: C.ink });
+  label(g, "سامانهٔ تصحیح برگه‌های امتحانی، از برگه تا کارنامه", right, 392, { size: 34, weight: "SemiBold", color: C.brand });
   paragraph(
     g,
-    "«نمره» برگه‌های امتحانی را می‌خواند، دانش‌آموز را می‌شناسد، بر اساس بارم و معیارهای همان آزمون نمره می‌دهد و کارنامه را آماده می‌کند — و تصمیم نهایی را برای معلم نگه می‌دارد.",
+    "«نمره» سامانه‌ای فارسی و راست‌به‌چپ برای مدیریت کلاس، ساخت آزمون، تصحیح برگه‌های امتحانی و تولید کارنامه است. خروجی تصحیح، پیش‌نویس است و نمرهٔ نهایی تنها پس از تأیید یا اصلاح معلم ثبت می‌شود.",
     right,
-    566,
+    462,
     1240,
-    { size: 30, color: C.inkSoft, lineHeight: 1.8 },
+    { size: 27, color: C.inkSoft, lineHeight: 1.82 },
   );
 
-  /* The whole product as one band, read right to left. */
+  /* The pipeline, right to left, with the output of each stage named. */
   const flow = [
-    ["برگه", "عکس یا PDF", "scan"],
-    ["خواندن", "دست‌خط واقعی", "pen"],
-    ["نمره", "بارم و معیار", "ruler"],
-    ["کارنامه", "چاپ و خروجی", "report"],
+    ["دریافت برگه", "عکس یا PDF", "scan"],
+    ["بازخوانی", "پاسخ و هویت", "pen"],
+    ["ارزیابی", "بارم و معیار", "ruler"],
+    ["کارنامه", "چاپ · CSV · JSON", "report"],
   ];
-  const bandY = 720;
-  const bandH = 168;
-  card(g, gutter, bandY, W - gutter * 2, bandH, { fill: C.brandDeep, stroke: null, radius: 30 });
+  const bandY = 640;
+  const bandH = 150;
+  card(g, gutter, bandY, W - gutter * 2, bandH, { fill: C.brandDeep, stroke: null, radius: 28 });
   const cellW = (W - gutter * 2) / flow.length;
-  const pad = 40;
   flow.forEach(([title, sub, icon], index) => {
-    // Everything is anchored to its cell's right edge and laid out leftwards, so the last cell
-    // cannot spill past the band — the first version did exactly that and lost a word off the edge.
     const cellRight = W - gutter - cellW * index;
-    const textRight = cellRight - pad;
-    label(g, title, textRight, bandY + 74, { size: 30, weight: "Bold", color: "#ffffff" });
-    label(g, sub, textRight, bandY + 112, { size: 21, weight: "Medium", color: C.mintStrong });
-    const widest = Math.max(measure(g, title, 30, "Bold"), measure(g, sub, 21, "Medium"));
-    ICONS[icon](g, textRight - widest - 30, bandY + bandH / 2 - 20, 25, C.lime);
+    const textRight = cellRight - 36;
+    label(g, title, textRight, bandY + 66, { size: 27, weight: "Bold", color: "#ffffff" });
+    label(g, sub, textRight, bandY + 102, { size: 19.5, weight: "Medium", color: C.mintStrong });
+    const widest = Math.max(measure(g, title, 27, "Bold"), measure(g, sub, 19.5, "Medium"));
+    ICONS[icon](g, textRight - widest - 28, bandY + bandH / 2 - 18, 23, C.lime);
     if (index < flow.length - 1) {
-      // The arrow sits on the boundary, in the padding both cells leave free.
       const ax = cellRight - cellW;
-      g.strokeStyle = "rgba(201,237,155,0.55)";
-      g.lineWidth = 2.4;
+      g.strokeStyle = "rgba(201,237,155,0.5)";
+      g.lineWidth = 2.2;
       g.lineCap = "round";
       g.lineJoin = "round";
       g.beginPath();
-      g.moveTo(ax + 13, bandY + bandH / 2 - 10);
-      g.lineTo(ax - 13, bandY + bandH / 2 - 10);
-      g.moveTo(ax - 5, bandY + bandH / 2 - 18);
-      g.lineTo(ax - 13, bandY + bandH / 2 - 10);
-      g.lineTo(ax - 5, bandY + bandH / 2 - 2);
+      g.moveTo(ax + 12, bandY + bandH / 2 - 18);
+      g.lineTo(ax - 12, bandY + bandH / 2 - 18);
+      g.moveTo(ax - 4, bandY + bandH / 2 - 26);
+      g.lineTo(ax - 12, bandY + bandH / 2 - 18);
+      g.lineTo(ax - 4, bandY + bandH / 2 - 10);
       g.stroke();
     }
   });
+  advance(bandY + bandH);
 
-  /* ۱ — the problem */
-  let y = sectionHead(g, right, 1000, 1, "مسئله", "سه هزینهٔ پنهان تصحیح دستی");
-  const problems = [
-    ["زمان", "یک کلاس چهل‌نفره با چند سؤال تشریحی، یک روز کاری کامل می‌برد.", "clock", C.blue, C.blueBg],
-    ["یکدستی", "همان پاسخ در دو نوبت، دو نمره می‌گیرد؛ نه از بی‌دقتی، از خستگی.", "scale", C.amber, C.amberBg],
-    ["بازخورد دیرهنگام", "نمره‌ای که دو هفته بعد بیاید، دیگر به یادگیری نمی‌رسد.", "chat", C.violet, C.violetBg],
-  ];
-  const gap = 26;
-  const cardW = (W - gutter * 2 - gap * 2) / 3;
-  const problemH = 244;
-  problems.forEach(([title, body, icon, accent, tint], index) => {
-    const x = right - cardW * (index + 1) - gap * index;
-    card(g, x, y, cardW, problemH, { radius: 26 });
-    roundRect(g, x + cardW - 96, y + 32, 66, 66, 19);
-    g.fillStyle = tint;
-    g.fill();
-    ICONS[icon](g, x + cardW - 63, y + 65, 18, accent);
-    label(g, title, x + cardW - 112, y + 76, { size: 29, weight: "Bold", color: C.ink });
-    paragraph(g, body, x + cardW - 32, y + 138, cardW - 64, { size: 23, color: C.muted, lineHeight: 1.85 });
-  });
-
-  /* ۲ — the solution, as a 2×2 grid so the width is used and each step gets room */
-  y = sectionHead(g, right, 1440, 2, "راه‌حل", "چهار کار، پشت سر هم");
+  /* ۱ — what the system does at each stage */
+  cursor = sectionHead(g, right, bandY + bandH + 92, 1, "جریان کار", "چهار مرحله، با خروجی مشخص در هر مرحله");
   const steps = [
-    ["خواندن برگه", "عکس یا PDF برگه همان‌طور که هست: دست‌خط واقعی، خط‌خوردگی و نوشتهٔ حاشیه.", "scan"],
-    ["شناختن دانش‌آموز", "نام و مشخصات از خود برگه خوانده و با فهرست کلاس تطبیق می‌شود؛ تطبیق مبهم حدس زده نمی‌شود.", "userCheck"],
-    ["نمره بر اساس معیار", "هر سؤال با کلید و معیارهای همان آزمون سنجیده می‌شود: نمرهٔ جزئی و پاسخ جایگزین هم.", "ruler"],
-    ["تحویل کارنامه", "نمره، شاهدِ صفحه و دلیلِ نمره کنار هم ثبت می‌شوند؛ کارنامه آمادهٔ چاپ و خروجی است.", "report"],
+    ["دریافت برگه", "عکس یا PDF برگه، یک یا چند فایل برای یک دانش‌آموز. صفحات PDF روی سرور رندر می‌شوند و پیش‌نمایش صفحه‌به‌صفحه دارند.", "scan"],
+    ["بازخوانی", "پاسخ‌ها، نام و مشخصات از روی خود برگه خوانده می‌شود. هویت با فهرست کلاس تطبیق داده می‌شود و در موارد مبهم کنار گذاشته می‌شود.", "userCheck"],
+    ["ارزیابی", "هر سؤال با بارم و معیارهای همان آزمون سنجیده می‌شود؛ نمرهٔ جزئی، پاسخ جایگزین و خطای انتقالی نیز محاسبه می‌شود.", "ruler"],
+    ["ثبت و کارنامه", "برای هر سؤال، نمره، شاهدِ صفحه و دلیل ارزیابی ثبت می‌شود. کارنامهٔ کلاس و گزارش سؤال‌به‌سؤال تولید می‌شود.", "report"],
   ];
-  const stepGap = 26;
+  const stepGap = 24;
   const stepW = (W - gutter * 2 - stepGap) / 2;
-  const stepH = 236;
-  steps.forEach(([title, body, icon], index) => {
+  const stepH = 218;
+  steps.forEach(([title, body], index) => {
     const col = index % 2;
     const row = Math.floor(index / 2);
     const x = right - stepW * (col + 1) - stepGap * col;
-    const top = y + row * (stepH + stepGap);
-    card(g, x, top, stepW, stepH, { radius: 26 });
-    // A numeral chip and the icon share the card's top-right corner.
-    roundRect(g, x + stepW - 88, top + 32, 56, 56, 16);
+    const top = cursor + row * (stepH + stepGap);
+    card(g, x, top, stepW, stepH, { radius: 24 });
+    roundRect(g, x + stepW - 84, top + 28, 54, 54, 16);
     g.fillStyle = C.brandDeep;
     g.fill();
-    label(g, String(index + 1), x + stepW - 88 + 20, top + 72, { size: 28, weight: "Black", color: C.lime });
-    label(g, title, x + stepW - 162, top + 72, { size: 30, weight: "Bold", color: C.ink });
-    ICONS[icon](g, x + stepW - 162 - measure(g, title, 30, "Bold") - 30, top + 61, 20, C.brand);
-    paragraph(g, body, x + stepW - 34, top + 132, stepW - 68, { size: 22.5, color: C.muted, lineHeight: 1.86 });
+    label(g, String(index + 1), x + stepW - 84 + 19, top + 66, { size: 27, weight: "Black", color: C.lime });
+    label(g, title, x + stepW - 100, top + 65, { size: 28, weight: "Bold", color: C.ink });
+    paragraph(g, body, x + stepW - 28, top + 118, stepW - 56, { size: 21, color: C.muted, lineHeight: 1.82 });
   });
+  advance(cursor + stepH * 2 + stepGap);
 
-  /* Today: the part that already runs, as a quiet closing strip */
-  const stripY = y + 2 * (stepH + stepGap) + 54;
-  const stripFill = Math.min(stripY, H - 132 - 96 - 150);
-  const stripTop = stripFill;
-  card(g, gutter, stripTop, W - gutter * 2, 150, { fill: C.mint, stroke: C.mintStrong, radius: 26, shadow: false });
-  pill(g, "همین امروز، روی نسخهٔ در حال استفاده", right - 30, stripTop + 22, { size: 21, bg: C.brandDeep, fg: C.lime });
-  const today = ["کلاس و فهرست دانش‌آموز", "ساخت آزمون با بارم", "آپلود و تصحیح برگه‌ها", "بازبینی معلم", "کارنامه و گزارش"];
-  let cursorX = right - 30;
-  today.forEach((item) => {
-    g.save();
-    g.font = "23px VazirSemiBold";
-    const textW = g.measureText(item).width;
-    g.restore();
-    cursorX -= textW;
-    label(g, item, cursorX + textW, stripTop + 112, { size: 23, weight: "SemiBold", color: C.ink });
-    ICONS.checkCircle(g, cursorX - 18, stripTop + 104, 11, C.brand);
-    cursorX -= 18 + 40;
+  /* ۲ — inputs and outputs, as a plain two-column reference list rather than cards */
+  cursor = sectionHead(g, right, cursor + 84, 2, "ورودی‌ها و خروجی‌ها", "آنچه سامانه می‌پذیرد و آنچه تحویل می‌دهد");
+  card(g, gutter, cursor, W - gutter * 2, 286, { radius: 24 });
+  const inputs = [
+    "برگهٔ دانش‌آموز: عکس یا PDF، یک یا چند فایل",
+    "سؤال‌ها و کلید: عکس یا PDF، جدا از برگه",
+    "پاسخنامهٔ تستی با گزینهٔ سیاه، پُر، هاشور یا علامت‌خورده",
+    "فهرست کلاس: ورود دستی یا CSV / TSV",
+  ];
+  const outputs = [
+    "کارنامهٔ کلاس: چاپ، CSV، JSON",
+    "تحلیل سؤال‌به‌سؤال و گزارش عملکرد کلاس",
+    "هشدار برگهٔ مفقود، پاسخ ناخوانا و نمرهٔ نیازمند بازبینی",
+    "سابقهٔ اصلاح دستی، همراه با مقدار اولیهٔ هر نمره",
+  ];
+  const colW = (W - gutter * 2 - 96) / 2;
+  const rightColX = right - 40;
+  const leftColX = gutter + 40;
+  label(g, "ورودی", rightColX, cursor + 52, { size: 22, weight: "Bold", color: C.brand });
+  label(g, "خروجی", leftColX + colW, cursor + 52, { size: 22, weight: "Bold", color: C.brand });
+  inputs.forEach((text, index) => {
+    const y = cursor + 100 + index * 46;
+    g.beginPath();
+    g.arc(rightColX - 12, y - 7, 4.5, 0, Math.PI * 2);
+    g.fillStyle = C.brand;
+    g.fill();
+    paragraph(g, text, rightColX - 28, y, colW - 34, { size: 20.5, color: C.inkSoft, lineHeight: 1.5 });
   });
+  outputs.forEach((text, index) => {
+    const y = cursor + 100 + index * 46;
+    g.beginPath();
+    g.arc(leftColX + colW - 12, y - 7, 4.5, 0, Math.PI * 2);
+    g.fillStyle = C.blue;
+    g.fill();
+    paragraph(g, text, leftColX + colW - 28, y, colW - 34, { size: 20.5, color: C.inkSoft, lineHeight: 1.5 });
+  });
+  advance(cursor + 286);
+
+  /*
+   * A closing note rather than white space.
+   *
+   * The reference columns leave the page short of the footer; an empty band under a structured page
+   * reads as a missing block. This states the two facts the rest of the page implies, in one line each.
+   */
+  // Centred in the space that is actually left, so the gap above and below it match.
+  const noteY = Math.round((cursor + FOOTER_TOP - 96) / 2) - 59;
+  card(g, gutter, noteY, W - gutter * 2, 118, { radius: 20, fill: C.mint, stroke: C.mintStrong, shadow: false });
+  label(g, "هر آزمون به یک کلاس و یک کد یکتا متصل است.", right - 38, noteY + 50, { size: 21, weight: "SemiBold", color: C.brandDeep });
+  label(g, "کارنامه برای همهٔ اعضای کلاس ساخته می‌شود و برگهٔ مفقود در آن مشخص است.", right - 38, noteY + 86, { size: 21, weight: "SemiBold", color: C.brandDeep });
 
   footer(g, 1);
   return canvas;
@@ -507,144 +513,151 @@ function pageTwo() {
   const canvas = createCanvas(W, H);
   const g = canvas.getContext("2d");
   backdrop(g);
-  header(g, 2, "آنچه معلم در دست دارد");
+  header(g, 2, "روش ارزیابی، کنترل‌ها و محدودیت‌ها");
 
   const right = W - 96;
   const gutter = 96;
-  pill(g, "کنترل، شاهد، گزارش", right, 198, { size: 22, bg: C.mint, fg: C.brand });
-
-  /*
-   * One cursor for the whole page.
-   *
-   * The first version positioned each block with a hand-written number; every block was a little
-   * taller than assumed, so the drift pushed the last two section headings into the cards above
-   * them. Heights are now declared with the block and the cursor advances by them, and `advance()`
-   * fails loudly if the page runs past the footer, so this cannot quietly regress.
-   */
-  let cursor = 296;
   const FOOTER_TOP = H - 132;
-  function advance(used) {
-    cursor = used;
-    if (cursor > FOOTER_TOP - 40) console.warn(`  layout: block ends at ${Math.round(cursor)}, past the footer at ${FOOTER_TOP}`);
-  }
+  let cursor = 0;
+  const advance = (value) => {
+    cursor = value;
+    if (process.env.DEBUG_LAYOUT) console.log(`  cursor -> ${Math.round(cursor)}`);
+    if (cursor > FOOTER_TOP - 30) console.warn(`  page 2: block ends at ${Math.round(cursor)}, past the footer at ${FOOTER_TOP}`);
+  };
 
-  cursor = sectionHead(g, right, cursor, 3, "کنترل معلم", "پیش‌نویس، نه حکم");
-  const controls = [
-    ["پیش‌نویس، نه حکم", "نتیجهٔ اولیه پیش‌نویس است؛ معلم هر نمره را می‌بیند، دلیلش را می‌خواند و تأیید یا اصلاح می‌کند.", "checkCircle", C.brand, C.mint],
-    ["معیار، نه فقط عدد", "برای هر سؤال، معیار نمره و شاهدِ صفحه ثبت می‌شود؛ پس «چرا ۱۷ شد؟» جواب دارد.", "ruler", C.blue, C.blueBg],
-    ["کنترل روی مرزها", "پاسخ ناخوانا، علامت مبهم و هویت نامشخص خودکار به بازبینی می‌رود؛ آستانه‌اش را معلم تعیین می‌کند.", "shield", C.amber, C.amberBg],
-    ["گزارش برای تصمیم", "تحلیل سؤال‌به‌سؤال نشان می‌دهد کدام مفهوم در کلاس جا نیفتاده است.", "report", C.violet, C.violetBg],
+  // No pill here: at this height it collided with the first section title. The header already
+  // says what this page is about, so the page starts directly with its first section.
+  cursor = 214;
+
+  /* ۳ — how a score is produced */
+  cursor = sectionHead(g, right, cursor, 3, "روش ارزیابی", "چگونه نمرهٔ پیشنهادی هر سؤال ساخته می‌شود");
+  const method = [
+    ["بارم و معیار", "برای هر سؤال، بارم و معیارهای نمره تعریف می‌شود؛ پاسخ جایگزین و نمرهٔ جزئی پذیرفته می‌شود.", "ruler", C.brand, C.mint],
+    ["تطبیق قطعی تستی", "گزینه از روی برگه خوانده و با شماره یا برچسب همان سؤال تطبیق داده می‌شود؛ علامت چندگانه برای بازبینی متوقف می‌شود.", "checkCircle", C.blue, C.blueBg],
+    ["بازمحاسبهٔ سروری", "جمع نمره‌ها و سقف هر سؤال روی سرور بازمحاسبه و محدود می‌شود؛ خطای انتقالی محاسباتی جدا محاسبه می‌شود.", "scale", C.violet, C.violetBg],
+    ["ممیزی دوم", "در حالت‌های متعادل و دقیق، موارد پرچم‌دار یک بار دیگر ارزیابی می‌شوند و نتیجهٔ دوم ثبت می‌شود.", "scan", C.amber, C.amberBg],
   ];
-  const cGap = 22;
-  const bw = (W - gutter * 2 - cGap) / 2;
-  const bh = 196;
-  controls.forEach(([title, body, icon, accent, tint], index) => {
+  const gap = 22;
+  const bw = (W - gutter * 2 - gap) / 2;
+  const bh = 186;
+  method.forEach(([title, body, icon, accent, tint], index) => {
     const col = index % 2;
     const row = Math.floor(index / 2);
-    const x = right - bw * (col + 1) - cGap * col;
-    const top = cursor + row * (bh + cGap);
-    card(g, x, top, bw, bh, { radius: 26 });
-    roundRect(g, x + bw - 92, top + 28, 62, 62, 18);
+    const x = right - bw * (col + 1) - gap * col;
+    const top = cursor + row * (bh + gap);
+    card(g, x, top, bw, bh, { radius: 24 });
+    roundRect(g, x + bw - 88, top + 28, 58, 58, 17);
     g.fillStyle = tint;
     g.fill();
-    ICONS[icon](g, x + bw - 61, top + 59, 18, accent);
-    label(g, title, x + bw - 110, top + 72, { size: 29, weight: "Bold", color: C.ink });
-    paragraph(g, body, x + bw - 32, top + 124, bw - 64, { size: 21.5, color: C.muted, lineHeight: 1.82 });
+    ICONS[icon](g, x + bw - 59, top + 57, 17, accent);
+    label(g, title, x + bw - 104, top + 70, { size: 27, weight: "Bold", color: C.ink });
+    paragraph(g, body, x + bw - 30, top + 122, bw - 60, { size: 20.5, color: C.muted, lineHeight: 1.8 });
   });
-  cursor += bh * 2 + cGap + 72;
+  advance(cursor + bh * 2 + gap);
 
-  /* ۴ — ten question types */
-  cursor = sectionHead(g, right, cursor, 4, "ده نوع سؤال", "نه فقط تستی");
+  /* ۴ — control: where the system stops instead of guessing */
+  cursor = sectionHead(g, right, cursor + 70, 4, "کنترل و بازبینی", "مواردی که سامانه متوقف می‌شود و تصمیم را به معلم می‌سپارد");
+  card(g, gutter, cursor, W - gutter * 2, 232, { radius: 24 });
+  const stops = [
+    "نام تکراری در کلاس یا تطبیق مبهم هویت",
+    "ناسازگاری کلاس روی برگه با کلاس آزمون",
+    "برگهٔ دوم برای دانش‌آموزی که برگه دارد",
+    "پاسخ ناخوانا، علامت چندگانه یا خارج از محدوده",
+    "اعتماد گزارش‌شده کمتر از آستانهٔ تعیین‌شده",
+    "نمرهٔ نزدیک حد قبولی، برای بازبینی آگاهانه",
+  ];
+  const stopW = (W - gutter * 2 - 80) / 2;
+  stops.forEach((text, index) => {
+    const col = index % 3 < 1 ? 0 : 1;
+    // Three per column: index 0,1,2 on the right, 3,4,5 on the left.
+    const colIndex = index < 3 ? 0 : 1;
+    const row = index % 3;
+    const x = right - 40 - stopW * (colIndex + 1) - (colIndex ? 24 : 0);
+    const y = cursor + 70 + row * 50;
+    g.beginPath();
+    g.arc(x + stopW - 10, y - 7, 4.5, 0, Math.PI * 2);
+    g.fillStyle = C.amber;
+    g.fill();
+    paragraph(g, text, x + stopW - 26, y, stopW - 34, { size: 20.5, color: C.inkSoft, lineHeight: 1.5 });
+  });
+  label(g, "آستانهٔ ارجاع با معلم است و بین ۵۰ تا ۹۵ درصد قابل تنظیم است.", right - 40, cursor + 214, { size: 19.5, weight: "Medium", color: C.muted });
+  advance(cursor + 232);
+
+  /* ۵ — question types */
+  cursor = sectionHead(g, right, cursor + 66, 5, "انواع سؤال", "ده نوع، با بارم مستقل برای هر سؤال");
   const types = ["تستی", "چندپاسخی", "درست / غلط", "جای‌خالی", "پاسخ کوتاه", "تشریحی", "محاسباتی", "شکل و نمودار", "جورکردن", "ترتیب‌دهی"];
   const perRow = 5;
-  const chipGap = 16;
+  const chipGap = 15;
   const chipW = (W - gutter * 2 - chipGap * (perRow - 1)) / perRow;
   types.forEach((name, index) => {
     const col = index % perRow;
     const row = Math.floor(index / perRow);
     const x = right - chipW * (col + 1) - chipGap * col;
-    const top = cursor + row * 84;
-    card(g, x, top, chipW, 68, { radius: 19, shadow: false });
+    const top = cursor + row * 80;
+    card(g, x, top, chipW, 66, { radius: 18, shadow: false });
     g.beginPath();
-    g.arc(x + chipW - 34, top + 34, 8.5, 0, Math.PI * 2);
+    g.arc(x + chipW - 32, top + 33, 8, 0, Math.PI * 2);
     g.fillStyle = index % 3 === 0 ? C.brand : index % 3 === 1 ? C.blue : C.violet;
     g.fill();
-    label(g, name, x + chipW - 54, top + 43, { size: 22.5, weight: "SemiBold", color: C.ink });
+    label(g, name, x + chipW - 52, top + 42, { size: 21.5, weight: "SemiBold", color: C.ink });
   });
-  cursor += 84 + 68 + 74;
+  advance(cursor + 80 + 66);
 
-  /* ۵ — roles */
-  cursor = sectionHead(g, right, cursor, 5, "سه نقش، یک سامانه", "هر کس فقط آنچه برای کارش لازم است");
+  /* ۶ — roles and access */
+  cursor = sectionHead(g, right, cursor + 64, 6, "نقش‌ها و دسترسی", "دسترسی بر پایهٔ نقش، در خود سامانه اعمال می‌شود");
   const roles = [
-    ["مدیر", "کاربران، پیکربندی و سلامت سامانه؛ بدون دیدن برگه‌ها", "shield"],
-    ["معلم", "کلاس، آزمون، تصحیح و تأیید نمره؛ صاحب تصمیم", "pen"],
-    ["کارشناس", "بازبینی و گزارش؛ بدون دسترسی به تنظیمات", "grid"],
+    ["مدیر", "کاربران، پیکربندی و سلامت سامانه، گزارش مصرف؛ محتوای برگه‌ها را نمی‌بیند.", "shield"],
+    ["معلم", "کلاس، آزمون، تصحیح، بازبینی و تأیید نمره؛ تصمیم نهایی با اوست.", "pen"],
+    ["کارشناس", "بازبینی نمرات و گزارش‌ها؛ بدون دسترسی به تنظیمات سامانه.", "grid"],
   ];
-  const rw = (W - gutter * 2 - cGap * 2) / 3;
-  const rh = 168;
+  const rw = (W - gutter * 2 - gap * 2) / 3;
+  const rh = 160;
   roles.forEach(([title, body, icon], index) => {
-    const x = right - rw * (index + 1) - cGap * index;
+    const x = right - rw * (index + 1) - gap * index;
     card(g, x, cursor, rw, rh, { radius: 22, fill: C.mint, stroke: C.mintStrong, shadow: false });
-    ICONS[icon](g, x + rw - 44, cursor + 42, 16, C.brand);
-    label(g, title, x + rw - 74, cursor + 51, { size: 26, weight: "Bold", color: C.brandDeep });
-    paragraph(g, body, x + rw - 28, cursor + 96, rw - 56, { size: 20, color: C.inkSoft, lineHeight: 1.72 });
+    ICONS[icon](g, x + rw - 42, cursor + 42, 15, C.brand);
+    label(g, title, x + rw - 70, cursor + 50, { size: 25, weight: "Bold", color: C.brandDeep });
+    paragraph(g, body, x + rw - 26, cursor + 96, rw - 52, { size: 20, color: C.inkSoft, lineHeight: 1.72 });
   });
-  cursor += rh + 76;
+  advance(cursor + rh);
 
-  /* ۶ — what is recorded, and where the data lives: the two questions a school always asks */
-  cursor = sectionHead(g, right, cursor, 6, "سابقه و مالکیت داده", "برای مدرسه‌ای که می‌پرسد «این‌ها کجا می‌رود؟»");
-  const trust = [
-    ["همه‌چیز ثبت می‌شود", "شاهدِ صفحه، نمرهٔ هر معیار، دلیل و هر اصلاح دستی با مقدار اولیه‌اش — سابقه‌ای قابل بررسی.", "report", C.blue, C.blueBg],
-    ["داده روی سرور خودِ مدرسه", "برگه‌ها و نمره‌ها در همان هاست می‌مانند؛ پشتیبان‌گیری از یک مسیر و دسترسی هر نقش جدا.", "home", C.brand, C.mint],
+  /* ۷ — data handling and the limits, side by side: the two questions a buyer asks in that order */
+  cursor = sectionHead(g, right, cursor + 64, 7, "داده و محدودیت‌ها", "نگهداری داده، و آنچه سامانه انجام نمی‌دهد");
+  const facts = [
+    ["داده", "پایگاه‌داده و برگه‌ها روی همان سرور نگهداری می‌شوند، مسیر داده قابل تعیین است و پشتیبان‌گیری از یک مسیر انجام می‌شود. دسترسی هر نقش جدا کنترل می‌شود.", "home", C.brand, C.mint, C.mintStrong],
+    ["محدودیت", "خروجی پیش‌نویس است و بدون تأیید معلم نمرهٔ نهایی محسوب نمی‌شود. کیفیت تصویر و خوانا بودن دست‌خط بر بازخوانی اثر دارد و موارد مشکوک به بازبینی می‌رود. دقت عددی تعهد نمی‌شود.", "scale", C.amber, C.amberBg, "#f0dcc0"],
   ];
-  const th = 176;
-  trust.forEach(([title, body, icon, accent, tint], index) => {
-    const x = right - bw * (index + 1) - cGap * index;
-    card(g, x, cursor, bw, th, { radius: 26 });
-    roundRect(g, x + bw - 92, cursor + 28, 62, 62, 18);
-    g.fillStyle = tint;
-    g.fill();
-    ICONS[icon](g, x + bw - 61, cursor + 59, 18, accent);
-    label(g, title, x + bw - 110, cursor + 72, { size: 28, weight: "Bold", color: C.ink });
-    paragraph(g, body, x + bw - 32, cursor + 118, bw - 64, { size: 21, color: C.muted, lineHeight: 1.8 });
+  const fh = 190;
+  facts.forEach(([title, body, icon, accent, tint, stroke], index) => {
+    const x = right - bw * (index + 1) - gap * index;
+    card(g, x, cursor, bw, fh, { radius: 24, fill: tint, stroke, shadow: false });
+    ICONS[icon](g, x + bw - 44, cursor + 44, 16, accent);
+    label(g, title, x + bw - 72, cursor + 53, { size: 26, weight: "Bold", color: index === 0 ? C.brandDeep : C.amber });
+    paragraph(g, body, x + bw - 28, cursor + 100, bw - 56, { size: 20, color: C.inkSoft, lineHeight: 1.78 });
   });
-  cursor += th + 64;
+  advance(cursor + fh);
 
-  /* ۷ — the road ahead, as one line: a promise, not another card block */
-  g.strokeStyle = C.lineStrong;
-  g.lineWidth = 1.5;
-  g.beginPath();
-  g.moveTo(gutter, cursor + 26);
-  g.lineTo(W - gutter, cursor + 26);
-  g.stroke();
-  label(g, "مسیر پیشِ رو", W - gutter, cursor + 74, { size: 24, weight: "Bold", color: C.brandDeep });
+  /* Closing, as a statement of scope rather than a slogan. */
+  const qH = 150;
+  const qY = FOOTER_TOP - 64 - qH;
+  if (cursor > qY - 24) console.warn(`  page 2: last block ends at ${Math.round(cursor)}, the closing band starts at ${qY}`);
+  card(g, gutter, qY, W - gutter * 2, qH, { fill: C.brandDeep, stroke: null, radius: 26 });
   paragraph(
     g,
-    "یادگیری از دست‌خط هر مدرسه، و بازخورد شخصی برای هر دانش‌آموز بر اساس اشتباه‌های خودش.",
-    W - gutter - 150,
-    cursor + 74,
-    W - gutter * 2 - 160,
-    { size: 22, color: C.muted, lineHeight: 1.6 },
+    "خروجی سامانه پیش‌نویس است؛ نمرهٔ نهایی و هر تصمیم آموزشی با معلم است.",
+    right - 40,
+    qY + 62,
+    W - gutter * 2 - 80,
+    { size: 30, weight: "SemiBold", color: "#ffffff", lineHeight: 1.5 },
   );
-  cursor += 110;
-  advance(cursor);
-
-  /* Closing statement, at the bottom of the page rather than wherever the flow happened to stop. */
-  const qH = 196;
-  const qY = FOOTER_TOP - 96 - qH;
-  card(g, gutter, qY, W - gutter * 2, qH, { fill: C.brandDeep, stroke: null, radius: 30 });
-  roundRect(g, W - gutter - 46, qY + 46, 9, qH - 92, 5);
-  g.fillStyle = C.lime;
-  g.fill();
   paragraph(
     g,
-    "هدف، حذف معلم از تصحیح نیست؛ برگرداندن ساعت‌هایی است که صرف شمردن می‌شود، به چیزی که فقط معلم می‌تواند انجام دهد.",
-    W - gutter - 88,
-    qY + qH / 2 - 12,
-    W - gutter * 2 - 180,
-    { size: 34, weight: "SemiBold", color: "#ffffff", lineHeight: 1.6 },
+    "کارنامهٔ کلاس، گزارش سؤال‌به‌سؤال و سابقهٔ تغییرات برای بررسی بعدی در دسترس می‌ماند.",
+    right - 40,
+    qY + 108,
+    W - gutter * 2 - 80,
+    { size: 21, weight: "Regular", color: C.mintStrong, lineHeight: 1.5 },
   );
-  advance(Math.max(cursor, qY + qH));
 
   footer(g, 2);
   return canvas;
