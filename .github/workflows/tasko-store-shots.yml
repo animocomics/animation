@@ -30,6 +30,15 @@ on:
         description: "Selector of the login button (empty = button[type=submit], button.login-submit)"
         required: false
         default: ""
+      demo_path:
+        description: "Demo path with fake data and no login (e.g. /demo). Empty + demo_auto=true discovers it."
+        required: false
+        default: ""
+      demo_auto:
+        description: "Look for a demo link on the home page and use it"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -47,6 +56,8 @@ jobs:
       SHOT_ROUTES: ${{ inputs.routes || '' }}
       SHOT_LOGIN_PATH: ${{ inputs.login_path || '/login' }}
       SHOT_SUBMIT: ${{ inputs.submit_selector || '' }}
+      DEMO_PATH: ${{ inputs.demo_path || '' }}
+      DEMO_AUTO: ${{ inputs.demo_auto && '1' || '' }}
       PROFILE: tools/store-kit/profiles/tasko.json
       OUT: store-run
     steps:
