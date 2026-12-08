@@ -244,3 +244,15 @@ MASTER_PLAN.fa.md        # مسترپلن محصول، امنیت و پژوهش
 ## مسترپلن و پژوهش
 
 مسترپلن کامل در [`MASTER_PLAN.fa.md`](./MASTER_PLAN.fa.md) قرار دارد و از صفحهٔ «راهنما» نیز قابل دانلود است. طراحی بر پایهٔ Rubric ریز، Evidence، جداسازی Rule Engine از مدل، عدم حدس در ناخوانایی، ارجاع محتاطانه و Human-in-the-loop انجام شده است.
+
+## تصویرهای فروشگاه
+
+اگر آیکون‌ها و تصویرهای گوگل‌پلی، کافه‌بازار و مایکت لازم است، `tools/store-kit/` آن‌ها را از اسکرین‌شات‌های واقعی می‌سازد: در مرورگر خودتان وارد برنامه می‌شوید، هر صفحه یک Enter، و خروجی سه پوشهٔ ۱۰۸۰×۱۹۲۰ با تیتر فارسی است.
+
+```sh
+npm i --no-save playwright
+node tools/store-kit/capture.cjs --out ~/Downloads/nomreh-run
+node tools/store-kit/build.cjs --run ~/Downloads/nomreh-run
+```
+
+نمونهٔ کامل و اندازه‌گرفته در [`store-assets/demo-nomreh/`](./store-assets/demo-nomreh/) است و توضیح کامل در [`tools/store-kit/README.md`](./tools/store-kit/README.md).

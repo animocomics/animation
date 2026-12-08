@@ -1,0 +1,207 @@
+{
+  "slot": {
+    "width": 1080,
+    "height": 1920
+  },
+  "generatedAt": "2026-12-08T17:08:15.050Z",
+  "images": [
+    {
+      "store": "google",
+      "file": "google/01-google-1080x1920.png",
+      "title": "ورود و شروع کار",
+      "source": "../../../tmp/store-run/raw/00-login.png",
+      "url": "http://127.0.0.1:3121/login",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "google",
+      "file": "google/02-google-1080x1920.png",
+      "title": "داشبورد",
+      "source": "../../../tmp/store-run/raw/01-dashboard.png",
+      "url": "http://127.0.0.1:3121/",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "google",
+      "file": "google/03-google-1080x1920.png",
+      "title": "فهرست آزمون‌ها",
+      "source": "../../../tmp/store-run/raw/02-exams.png",
+      "url": "http://127.0.0.1:3121/exams",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "google",
+      "file": "google/04-google-1080x1920.png",
+      "title": "کلاس‌ها و دانش‌آموزان",
+      "source": "../../../tmp/store-run/raw/03-classes.png",
+      "url": "http://127.0.0.1:3121/classes",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "google",
+      "file": "google/05-google-1080x1920.png",
+      "title": "گزارش‌ها",
+      "source": "../../../tmp/store-run/raw/04-reports.png",
+      "url": "http://127.0.0.1:3121/reports",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "google",
+      "file": "google/06-google-1080x1920.png",
+      "title": "تنظیمات",
+      "source": "../../../tmp/store-run/raw/05-settings.png",
+      "url": "http://127.0.0.1:3121/settings",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/01-bazaar-1080x1920.png",
+      "title": "ورود و شروع کار",
+      "source": "../../../tmp/store-run/raw/00-login.png",
+      "url": "http://127.0.0.1:3121/login",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/02-bazaar-1080x1920.png",
+      "title": "داشبورد",
+      "source": "../../../tmp/store-run/raw/01-dashboard.png",
+      "url": "http://127.0.0.1:3121/",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/03-bazaar-1080x1920.png",
+      "title": "فهرست آزمون‌ها",
+      "source": "../../../tmp/store-run/raw/02-exams.png",
+      "url": "http://127.0.0.1:3121/exams",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/04-bazaar-1080x1920.png",
+      "title": "کلاس‌ها و دانش‌آموزان",
+      "source": "../../../tmp/store-run/raw/03-classes.png",
+      "url": "http://127.0.0.1:3121/classes",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/05-bazaar-1080x1920.png",
+      "title": "گزارش‌ها",
+      "source": "../../../tmp/store-run/raw/04-reports.png",
+      "url": "http://127.0.0.1:3121/reports",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "bazaar",
+      "file": "bazaar/06-bazaar-1080x1920.png",
+      "title": "تنظیمات",
+      "source": "../../../tmp/store-run/raw/05-settings.png",
+      "url": "http://127.0.0.1:3121/settings",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/01-myket-1080x1920.png",
+      "title": "ورود و شروع کار",
+      "source": "../../../tmp/store-run/raw/00-login.png",
+      "url": "http://127.0.0.1:3121/login",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/02-myket-1080x1920.png",
+      "title": "داشبورد",
+      "source": "../../../tmp/store-run/raw/01-dashboard.png",
+      "url": "http://127.0.0.1:3121/",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/03-myket-1080x1920.png",
+      "title": "فهرست آزمون‌ها",
+      "source": "../../../tmp/store-run/raw/02-exams.png",
+      "url": "http://127.0.0.1:3121/exams",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/04-myket-1080x1920.png",
+      "title": "کلاس‌ها و دانش‌آموزان",
+      "source": "../../../tmp/store-run/raw/03-classes.png",
+      "url": "http://127.0.0.1:3121/classes",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/05-myket-1080x1920.png",
+      "title": "گزارش‌ها",
+      "source": "../../../tmp/store-run/raw/04-reports.png",
+      "url": "http://127.0.0.1:3121/reports",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "store": "myket",
+      "file": "myket/06-myket-1080x1920.png",
+      "title": "تنظیمات",
+      "source": "../../../tmp/store-run/raw/05-settings.png",
+      "url": "http://127.0.0.1:3121/settings",
+      "size": {
+        "width": 1080,
+        "height": 1920
+      }
+    }
+  ]
+}

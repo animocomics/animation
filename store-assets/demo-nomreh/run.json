@@ -1,0 +1,83 @@
+{
+  "app": "127.0.0.1:3121",
+  "capturedAt": "2026-12-08T17:06:29.939Z",
+  "viewport": {
+    "width": 412,
+    "height": 915
+  },
+  "scale": 2,
+  "shots": [
+    {
+      "file": "raw/00-login.png",
+      "url": "http://127.0.0.1:3121/login",
+      "route": "/login",
+      "title": "ورود و شروع کار",
+      "body": "همان لحظهٔ اول: ورود معلم و مدیر به فضای کاری.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    },
+    {
+      "file": "raw/01-dashboard.png",
+      "url": "http://127.0.0.1:3121/",
+      "route": "/",
+      "title": "داشبورد",
+      "body": "کارهای امروز، آزمون‌های در جریان و میان‌برهای هر روز.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    },
+    {
+      "file": "raw/02-exams.png",
+      "url": "http://127.0.0.1:3121/exams",
+      "route": "/exams",
+      "title": "فهرست آزمون‌ها",
+      "body": "همهٔ آزمون‌ها با وضعیت تصحیح، در یک نگاه.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    },
+    {
+      "file": "raw/03-classes.png",
+      "url": "http://127.0.0.1:3121/classes",
+      "route": "/classes",
+      "title": "کلاس‌ها و دانش‌آموزان",
+      "body": "فهرست کلاس و سابقهٔ هر دانش‌آموز.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    },
+    {
+      "file": "raw/04-reports.png",
+      "url": "http://127.0.0.1:3121/reports",
+      "route": "/reports",
+      "title": "گزارش‌ها",
+      "body": "عددهای کلاس: میانگین، توزیع نمره و سؤال‌های سخت.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    },
+    {
+      "file": "raw/05-settings.png",
+      "url": "http://127.0.0.1:3121/settings",
+      "route": "/settings",
+      "title": "تنظیمات",
+      "body": "سیاست تصحیح، آستانهٔ ارجاع و تأیید الزامی معلم.",
+      "viewport": {
+        "width": 412,
+        "height": 915
+      },
+      "scale": 2
+    }
+  ]
+}

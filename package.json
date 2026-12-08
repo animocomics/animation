@@ -36,7 +36,9 @@
     "kaya:stub": "node scripts/nomreh-kaya-stub.cjs",
     "reach": "node scripts/nomreh-reachability.cjs",
     "hwlab": "node tools/handwriting-lab/server.cjs",
-    "hwlab:pack": "node tools/handwriting-lab/build-exe.cjs --dir"
+    "hwlab:pack": "node tools/handwriting-lab/build-exe.cjs --dir",
+    "store:capture": "node tools/store-kit/capture.cjs",
+    "store:build": "node tools/store-kit/build.cjs"
   },
   "engines": {
     "node": ">=22.0.0"
