@@ -99,6 +99,16 @@ function verifyBuild() {
   const required = [
     path.join(STANDALONE, "server.js"),
     path.join(STANDALONE, "node_modules", "@napi-rs", "canvas-linux-x64-gnu", "skia.linux-x64-gnu.node"),
+    /*
+     * pdf.js reads these three from disk by paths its own module computes, so Next's file tracer cannot
+     * see them and does not copy them. Without them every PDF fails with "Setting up fake worker
+     * failed" — and, because the error is translated for teachers, the operator was told their file
+     * was corrupt. `npm run postbuild` (scripts/standalone-assets.cjs) copies them and then opens a
+     * real PDF to prove it; these lines are the second lock on the same door.
+     */
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "cmaps"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "standard_fonts"),
     // sharp is optional at runtime (Next's image optimiser only), and this machine installed with
     // --omit=optional, so it is not a reliable requirement. Its absence is reported, not fatal.
 

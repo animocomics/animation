@@ -51,8 +51,15 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
   if (/حجم تصاویر صفحات پس از آماده‌سازی/.test(message)) {
     return { error: message, retryable: false, code: "prepared-too-large" };
   }
-  if (/PDF/.test(message) && /تبدیل/.test(message)) {
-    return { error: "این فایل PDF در سامانه قابل تبدیل به تصویر نبود. فایل را دوباره بسازید یا به‌صورت تصویر بفرستید.", retryable: false, code: "pdf-convert" };
+  /* A PDF that pdf.js could not open is the teacher's own file, and "send it as an image" is real advice
+   * there. A PDF that *was* readable but was refused because the selected model wants pages as images is
+   * a configuration problem: telling the teacher to re-save their file would send them to fix the wrong
+   * thing, and the sentence they got said "conversion failed" about a conversion that had worked. */
+  if (/PDF/.test(plain) && /تبدیل/.test(plain)) {
+    if (/رمزدار|خراب|غیراستاندارد|انجام نشد/.test(plain)) {
+      return { error: "این فایل PDF در سامانه باز نشد؛ ممکن است رمزدار یا خراب باشد. نسخهٔ سالم را دوباره بارگذاری کنید یا همان برگه را عکس بگیرید.", retryable: false, code: "pdf-unreadable" };
+    }
+    return { error: GREETING, retryable: false, code: "pdf-provider-needs-images" };
   }
 
   if (NETWORK_CODES.test(code) || /برقرار نشد|timeout|فتیله|ارتباط/.test(message)) {

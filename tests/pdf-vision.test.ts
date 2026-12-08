@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { prepareProviderFiles, renderPdfToVisionFiles } from "../lib/server/pdf-vision";
+import { preparePageImages, prepareProviderFiles, renderPdfToVisionFiles } from "../lib/server/pdf-vision";
 import { callProvider, ProviderError } from "../lib/server/providers";
 import type { GradeApiRequest } from "../lib/types";
 
@@ -46,6 +46,32 @@ test("authenticated page preview can render one requested page without convertin
   assert.equal(output.length, 1);
   assert.match(output[0].name, /صفحه 2/);
   assert.equal(output[0].type, "image/jpeg");
+});
+
+test("only the chosen pages are rendered, so a file read as text costs no image", async () => {
+  /* The hybrid import reads a page's characters where they are exact and renders only the formula
+   * pages. That is worth nothing if the renderer quietly renders everything: on the operator's paper
+   * it would send seven page-images instead of three. */
+  const output = await renderPdfToVisionFiles(await makePdf(5), 30, [2, 4]);
+  assert.deepEqual(output.map((file) => (/صفحه (\d+)/.exec(file.name) || [])[1]), ["2", "4"]);
+  const prepared = await prepareProviderFiles([await makePdf(5)], "deepseek", { convertAllPdfs: true, onlyPages: [3] });
+  assert.equal(prepared.length, 1);
+  assert.match(prepared[0].name, /صفحه 3/);
+  assert.deepEqual(await renderPdfToVisionFiles(await makePdf(3), 30, []), []);
+});
+
+test("every page of a PDF reaches the model, not only the first", async () => {
+  /* The importer took `[0]` of the converted list: a seven-page exam paper was sent to the model as
+   * page 1, with pages 2–7 — every question but the first, and the whole marking key — missing from
+   * the draft while the panel reported the read as finished. Measured here by page number, because
+   * "some images were returned" was true before the fix as well. */
+  const prepared = await preparePageImages(await makePdf(4), { provider: "deepseek", maxParts: 6, lineParts: 6 });
+  const pages = new Set(prepared.map((file) => (/(صفحه \d+)/.exec(file.name) || [])[1]));
+  assert.deepEqual([...pages].sort(), ["صفحه 1", "صفحه 2", "صفحه 3", "صفحه 4"]);
+  assert.ok(prepared.length >= 4, `expected at least one image per page, got ${prepared.length}`);
+  /* The order is the teacher's order: the manifest is built from it. */
+  const order = prepared.map((file) => (/(\d+)/.exec(/(صفحه \d+)/.exec(file.name)?.[1] || "") || [])[1]);
+  assert.deepEqual(order, [...order].sort((a, b) => Number(a) - Number(b)));
 });
 
 test("chat-vision providers change PDF input; original images and direct-PDF providers stay untouched", async () => {

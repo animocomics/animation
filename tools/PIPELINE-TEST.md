@@ -32,6 +32,40 @@ through the product's own `/api/files`, starts a grading job through `/api/grade
 and prints the normalised result: score per question, confidence, flags, and whether the second
 review ran.
 
+## The importer, and the text layer (`tools/import-standin.cjs`, `tools/text-layer-test.cjs`)
+
+Grading and *importing* are different calls and deserve different stand-ins. A grading result is a
+judgement — there is no correct score to compute, so `grade-standin` answers with a plausible fixed
+one and says so. Import is the opposite: when the platform sends a digital PDF's own text layer, the
+correct answer **is** the text that arrived, so `tools/import-standin.cjs` genuinely converts the
+document into the question list it describes. That makes the end-to-end run measure something — the
+questions in the draft must be the questions in the file.
+
+```sh
+node tools/import-standin.cjs &                   # 127.0.0.1:4871
+
+# Point a throwaway data directory at it. The provider's host is a database column, not an env var.
+NOMREH_DATA_DIR=/tmp/nomreh-e2e NOMREH_SECRET_KEY=e2e-key \
+  SEED_PROVIDER=kaya SEED_EGRESS_HOST=http://127.0.0.1:4871 npx tsx tools/seed-provider.ts
+
+NOMREH_DATA_DIR=/tmp/nomreh-e2e NOMREH_SECRET_KEY=e2e-key PORT=3199 \
+  node .next/standalone/server.js &
+
+node tools/text-layer-test.cjs --base http://127.0.0.1:3199 --sheet exam.pdf
+```
+
+`text-layer-test.cjs` signs in as the sample teacher, uploads the PDF through `/api/files`, creates
+its own draft exam through `/api/workspace` (a shared exam id would trip the 90-second "already read"
+guard, which is correct behaviour and not what is being tested), starts the import, polls the job and
+prints the steps, the questions and the warnings.
+
+Measured on the operator's own paper (7 pages, digital): `pages: prose=[1,2,3,4] formula=[5,6,7]`,
+then `reading: 4 page(s) as text, 3 page(s) as image, 22 image part(s) attached` — 16 questions in
+the draft, and the four prose pages cost zero image tokens. The same run on a three-page image-only
+PDF takes the vision path with all three pages (`letterShare` near zero → no text layer), and a file
+that only claims to be a PDF is refused as `pdf-unreadable`, with the real reason in
+`$NOMREH_DATA_DIR/import-log.txt`.
+
 ## What this proves, and what it does not
 
 It proves that the parts after the model work: file storage, page preparation, the prompt, the

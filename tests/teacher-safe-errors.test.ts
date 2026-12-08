@@ -32,6 +32,26 @@ test("network failures are marked retryable and credit problems are not", () => 
   assert.equal(teacherSafeError(Object.assign(new Error("اعتبار"), { status: 402 })).retryable, false);
 });
 
+test("a PDF that could not be opened and a PDF a model refused are different sentences", () => {
+  /*
+   * Both used to produce "این فایل PDF در سامانه قابل تبدیل به تصویر نبود…" — and that sentence was
+   * wrong for the second case, where the conversion had *worked* and the model was the reason the
+   * pages were refused. It cost a real debugging session: the message pointed at the teacher's file,
+   * so the search went to the upload for a day while the actual cause was a build.
+   */
+  const unreadable = teacherSafeError(new Error("تبدیل PDF «a.pdf» به تصویر انجام نشد. فایل رمزدار، خراب یا غیراستاندارد است؛ نسخهٔ سالم و بدون رمز را دوباره بارگذاری کنید."));
+  assert.equal(unreadable.code, "pdf-unreadable");
+  assert.match(unreadable.error, /باز نشد/);
+  assert.match(unreadable.error, /رمزدار/);
+
+  /* The provider refusing to take pages as images is a configuration fact, and the administrator is
+   * the only one who can act on it: the teacher gets the neutral greeting, not a sentence blaming
+   * their file. */
+  const refused = teacherSafeError(new Error("مدل انتخاب‌شده PDF را نمی‌پذیرد؛ صفحه‌ها را به تصویر تبدیل کنید."));
+  assert.equal(refused.code, "pdf-provider-needs-images");
+  assert.doesNotMatch(refused.error, /PDF|فایل/);
+});
+
 test("the admin failure log scrubs every secret shape", () => {
   const dirty = "Authorization: Bearer sk-llm-abcdef123456 and AIzaSyABCDEFGHIJKLMNOP and Bearer eyJhbGciOi.abc.def";
   const clean = scrubSecret(dirty);

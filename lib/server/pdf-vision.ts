@@ -76,7 +76,7 @@ function jpegQuality(): number {
 type VisionFile = GradeApiRequest["files"][number];
 
 /** Convert PDF pages locally; no OCR or external conversion service is involved. */
-export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: number, onlyPage?: number): Promise<VisionFile[]> {
+export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: number, onlyPage?: number | number[]): Promise<VisionFile[]> {
   if (availableSlots < 1) throw new ProviderError("تعداد صفحات و فایل‌های این دانش‌آموز بیش از حد مجاز است؛ برگه را به دسته‌های کوچک‌تر تقسیم کنید.", 413);
   if (file.type !== "application/pdf") return [file];
   const data = Buffer.from(file.data, "base64");
@@ -111,17 +111,27 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;
+    /* One page, or a chosen list of pages. The list is what lets a file be read half as text and
+     * half as image: the pages whose characters survive extraction are read exactly, and only the
+     * formula pages are rendered, so a marking key costs three images instead of seven. */
+    const onlyPages = Array.isArray(onlyPage) ? [...new Set(onlyPage)].sort((a, b) => a - b) : undefined;
+    if (onlyPages && !onlyPages.length) return [];
+    if (onlyPages && onlyPages.length > availableSlots) {
+      throw new ProviderError(`این PDF ${onlyPages.length} صفحهٔ تصویری دارد و تنها ${availableSlots} جای خالی باقی است؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
+    }
     if (onlyPage === undefined && (document.numPages > MAX_PDF_PAGES || document.numPages > availableSlots)) {
       throw new ProviderError(`PDF «${file.name}» ${document.numPages} صفحه دارد. حداکثر ${MAX_PDF_PAGES} صفحه برای هر PDF و ۳۰ صفحه/فایل در هر تصحیح پشتیبانی می‌شود؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
     }
-    if (onlyPage !== undefined && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > document.numPages)) {
+    if (typeof onlyPage === "number" && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > document.numPages)) {
+      throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
+    }
+    if (onlyPages && onlyPages.some((page) => !Number.isInteger(page) || page < 1 || page > document.numPages)) {
       throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
     }
     const baseName = file.name.replace(/\.pdf$/i, "").slice(0, 220) || "برگه";
     const output: VisionFile[] = [];
-    const firstPage = onlyPage ?? 1;
-    const lastPage = onlyPage ?? document.numPages;
-    for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
+    const pageNumbers = onlyPages ?? (typeof onlyPage === "number" ? [onlyPage] : Array.from({ length: document.numPages }, (_, index) => index + 1));
+    for (const pageNumber of pageNumbers) {
       const page = await document.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
       const maxPx = pageMaxPx();
@@ -442,12 +452,43 @@ export async function splitLargeImages(files: VisionFile[], budgetPx?: number, m
   return output;
 }
 
-export async function prepareProviderFiles(files: GradeApiRequest["files"], provider: ProviderId, options: { convertAllPdfs?: boolean } = {}): Promise<GradeApiRequest["files"]> {
+/**
+ * Every page of one source, prepared the way the model should receive it.
+ *
+ * The importer used to take `[0]` of the converted list — the first page of the file and nothing
+ * else. A seven-page paper reached the model as page 1; the six pages carrying the questions and the
+ * whole marking key were dropped while the panel said the read had finished. That is not a bug about
+ * PDFs, it is a bug about lists, and it is why this is a named function with a test instead of a
+ * line inside a route.
+ *
+ * Order is preserved: page 1's parts, then page 2's. The manifest the prompt receives is built from
+ * this array, so the page-to-source mapping the teacher sees stays true.
+ */
+export async function preparePageImages(
+  file: VisionFile,
+  options: { provider: ProviderId; onlyPages?: number[]; maxParts: number; lineParts: number },
+): Promise<VisionFile[]> {
+  const pages = await prepareProviderFiles([file], options.provider, { convertAllPdfs: true, onlyPages: options.onlyPages });
+  const output: VisionFile[] = [];
+  for (const page of pages) {
+    const prepared = await enhancePhoto(page);
+    output.push(...(await splitLargeImages([prepared], undefined, options.maxParts, options.lineParts)));
+  }
+  return output;
+}
+
+export async function prepareProviderFiles(
+  files: GradeApiRequest["files"],
+  provider: ProviderId,
+  options: { convertAllPdfs?: boolean; onlyPages?: number[] } = {},
+): Promise<GradeApiRequest["files"]> {
   const shouldConvertPdfs = options.convertAllPdfs || providerNeedsPdfRaster(provider);
   if (!shouldConvertPdfs || !files.some((file) => file.type === "application/pdf")) return files;
   const output: VisionFile[] = [];
   for (const file of files) {
-    const converted = await renderPdfToVisionFiles(file, MAX_TOTAL_VISION_FILES - output.length);
+    // `onlyPages` renders just those pages: the pages whose text was already read exactly are not
+    // worth a single token of image, and on a seven-page paper that is four pages of the bill.
+    const converted = await renderPdfToVisionFiles(file, MAX_TOTAL_VISION_FILES - output.length, options.onlyPages);
     output.push(...converted);
   }
   return output;

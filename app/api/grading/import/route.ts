@@ -1,3 +1,5 @@
+import { appendFileSync } from "fs";
+import { join } from "path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ACCEPTED_FILE_TYPES, MAX_FILE_SIZE_BYTES } from "@/lib/file-constraints";
@@ -6,17 +8,20 @@ import { applyImportedAnswerKey, buildAnswerKeyImportPrompt } from "@/lib/server
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { claimPaidRequest, duplicateKey, releasePaidRequest } from "@/lib/server/duplicate-guard";
 import { failImportJob, finishImportJob, findRunningImportJobByPrefix, setImportStep, startImportJob } from "@/lib/server/import-jobs";
+import { dataDirectoryPath } from "@/lib/server/db";
 import { readUserFile } from "@/lib/server/file-storage";
-import { enhancePhoto, prepareProviderFiles, splitLargeImages } from "@/lib/server/pdf-vision";
+import { preparePageImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { providerByteLimit } from "@/lib/server/provider-traits";
 import { callProvider, ProviderError } from "@/lib/server/providers";
+import { readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
 import {
   buildQuestionImportPrompt,
   importNotesOf,
   normalizeImportedQuestions,
   QuestionImportValidationError,
+  type QuestionImportResult,
 } from "@/lib/server/question-import-schema";
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import { providerErrorHttpStatus } from "@/lib/error-message";
@@ -24,6 +29,72 @@ import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+/**
+ * The pages of the single PDF that can be read exactly — and the pages that cannot.
+ *
+ * Only a single, purely-digital source qualifies, and after measurement the decision is made *per
+ * page* rather than per file. One PDF holds the exam (pages 1–4, 85–91% Persian letters: prose) and
+ * the official marking key (pages 5–7, 47–63%: formulas). The first version of this asked whether
+ * *every* page was prose and, when the answer was no, sent all seven pages to a vision model — paying
+ * to guess at four pages whose characters were already in hand.
+ *
+ * So: prose pages are read as text, formula pages are rendered as images, and both reach the model in
+ * one prompt, which is the same prompt and the same schema as before. A page that has no layer at all
+ * is a scan and takes the image path like any photo. Nothing is guessed either way.
+ */
+type TextLayerPlan = {
+  /** The exact characters, with a page marker per page, or "" when there are none to trust. */
+  document: string;
+  /** Pages whose characters are the reading. */
+  prosePages: number[];
+  /** Pages that must be looked at. */
+  formulaPages: number[];
+  /** Every page is an image: this is a scan, and the ordinary path is right. */
+  scanned: boolean;
+};
+
+/**
+ * One line per decision, in the data directory.
+ *
+ * A prebuilt server's stdout goes wherever the host sends it, and in this deployment that is nowhere
+ * the operator can read — a diagnosis printed there is a diagnosis nobody sees. The data directory is
+ * where the operator already looks for the database and the uploads, so it is where the reading log
+ * goes. It records which pages were read as characters, which were looked at, and what a failure
+ * actually said: exactly the three questions a teacher's report ("it read the wrong questions") or a
+ * build bug ("every PDF is corrupt") needs answered.
+ */
+function logImport(event: string): void {
+  try {
+    appendFileSync(join(dataDirectoryPath(), "import-log.txt"), `${new Date().toISOString()} ${event}\n`);
+  } catch {
+    /* Logging must never be the reason an import fails. */
+  }
+}
+
+async function pdfTextPlan(sources: Array<{ name: string; type: string; data: string }>): Promise<TextLayerPlan | null> {
+  if (sources.length !== 1 || sources[0].type !== "application/pdf") return null;
+  const assessment = await readPdfTextPages(sources[0]);
+  if (!assessment.pages.length) {
+    if (assessment.reason) console.log(`pdf text layer: none (${assessment.reason})`);
+    return null;
+  }
+  if (!assessment.usable) {
+    // No trustworthy characters anywhere; the images are the only reading, and the callers' existing
+    // conversion path already handles that.
+    console.log(`pdf text layer: unusable (${assessment.reason})`);
+    return null;
+  }
+  logImport(
+    `pages: prose=[${assessment.prosePages}] formula=[${assessment.formulaPages}] charsPerPage=${assessment.averageChars} letterShare=[${assessment.pages.map((page) => page.letterShare).join(",")}]`,
+  );
+  return {
+    document: textAsDocument(assessment),
+    prosePages: assessment.prosePages,
+    formulaPages: assessment.formulaPages,
+    scanned: assessment.prosePages.length === 0,
+  };
+}
 
 const requestSchema = z.object({
   examId: z.string().min(1).max(200),
@@ -101,6 +172,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "حجم تصاویر برای یک درخواست مدل زیاد است؛ تصاویر را فشرده یا به چند بخش تقسیم کنید. محدودیت ۱۰۰ مگابایت فقط مربوط به ذخیرهٔ فایل است." }, { status: 413 });
     }
 
+    /*
+     * What the model will be given, decided before anything is converted: the exact characters of the
+     * pages that have them, and images only of the pages that do not.
+     *
+     * Reading a page costs a model tens of thousands of tokens and a visible wait; reading its text
+     * costs nothing and cannot misread a word. When a file has a layer, the honest combination is the
+     * one that uses each reader where it is exact.
+     */
+    const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
+    /* Only the pages that need eyes are rendered; the rest of the file is already read. */
+    const renderOnly = textPlan && !textPlan.scanned && textPlan.formulaPages.length ? textPlan.formulaPages : undefined;
+
     // Convert each source separately so a five-page PDF and a separate key never lose their roles.
     const providerFiles: GradeApiRequest["files"] = [];
     const manifest: Array<{ file: number; sourceFile: number; name: string; role: string }> = [];
@@ -120,8 +203,20 @@ export async function POST(request: Request) {
       // grey (ink separated from paper), and only then is it cut into bands. Enhancing
       // before splitting means each band is already legible, and a printed scan — which
       // does not match the ink-on-paper signature — is left exactly as it arrived.
-      const prepared = await enhancePhoto((await prepareProviderFiles([file], config.provider, { convertAllPdfs: true }))[0]);
-      const converted = await splitLargeImages([prepared], undefined, maxPartsPerSource, linePartsPerSource);
+      /*
+       * Every page of the source, not only its first.
+       *
+       * This took `[0]` of the converted list, which for a seven-page PDF meant page 1 was read and
+       * pages 2–7 were thrown away — a whole marking key silently absent from the draft while the
+       * panel reported success. The images a PDF page becomes are each enhanced and each split, in
+       * order, so the manifest and the roles stay in the order the teacher uploaded.
+       */
+      const converted = await preparePageImages(file, {
+        provider: config.provider,
+        onlyPages: sourceIndex === 0 ? renderOnly : undefined,
+        maxParts: maxPartsPerSource,
+        lineParts: linePartsPerSource,
+      });
       for (const providerFile of converted) {
         providerFiles.push(providerFile);
         manifest.push({ file: providerFiles.length, sourceFile: sourceIndex + 1, name: providerFile.name, role: roleLabels[input.sources[sourceIndex].kind] });
@@ -172,13 +267,58 @@ export async function POST(request: Request) {
         // input tokens: every line part is a separate image the model tokenises, so a single
         // handwritten sheet is on the order of 19,000 tokens. The operator spent 300,000
         // "tokens" without ever seeing that figure, and found out only when they ran out.
-        if (config.provider === "gemini") {
-          const estimate = geminiSheetTokenEstimate(providerFiles.length);
-          setImportStep(started.job.id, `در حال خواندن برگه‌ها با مدل (${providerFiles.length} تصویر، حدود ${estimate.toLocaleString("fa-IR")} توکن ورودی)`);
+        /*
+         * The exam's own characters, when the file has them.
+         *
+         * A digital PDF — exported by a word processor, which is what a school's exam paper is — carries
+         * every character in the file. Sending its pages to a vision model asks the model to guess at
+         * pixels when the exact text was shipped alongside them: slower, billed, and strictly less
+         * accurate than the text itself.
+         *
+         * The reading is offered only when the layer is unambiguously prose on every page. A scanned
+         * sheet, a photographed one, and a mixed document whose key is full of formulas all fall back to
+         * the eyes — a half-read formula is worse than an expensive correct look, and the platform has
+         * no way to tell a misread `0.25` from a correct one after the fact.
+         *
+         * The text goes to the *same* prompt as the images, through the same schema and the same
+         * normaliser: this changes what the model is looking at, not what it is asked or how its answer
+         * is checked.
+         */
+        const textLayer = textPlan && !textPlan.scanned ? textPlan : null;
+        /* Both branches produce a question-import result; naming it here keeps each branch's own
+         * overload intact instead of widening to the grading shape. */
+        let response: { result: QuestionImportResult; usage: { inputTokens: number; outputTokens: number } };
+        if (textLayer) {
+          const proseCount = textLayer.prosePages.length;
+          const imageCount = textLayer.formulaPages.length;
+          setImportStep(
+            started.job.id,
+            imageCount
+              ? `در حال خواندن PDF: متن دقیق ${proseCount} صفحه و تصویر ${imageCount} صفحهٔ فرمولی`
+              : `در حال خواندن متن خودِ PDF (${proseCount} صفحه، بدون فرستادن تصویر به مدل)`,
+          );
+          /* One prompt, both readings, each page labelled with which it is: the model is never asked
+           * to reconcile two documents, and a question on a formula page is answered from the image
+           * while the same question's wording comes from the characters. */
+          const hybrid = imageCount
+            ? `\n\nاین فایل دو بخش دارد و هر دو در ادامه آمده است:\n- صفحه‌های ${textLayer.prosePages.join("، ")} متن دقیق خودِ PDF هستند؛ همین نویسه‌ها مرجع صورت سؤال‌اند.\n- صفحه‌های ${textLayer.formulaPages.join("، ")} فقط به‌صورت تصویر آمده‌اند، چون فرمول‌هایشان در استخراج نویسه به‌هم می‌ریزد؛ صورت سؤال و بارم آن‌ها را از تصویر بخوان.\nهر جا تصویر و متن با هم اختلاف داشتند، برای همان صفحه تصویر مرجع است. اگر چیزی خوانده نشد، همان سؤال را complete=false بگذار.`
+            : `\n\nاین فایل لایهٔ متنی دارد و متن زیر همان محتوای صفحه‌هاست، با نشانهٔ شمارهٔ هر صفحه. آن را مبنا بگیر؛ تصویری ارسال نشده است. هر جا فرمول یا شکلی در متن نیامده، همان سؤال را complete=false بگذار و در issues بنویس که تصویر لازم است.`;
+          logImport(`reading: ${proseCount} page(s) as text, ${imageCount} page(s) as image, ${providerFiles.length} image part(s) attached`);
+          response = await callProvider({
+            ...config,
+            task: "question-import",
+            prompt: `${prompt}${hybrid}\n\n${textLayer.document}`,
+            files: providerFiles,
+          });
         } else {
-          setImportStep(started.job.id, "در حال خواندن برگه‌ها با مدل");
+          if (config.provider === "gemini") {
+            const estimate = geminiSheetTokenEstimate(providerFiles.length);
+            setImportStep(started.job.id, `در حال خواندن برگه‌ها با مدل (${providerFiles.length} تصویر، حدود ${estimate.toLocaleString("fa-IR")} توکن ورودی)`);
+          } else {
+            setImportStep(started.job.id, "در حال خواندن برگه‌ها با مدل");
+          }
+          response = await callProvider({ ...config, task: "question-import", prompt, files: providerFiles });
         }
-        const response = await callProvider({ ...config, task: "question-import", prompt, files: providerFiles });
         setImportStep(started.job.id, "در حال ساخت پیش‌نویس");
         const draft = normalizeImportedQuestions(response.result);
         // A question that was read but needs a human eye carries its own note. It is shown
@@ -215,6 +355,7 @@ export async function POST(request: Request) {
     if (error instanceof ProviderError) {
       // Same rule as grading: the vendor and model names stay with the administrator.
       const safe = teacherSafeError(error);
+      logImport(`failed: ${error.status} ${error.message}`);
       const admin = await requireWorkspaceUser().then((current) => isAdminRole(current.role)).catch(() => false);
       return NextResponse.json(
         admin ? { error: error.message, teacherMessage: safe.error, code: safe.code } : { error: safe.error, code: safe.code },
@@ -224,6 +365,10 @@ export async function POST(request: Request) {
     if (error instanceof QuestionImportValidationError) return NextResponse.json({ error: error.message, issues: error.issues }, { status: error.status });
     if (error instanceof z.ZodError) return NextResponse.json({ error: "شناسهٔ آزمون یا فایل‌های سؤال و کلید معتبر نیست." }, { status: 400 });
     const message = error instanceof Error ? error.message : "خواندن سؤال و کلید کامل نشد.";
+    /* A non-provider failure is the one kind whose text the teacher used to see only as a stack trace
+     * in a log they could not read. It is recorded here too, so a report of "the read stopped" has an
+     * answer on the server that does not depend on reproducing it. */
+    logImport(`crashed: ${error instanceof Error ? error.stack || error.message : String(error)}`);
     const status = error instanceof Error && error.message.includes("پیکربندی نشده") ? 400 : 500;
     return NextResponse.json({ error: message }, { status });
   }

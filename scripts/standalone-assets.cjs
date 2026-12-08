@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+/**
+ * Complete the standalone build so the server that ships can actually open a PDF.
+ *
+ * `next build` with `output: "standalone"` copies only the modules its tracer saw a route import.
+ * For a package listed in `serverExternalPackages` that means the entry file and nothing else:
+ * `pdfjs-dist/legacy/build/pdf.mjs` arrived, while `pdf.worker.mjs` — which pdf.js imports at
+ * runtime, by a path the tracer cannot follow — did not. Neither did `cmaps/` (1.7 MB of glyph
+ * maps without which Persian text in an embedded subset font decodes to blanks) nor
+ * `standard_fonts/` (the fourteen faces a PDF is allowed to reference without embedding).
+ *
+ * The consequence was not a small one and it was invisible in a source checkout: `npm run dev` has
+ * the whole `node_modules`, so a PDF upload works there, while the prebuilt tree — the one the
+ * installer ships and the .exe carries — threw "Setting up fake worker failed" for *every* PDF,
+ * digital text layer or not, and the teacher was told their file was corrupt.
+ *
+ * So the build finishes by copying exactly the three things pdf.js reads from disk, and then opens
+ * a real PDF through the same code path to prove it. A build that cannot open a PDF is not a build.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const root = path.resolve(__dirname, "..");
+const standalone = path.join(root, ".next", "standalone");
+const source = path.join(root, "node_modules", "pdfjs-dist");
+const target = path.join(standalone, "node_modules", "pdfjs-dist");
+
+/** Files pdf.js resolves at runtime relative to its own module, not through `import`. */
+const RUNTIME_ASSETS = [
+  path.join("legacy", "build", "pdf.worker.mjs"),
+  path.join("legacy", "build", "pdf.worker.mjs.map"),
+  "cmaps",
+  "standard_fonts",
+  "LICENSE",
+];
+
+function copyAsset(relative) {
+  const from = path.join(source, relative);
+  const to = path.join(target, relative);
+  if (!fs.existsSync(from)) throw new Error(`pdfjs-dist is missing ${relative}; run npm install`);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.cpSync(from, to, { recursive: true });
+  return fs.existsSync(to);
+}
+
+/**
+ * Static assets are a separate omission of the standalone output: it ships no `.next/static` and no
+ * `public/`, on the assumption that a CDN serves them. This deployment has none by default, so the
+ * server serves them from inside its own tree.
+ */
+function copyStatic() {
+  const staticSource = path.join(root, ".next", "static");
+  const staticTarget = path.join(standalone, ".next", "static");
+  if (!fs.existsSync(staticSource)) throw new Error("the build has no .next/static");
+  fs.rmSync(staticTarget, { recursive: true, force: true });
+  fs.cpSync(staticSource, staticTarget, { recursive: true });
+  const publicSource = path.join(root, "public");
+  const publicTarget = path.join(standalone, "public");
+  fs.rmSync(publicTarget, { recursive: true, force: true });
+  fs.cpSync(publicSource, publicTarget, { recursive: true });
+}
+
+/**
+ * The proof. Not "the files are there" — the files being there was already true for `pdf.mjs`
+ * while every conversion failed. This runs pdf.js from inside the standalone tree, decodes a
+ * generated page's text, and renders it through `@napi-rs/canvas`, which is the pair of operations
+ * a real upload performs. It is fast (well under a second) and it is the only check that would
+ * have caught the bug.
+ */
+function provePdfWorks() {
+  const probe = path.join(standalone, ".pdf-probe.mjs");
+  fs.writeFileSync(
+    probe,
+    `import { createCanvas } from "@napi-rs/canvas";
+import path from "node:path";
+const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+
+// A one-page PDF with a real text object, written out here so the probe needs no fixture file.
+const text = "BT /F1 24 Tf 72 700 Td (standalone probe) Tj ET";
+const objects = [
+  "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj",
+  "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj",
+  "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>endobj",
+  "4 0 obj<</Length " + text.length + ">>stream\\n" + text + "\\nendstream endobj",
+  "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj",
+];
+let pdf = "%PDF-1.4\\n";
+const offsets = [];
+for (const object of objects) {
+  offsets.push(pdf.length);
+  pdf += object + "\\n";
+}
+const xref = pdf.length;
+pdf += "xref\\n0 " + (objects.length + 1) + "\\n0000000000 65535 f \\n";
+for (const offset of offsets) pdf += String(offset).padStart(10, "0") + " 00000 n \\n";
+pdf += "trailer<</Size " + (objects.length + 1) + "/Root 1 0 R>>\\nstartxref\\n" + xref + "\\n%%EOF\\n";
+
+const document = await pdfjs.getDocument({
+  data: new Uint8Array(Buffer.from(pdf, "latin1")),
+  useSystemFonts: true,
+  isEvalSupported: false,
+  cMapUrl: path.join(pdfjsRoot, "cmaps") + path.sep,
+  cMapPacked: true,
+  standardFontDataUrl: path.join(pdfjsRoot, "standard_fonts") + path.sep,
+  verbosity: 0,
+}).promise;
+
+const page = await document.getPage(1);
+const content = await page.getTextContent();
+const decoded = content.items.map((item) => item.str || "").join("").trim();
+if (!decoded.includes("standalone probe")) {
+  throw new Error("pdf.js could not decode the probe page's text: got " + JSON.stringify(decoded.slice(0, 40)));
+}
+const viewport = page.getViewport({ scale: 1 });
+const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+const context = canvas.getContext("2d");
+context.fillStyle = "#ffffff";
+context.fillRect(0, 0, canvas.width, canvas.height);
+await page.render({ canvasContext: context, viewport }).promise;
+const jpeg = canvas.toBuffer("image/jpeg", 80);
+canvas.width = 1;
+canvas.height = 1;
+await document.destroy();
+if (jpeg.length < 500) throw new Error("the rendered page came back empty (" + jpeg.length + " bytes)");
+console.log("    pdf.js in the standalone tree: text decoded, page rendered (" + decoded + ", " + jpeg.length + " bytes)");
+`,
+  );
+  try {
+    execFileSync(process.execPath, [probe], { cwd: standalone, stdio: "inherit" });
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
+}
+
+function main() {
+  if (!fs.existsSync(standalone)) {
+    console.log("no .next/standalone in this build; nothing to complete.");
+    return;
+  }
+  for (const asset of RUNTIME_ASSETS) copyAsset(asset);
+  copyStatic();
+  provePdfWorks();
+  console.log("    standalone tree: static assets copied, pdf.js complete");
+}
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    // A build that ships a server unable to open a PDF is worse than a failed build: the operator
+    // would only discover it when a teacher's upload was rejected as "corrupt".
+    console.error(`\n  standalone build incomplete: ${error.message}\n`);
+    process.exit(1);
+  }
+}
+
+module.exports = { main };

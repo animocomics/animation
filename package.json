@@ -7,6 +7,7 @@
     "dev": "next dev -H 0.0.0.0",
     "build": "next build --webpack",
     "prebuild": "node scripts/stash-public-next.cjs",
+    "postbuild": "node scripts/standalone-assets.cjs",
     "build:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs build",
     "prepare:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs prepare",
     "bootstrap:plesk": "\"$npm_node_execpath\" scripts/plesk-bootstrap.cjs",
