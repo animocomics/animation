@@ -11,6 +11,7 @@ import { prepareProviderFiles } from "@/lib/server/pdf-vision";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { providerByteLimit as providerSizeLimit } from "@/lib/server/provider-traits";
 import { buildGradingPrompt, callProvider, ProviderError } from "@/lib/server/providers";
+import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls } from "@/lib/server/context-budget";
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib/types";
 import { providerErrorHttpStatus } from "@/lib/error-message";
@@ -283,12 +284,90 @@ export async function POST(request: Request) {
       severity: "warning" as const,
       message: `کیفیت عکس «${file}» برای خواندن مطمئن کافی نیست: ${quality.verdict}`,
     }));
-    setImportStep(startedGrade.job.id, "در حال خواندن برگهٔ دانش‌آموز");
-    const firstCall = GRADING_STANDIN
-      ? await callStandin(GRADING_STANDIN, buildGradingPrompt(input), providerFiles)
-      : await callProvider({ ...config, prompt: buildGradingPrompt(input), files: providerFiles });
-    usage = { ...firstCall.usage };
-    let normalized = normalizeGradingResult(firstCall.result, input, config.provider, config.model, usage);
+    /*
+     * How many calls this sheet needs.
+     *
+     * One request that carries every page and asks for every question is the fastest case, and the
+     * only case a small model can serve. A model with an 8k window cannot hold a seven-page PDF, and
+     * a model with a 2k output budget cannot answer twelve questions in one reply — it truncates at
+     * question five, and the run looks like a bad model instead of a request that was too big.
+     *
+     * So the work is planned: pages are grouped to fit the input window, questions are grouped to fit
+     * the output budget, and the answers are merged. Nothing about a question's mark depends on the
+     * other questions, which is what makes the merge safe. With no limits configured this is exactly
+     * one call, as before.
+     */
+    const budget = callBudget();
+    const basePrompt = buildGradingPrompt(input);
+    const promptTokens = estimateTextTokens(basePrompt);
+    const plan = planGradingCalls({
+      promptTokens,
+      fileTokens: providerFiles.map(() => budget.imageTokens),
+      questions: input.exam.questions,
+      budget,
+    });
+    if (plan.oversize) throw new ProviderError(plan.notes[plan.notes.length - 1], 413);
+    for (const note of plan.notes) console.log(`grade plan: ${note}`);
+
+    if (plan.groups.length === 1) setImportStep(startedGrade.job.id, "در حال خواندن برگهٔ دانش‌آموز");
+    else setImportStep(startedGrade.job.id, `در حال خواندن برگه در ${plan.groups.length} مرحله (مدل کوچک‌تر از برگه است)`);
+
+    let firstResult: Parameters<typeof normalizeGradingResult>[0] | null = null;
+    /* The same results the normaliser saw, kept for the second pass: `mergeVerifiedResult` compares
+     * raw model answers, and giving it normalised ones would compare two different shapes. */
+    const rawResults: Array<Parameters<typeof mergeVerifiedResult>[0]> = [];
+    const calls: Array<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number } }> = [];
+    for (const [index, group] of plan.groups.entries()) {
+      if (plan.groups.length > 1) {
+        setImportStep(startedGrade.job.id, `در حال خواندن بخش ${index + 1} از ${plan.groups.length}`);
+      }
+      const files = group.files.map((fileIndex) => providerFiles[fileIndex]);
+      const prompt = group.questionIds.length === input.exam.questions.length
+        ? buildGradingPrompt(input)
+        : buildGradingPrompt(input, undefined, group.questionIds);
+      const call = GRADING_STANDIN
+        ? await callStandin(GRADING_STANDIN, prompt, files)
+        : await callProvider({ ...config, prompt, files });
+      usage.inputTokens += call.usage.inputTokens;
+      usage.outputTokens += call.usage.outputTokens;
+      calls.push(call);
+      rawResults.push(call.result);
+      if (!firstResult) firstResult = call.result;
+    }
+
+    /* Normalise each answer against the same request, then merge. Normalising first means a partial
+     * call cannot quietly zero the questions it did not answer: it never sees them. A question that
+     * appears in two answers (a page split) is merged by evidence, and a genuine disagreement becomes
+     * a flag rather than a silent choice. */
+    const normalised = calls.map((call) =>
+      normalizeGradingResult(call.result, input, config.provider, config.model, call.usage),
+    );
+    const mergeNotes: string[] = [];
+    let normalized = mergeGradingResults(normalised, (questionId, kept, dropped) => {
+      mergeNotes.push(`در دو تماس، نمرهٔ سؤال ${questionId} یکسان نبود (${kept} و ${dropped}) و ثابت نگه داشته شد؛ نیازمند بررسی معلم است.`);
+    });
+    /* A merged run describes the whole sheet, not the first call: the model's own summary covered
+     * only the questions and pages that call saw. */
+    if (calls.length > 1) {
+      normalized = {
+        ...normalized,
+        summary: `${normalized.summary} (این برگه بزرگ‌تر از یک تماس بود؛ در ${calls.length} مرحله خوانده و یکجا جمع شد.)`,
+      };
+    }
+    if (mergeNotes.length) {
+      normalized = {
+        ...normalized,
+        flags: [
+          ...normalized.flags,
+          ...mergeNotes.map((message) => ({
+            id: `flag_${randomUUID()}`,
+            type: "ambiguous" as const,
+            severity: "warning" as const,
+            message,
+          })),
+        ],
+      };
+    }
     if (qualityFlags.length) normalized = { ...normalized, flags: [...qualityFlags, ...normalized.flags] };
 
     const shouldVerify = input.exam.settings.gradingMode === "precise"
@@ -300,12 +379,33 @@ export async function POST(request: Request) {
     if (shouldVerify) {
       try {
         setImportStep(startedGrade.job.id, "در حال بازبینی دوم (حالت دقیق)");
-        const secondCall = GRADING_STANDIN
-          ? await callStandin(GRADING_STANDIN, buildGradingPrompt(input, firstCall.result), providerFiles)
-          : await callProvider({ ...config, prompt: buildGradingPrompt(input, firstCall.result), files: providerFiles });
-        usage.inputTokens += secondCall.usage.inputTokens;
-        usage.outputTokens += secondCall.usage.outputTokens;
-        const merged = mergeVerifiedResult(firstCall.result, secondCall.result);
+        /* The audit follows the same plan as the first pass: the same groups, the same pages, the
+         * same subset of questions. A second pass that asked for more than the first could not fit
+         * on the model that needed splitting in the first place. */
+        const auditResults: Array<Parameters<typeof mergeVerifiedResult>[0]> = [];
+        for (const [index, group] of plan.groups.entries()) {
+          if (plan.groups.length > 1) setImportStep(startedGrade.job.id, `بازبینی دوم، بخش ${index + 1} از ${plan.groups.length}`);
+          const files = group.files.map((fileIndex) => providerFiles[fileIndex]);
+          const prompt = group.questionIds.length === input.exam.questions.length
+            ? buildGradingPrompt(input, rawResults[index])
+            : buildGradingPrompt(input, rawResults[index], group.questionIds);
+          const call = GRADING_STANDIN
+            ? await callStandin(GRADING_STANDIN, prompt, files)
+            : await callProvider({ ...config, prompt, files });
+          usage.inputTokens += call.usage.inputTokens;
+          usage.outputTokens += call.usage.outputTokens;
+          auditResults.push(call.result);
+        }
+        /* The audit is merged per group with its own first draft, then the groups are joined. */
+        let merged = mergeVerifiedResult(rawResults[0], auditResults[0]);
+        for (let index = 1; index < plan.groups.length; index += 1) {
+          const part = mergeVerifiedResult(rawResults[index], auditResults[index]);
+          merged = {
+            ...merged,
+            questions: [...merged.questions, ...part.questions],
+            flags: [...merged.flags, ...part.flags],
+          };
+        }
         const verified = normalizeGradingResult(merged, input, config.provider, config.model, usage, "verified");
         const changed = verified.totalScore !== normalized.totalScore || verified.questions.some((question, index) => question.score !== normalized.questions[index]?.score);
         verified.verification = changed ? "corrected" : "verified";

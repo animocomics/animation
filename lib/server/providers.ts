@@ -1411,13 +1411,24 @@ export function callProvider(input: ProviderCallInput): Promise<ProviderCallResu
   return callOpenAI(input);
 }
 
-export function buildGradingPrompt(request: GradeApiRequest, previousResult?: ModelResult): string {
+/**
+ * The grading prompt.
+ *
+ * `only` narrows the request to a subset of questions, which is what a split call sends: a model
+ * with a small output budget answers four questions well and eight questions badly, so the caller
+ * asks four at a time and merges the answers. Without it, the prompt asks for everything, exactly
+ * as before.
+ */
+export function buildGradingPrompt(request: GradeApiRequest, previousResult?: ModelResult, only?: string[]): string {
+  const wanted = only && only.length ? new Set(only) : null;
   const examForPrompt = {
     ...request.exam,
-    questions: request.exam.questions.map((question) => ({
-      ...question,
-      // Student identity is never part of the scoring rationale.
-    })),
+    questions: request.exam.questions
+      .filter((question) => !wanted || wanted.has(question.id))
+      .map((question) => ({
+        ...question,
+        // Student identity is never part of the scoring rationale.
+      })),
   };
   return `${previousResult ? "ممیزی مستقل دوم:\nنتیجهٔ اول فقط یک پیش‌نویس است. آن را بدون تعصب و با مراجعهٔ دوباره به تصویر بررسی کن؛ در صورت خطا اصلاحش کن. هشدار واقعی را حذف نکن مگر اینکه با شاهد روشن حل شده باشد.\n" : "تصحیح اولیه:\n"}
 آزمون و بارم:
@@ -1426,5 +1437,7 @@ ${JSON.stringify(examForPrompt)}
 ${request.exam.settings.anonymize ? "فهرست هویت به‌عنوان راهنما ارسال نشده است؛ نام و کد را فقط از مدرک روی برگه استخراج کن و هرگز در ارزیابی علمی دخالت نده." : `نام ثبت‌شدهٔ دانش‌آموز فقط برای تطبیق و به‌عنوان راهنماست، نه مدرک هویت: ${request.student.name}. اگر روی برگه متفاوت است هشدار ambiguous بده؛ نام و کد تشخیصی را فقط مطابق مدرک روی برگه گزارش کن.`}
 
 ${previousResult ? `پیش‌نویس اول برای ممیزی:\n${JSON.stringify(previousResult)}\n` : ""}
-فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند. نتیجهٔ کامل همهٔ سؤال‌ها را برگردان.`;
+${wanted
+    ? `این درخواست بخشی از یک تصحیح است: فقط برای ${examForPrompt.questions.length} سؤال فهرست‌شده نتیجه بده و بقیه را کنار بگذار. فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند.`
+    : "فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند. نتیجهٔ کامل همهٔ سؤال‌ها را برگردان."}`;
 }

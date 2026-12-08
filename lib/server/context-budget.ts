@@ -1,0 +1,229 @@
+/**
+ * How many model calls a sheet needs, given what the model can hold.
+ *
+ * The grading path used to make one request per sheet: every page in, every question out. That is
+ * fine for a model with a large window and a large output budget, and impossible for anything
+ * smaller — a 8k-context model refuses the pages, a 2k-output model truncates the answer halfway
+ * through question four, and both look like "the model is bad" instead of "the request was too big".
+ *
+ * The fix is arithmetic, not a different model: estimate what one call costs, and when it does not
+ * fit, cut the work into calls whose results can be merged — pages, questions, or both. The merge is
+ * safe because a question's mark depends on its own answer, not on the other questions' marks.
+ *
+ * Everything is overridable, because the right numbers depend on the vendor:
+ *
+ *   NOMREH_CALL_INPUT_TOKENS    context window to plan against (0/unset = do not split by input)
+ *   NOMREH_CALL_OUTPUT_TOKENS   output budget per call     (0/unset = NOMREH_MAX_OUTPUT_TOKENS, else 32768)
+ *   NOMREH_IMAGE_TOKENS         what one page image costs  (default 1200)
+ *   NOMREH_QUESTION_TOKENS      what one graded question costs in the answer (default 260)
+ *   NOMREH_MAX_CALLS            refuse instead of planning more calls than this (default 12)
+ */
+
+export interface CallBudget {
+  /** Context window to plan against. 0 means "one call, as before". */
+  inputTokens: number;
+  /** Output budget one call can produce. 0 means "no output split". */
+  outputTokens: number;
+  /** What one page image costs in the input. */
+  imageTokens: number;
+  /** What one graded question costs in the output, including rationale and criteria. */
+  questionTokens: number;
+  /** Past this, the plan is refused rather than run. */
+  maxCalls: number;
+}
+
+export interface GradingCallPlan {
+  /** One entry per model call: which page files go in, which questions are answered. */
+  groups: Array<{ files: number[]; questionIds: string[] }>;
+  /** True when the plan exceeds the call cap; the caller should refuse with an explanation. */
+  oversize: boolean;
+  /** Human-readable reasons, in Persian, for the step log and the error message. */
+  notes: string[];
+}
+
+function numberSetting(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const text = String(raw ?? "").trim();
+  if (!text) return fallback;
+  const value = Number(text);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/**
+ * The budget the request path will use.
+ *
+ * `NOMREH_MAX_OUTPUT_TOKENS` is read here as well as in the provider call: the two numbers must
+ * agree, or the plan promises room the request does not actually ask for.
+ */
+export function callBudget(env: NodeJS.ProcessEnv = process.env): CallBudget {
+  const maxOutput = numberSetting(env.NOMREH_MAX_OUTPUT_TOKENS, 32768, 1024, 65536);
+  return {
+    inputTokens: numberSetting(env.NOMREH_CALL_INPUT_TOKENS, 0, 0, 4_000_000),
+    outputTokens: numberSetting(env.NOMREH_CALL_OUTPUT_TOKENS, 0, 0, 65536) || maxOutput,
+    imageTokens: numberSetting(env.NOMREH_IMAGE_TOKENS, 1200, 100, 20000),
+    questionTokens: numberSetting(env.NOMREH_QUESTION_TOKENS, 260, 40, 4000),
+    maxCalls: numberSetting(env.NOMREH_MAX_CALLS, 12, 1, 60),
+  };
+}
+
+/**
+ * A deliberately pessimistic character-to-token ratio.
+ *
+ * Persian costs more tokens per character than English, and a prompt that is mostly JSON costs
+ * more again. 2.2 characters per token over-states the count, which is the safe direction: an
+ * over-estimate splits one call more than it has to, an under-estimate truncates an answer.
+ */
+export function estimateTextTokens(text: string): number {
+  return Math.ceil(String(text || "").length / 2.2);
+}
+
+/** Splits a list into consecutive slices of at most `size` items. */
+function slice<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let at = 0; at < items.length; at += size) out.push(items.slice(at, at + size));
+  return out;
+}
+
+/**
+ * Plans the calls for one sheet.
+ *
+ * Both limits are applied, in this order, because they constrain different things:
+ *
+ *  - the input limit decides how many **page images** one call may carry;
+ *  - the output limit decides how many **questions** one answer may contain.
+ *
+ * When both bind, the plan is their product: each question group is asked with each page group.
+ * That is more expensive, and it is still the only way to grade a long booklet on a small model —
+ * so the caller is told the call count and may refuse. `oversize` is that refusal.
+ */
+export function planGradingCalls(input: {
+  promptTokens: number;
+  fileTokens: number[];
+  questions: Array<{ id: string }>;
+  budget: CallBudget;
+}): GradingCallPlan {
+  const { promptTokens, fileTokens, questions, budget } = input;
+  const notes: string[] = [];
+  const fileIndexes = fileTokens.map((_, index) => index);
+  const allQuestions = questions.map((question) => question.id);
+
+  if (!allQuestions.length) return { groups: [], oversize: false, notes: ["هیچ سؤالی برای تصحیح وجود ندارد."] };
+
+  /* Which page groups fit the context, prompt included. */
+  let fileGroups: number[][] = [fileIndexes];
+  if (budget.inputTokens > 0) {
+    fileGroups = [];
+    let current: number[] = [];
+    let used = promptTokens;
+    for (const index of fileIndexes) {
+      const cost = fileTokens[index] || 0;
+      if (current.length && used + cost > budget.inputTokens) {
+        fileGroups.push(current);
+        current = [];
+        used = promptTokens;
+      }
+      current.push(index);
+      used += cost;
+    }
+    if (current.length) fileGroups.push(current);
+    if (fileGroups.length > 1) notes.push(`صفحه‌ها به ${fileGroups.length} دسته شکسته شد تا در پنجرهٔ ${budget.inputTokens} توکن جا شود.`);
+    /* One page that alone exceeds the window cannot be helped by splitting the request; it is sent
+     * alone and the vendor's own refusal (if any) is reported. */
+    const alone = fileGroups.find((group) => group.length === 1 && (fileTokens[group[0]] || 0) + promptTokens > budget.inputTokens);
+    if (alone) notes.push("یک صفحه به‌تنهایی از پنجرهٔ اعلام‌شده بزرگ‌تر است؛ همان صفحه جداگانه فرستاده می‌شود.");
+  }
+
+  /* Which question groups fit the answer budget. */
+  let questionGroups: string[][] = [allQuestions];
+  if (budget.outputTokens > 0) {
+    const perCall = Math.max(1, Math.floor(budget.outputTokens / Math.max(1, budget.questionTokens)));
+    questionGroups = slice(allQuestions, perCall);
+    if (questionGroups.length > 1) {
+      notes.push(`سؤال‌ها به ${questionGroups.length} پاسخ شکسته شد: هر پاسخ تا ${perCall} سؤال در ${budget.outputTokens} توکن جا می‌شود.`);
+    }
+  }
+
+  const groups: Array<{ files: number[]; questionIds: string[] }> = [];
+  for (const files of fileGroups) {
+    for (const questionIds of questionGroups) groups.push({ files, questionIds });
+  }
+
+  const oversize = groups.length > budget.maxCalls;
+  if (oversize) {
+    notes.push(
+      `این برگه ${groups.length} تماس با مدل لازم دارد و سقف ${budget.maxCalls} است. ` +
+        "برگه را به چند فایل کوچک‌تر تقسیم کنید، یا سقف را با NOMREH_MAX_CALLS بالا ببرید، یا مدلی با پنجرهٔ بزرگ‌تر انتخاب کنید.",
+    );
+  }
+  return { groups, oversize, notes };
+}
+
+/**
+ * Combines the answers of several calls about the same sheet.
+ *
+ * Two kinds of split exist and they collide, which is why this is not a plain concatenation:
+ *
+ *  - **questions split**: each call answers a different set, so every question appears once.
+ *  - **pages split**: every call is asked about every question but sees only some of the pages, so a
+ *    question appears in several answers — blank in the call that never saw its page, answered in
+ *    the one that did.
+ *
+ * So the rule is: an answer that contains a transcript wins over one that does not; between two real
+ * answers the more confident one wins; and equal-confidence disagreement is *reported*, never
+ * silently resolved. A merge that quietly picked one of two different marks for the same question
+ * would be the worst possible behaviour for a grading system.
+ */
+export interface MergeableQuestion {
+  questionId: string;
+  transcript: string;
+  score: number;
+  confidence: number;
+}
+
+export interface MergeableResult<Q extends MergeableQuestion> {
+  totalScore: number;
+  maxScore: number;
+  questions: Q[];
+  flags: unknown[];
+}
+
+export function mergeGradingResults<Q extends MergeableQuestion, R extends MergeableResult<Q>>(
+  parts: R[],
+  onDisagreement?: (questionId: string, kept: number, dropped: number) => void,
+): R {
+  if (!parts.length) throw new Error("ادغام نتایج بدون هیچ تماسی فراخوانی شد.");
+  const chosen = new Map<string, Q>();
+  for (const part of parts) {
+    for (const question of part.questions) {
+      const current = chosen.get(question.questionId);
+      if (!current) {
+        chosen.set(question.questionId, question);
+        continue;
+      }
+      const currentAnswered = Boolean(current.transcript.trim());
+      const nextAnswered = Boolean(question.transcript.trim());
+      if (!currentAnswered && nextAnswered) {
+        chosen.set(question.questionId, question);
+        continue;
+      }
+      if (currentAnswered !== nextAnswered) continue;
+      if (question.confidence > current.confidence) {
+        chosen.set(question.questionId, question);
+        continue;
+      }
+      if (question.confidence === current.confidence && question.score !== current.score) {
+        /* Same certainty, different mark: keep the first and say so. */
+        onDisagreement?.(question.questionId, current.score, question.score);
+      }
+    }
+  }
+
+  const questions = [...chosen.values()];
+  return {
+    ...parts[0],
+    totalScore: Math.round(questions.reduce((sum, question) => sum + question.score, 0) * 100) / 100,
+    maxScore: Math.round(questions.reduce((sum, question) => sum + (Number((question as Q & { maxScore?: number }).maxScore) || 0), 0) * 100) / 100 || parts[0].maxScore,
+    questions,
+    flags: parts.flatMap((part) => part.flags),
+  };
+}

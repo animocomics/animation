@@ -106,7 +106,7 @@ test("the grading stand-in can only be a local plain-HTTP address", () => {
   assert.match(route, /url\.hostname === "127\.0\.0\.1"/);
   assert.match(route, /url\.protocol !== "http:"/);
   assert.match(route, /config = GRADING_STANDIN/);
-  assert.match(route, /const firstCall = GRADING_STANDIN/);
+  assert.match(route, /const call = GRADING_STANDIN/);
   // And it must be reported at start-up: an ignored value looks exactly like an unconfigured provider.
   assert.match(route, /grade stand-in ignored/);
 });

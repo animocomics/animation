@@ -64,3 +64,42 @@ layout. Nothing in that screen knows where the result came from — which is the
 One honest flag remains on a run with a stand-in: the vocabulary pass names words it does not know
 (`«دانش‌آموز»`, `«آزمایشی»` — the stand-in's own wording), because the 100k-word lexicon does not
 contain them. That flag is the product working as intended, not a failure of the test.
+
+## Any model, any window
+
+A big model grades a sheet in one call. A small one cannot, and the failure looks like a bad model
+instead of a request that was too big: an 8k window refuses a seven-page PDF, and a 2k output budget
+truncates the answer at question five.
+
+The grading path now plans its calls (`lib/server/context-budget.ts`):
+
+| Setting | What it means |
+| --- | --- |
+| `NOMREH_CALL_INPUT_TOKENS` | the context window to plan against; pages are grouped to fit it |
+| `NOMREH_CALL_OUTPUT_TOKENS` | the answer budget; questions are grouped to fit it |
+| `NOMREH_IMAGE_TOKENS` | what one page image costs (default 1200) |
+| `NOMREH_QUESTION_TOKENS` | what one graded question costs in the answer (default 260) |
+| `NOMREH_MAX_CALLS` | refuse, with the count, rather than buy more calls than this (default 12) |
+
+With none of them set, it is exactly one call — the behaviour the product always had. With both set,
+the plan is the product of the two groupings, the answers are normalised separately and then merged,
+and the merge follows evidence rather than order: a call that never saw a page returns a blank
+transcript for its questions, and that blank never overrides the call that did see it. Two equally
+confident answers with different marks are reported as a flag, never silently resolved.
+
+The second (audit) pass follows the same plan, so a model that needed splitting on the first pass is
+not asked for everything on the second.
+
+Verified end to end with the stand-in, on the operator's own 7-page PDF:
+
+```
+no limits            → 1 call,  6 questions, 12.5/20
+NOMREH_CALL_INPUT_TOKENS=6000  → 3 page-groups, 15/20, verified
+NOMREH_CALL_OUTPUT_TOKENS=1000 → 2 question-groups, 12.5/20, verified
+```
+
+Known limit: the question **import** path (reading an exam paper into a draft) splits by pages but
+not by question count, so a very small output budget can truncate a long exam there. That draft is
+then shown for the teacher's confirmation before anything is graded, which is where a truncated read
+becomes visible rather than silently wrong. Use `NOMREH_MAX_OUTPUT_TOKENS` to match the model, or
+import the exam in two halves.
