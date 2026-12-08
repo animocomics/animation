@@ -1,0 +1,124 @@
+name: Tasko store screenshots
+
+# Runs on GitHub's machines, which have normal internet, so the capture happens without anyone
+# sitting at a browser. The site, the credentials and the route list are configuration, not code:
+# either set the repo secrets below, or edit the `env:` block and push.
+
+on:
+  # A push that touches the workflow or the runner re-runs it, so the change can be checked from the
+  # branch it was made on. Everything else goes through the button.
+  push:
+    paths:
+      - .github/workflows/tasko-store-shots.yml
+      - tools/store-kit/capture-runner.cjs
+
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Site root (default: https://tasko.arounidea.com)"
+        required: false
+        default: ""
+      routes:
+        description: "Comma-separated paths to photograph (empty = the profile's list)"
+        required: false
+        default: ""
+      login_path:
+        description: "Path of the login form"
+        required: false
+        default: "/login"
+      submit_selector:
+        description: "Selector of the login button (empty = button[type=submit], button.login-submit)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tasko-store-shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE: ${{ inputs.base || '' }}
+      SHOT_ROUTES: ${{ inputs.routes || '' }}
+      SHOT_LOGIN_PATH: ${{ inputs.login_path || '/login' }}
+      SHOT_SUBMIT: ${{ inputs.submit_selector || '' }}
+      PROFILE: tools/store-kit/profiles/tasko.json
+      OUT: store-run
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # A stock runner can run Chromium with its system libraries; the NSS stand-ins in
+      # tools/nss-stub are for stripped-down images and are only used if this refuses to start.
+      - name: Install a browser
+        run: |
+          npm i --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Check the site answers from here
+        run: |
+          set -u
+          SITE="${BASE:-https://tasko.arounidea.com}"
+          echo "site: $SITE"
+          code=$(curl -sL -o /dev/null -w '%{http_code}' --max-time 40 "$SITE" || echo 000)
+          echo "status: $code"
+          if [ "$code" = "000" ]; then
+            echo "::error::The runner cannot open $SITE either. Nothing in this workflow can fix a dead route — check DNS, the certificate, or the firewall in front of the host."
+            exit 1
+          fi
+
+      - name: Capture
+        env:
+          SHOT_USER: ${{ secrets.TASKO_USER }}
+          SHOT_PASSWORD: ${{ secrets.TASKO_PASSWORD }}
+        run: |
+          set -u
+          BASE="${BASE:-https://tasko.arounidea.com}" \
+            node tools/store-kit/capture-runner.cjs --profile "$PROFILE" --out "$OUT" || status=$?
+          # Exit code 2 means "nothing was captured" — a real failure. Anything else is treated as a
+          # partial run, because a few missing pages should not throw away the ones that worked.
+          if [ "${status:-0}" = "2" ]; then exit 2; fi
+
+      - name: Frame for the three stores
+        run: node tools/store-kit/build.cjs --run "$OUT" --profile "$PROFILE"
+
+      - name: Keep the captures and the store images
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasko-store-images
+          path: |
+            ${{ env.OUT }}/raw/**
+            ${{ env.OUT }}/run.json
+            ${{ env.OUT }}/store-out/**
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Tasko store screenshots"
+            echo ""
+            if [ -f "$OUT/run.json" ]; then
+              node -e '
+                const run = require("./" + process.env.OUT + "/run.json");
+                console.log("Captured " + run.shots.length + " screen(s) from " + (run.app || process.env.BASE));
+                console.log("");
+                console.log("| # | path | title |");
+                console.log("| --- | --- | --- |");
+                run.shots.forEach((s, i) => console.log(`| ${i + 1} | ${s.route || s.url} | ${s.title} |`));
+              '
+            else
+              echo "No run.json — the capture step did not finish."
+            fi
+            echo ""
+            echo "Images: the **tasko-store-images** artifact (google/, bazaar/, myket/, 1080×1920)."
+          } >> "$GITHUB_STEP_SUMMARY"
