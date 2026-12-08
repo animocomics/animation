@@ -18,9 +18,9 @@ export default async function LoginPage({
 }) {
   if (await getCurrentUser()) redirect("/");
   const { e, next } = await searchParams;
-  // The demo hint is for a fresh install only. It used to depend on the account
-  // environment variables being absent, which is true on a configured host too, so
-  // it appeared on a real deployment while the passwords it filled in were stale.
-  const showDemoAccounts = !process.env.NOMREH_HIDE_DEMO_ACCOUNTS;
+  // One hint, the sample teacher, and nothing else: the other seeded accounts are never advertised
+  // on a public login page. An operator who wants the hint gone entirely sets
+  // NOMREH_HIDE_SAMPLE_ACCOUNT=1.
+  const showDemoAccounts = process.env.NOMREH_HIDE_SAMPLE_ACCOUNT !== "1";
   return <LoginForm showDemoAccounts={showDemoAccounts} initialError={e ? ERRORS[e] || ERRORS.bad : ""} next={next || "/"} />;
 }

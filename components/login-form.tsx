@@ -1,7 +1,7 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
-import { ArrowLeft, BookOpen, Check, CheckCheck, Eye, EyeOff, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
+import { ArrowLeft, Check, CheckCheck, Eye, EyeOff, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
 
 export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: { showDemoAccounts: boolean; initialError?: string; next?: string }) {
   const [username, setUsername] = useState("");
@@ -36,14 +36,14 @@ export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: {
   }
 
   /*
-   * The three accounts the seed creates, with the password it creates them with.
+   * The sample teacher, with the password the seed creates for it.
    *
-   * These buttons used to fill the old demo passwords while the seed created something else, so a
-   * button could fill a password that did not log in. Both sides now read the same defaults, and the
-   * seed takes them from lib/server/db.ts.
+   * Only one account is offered on purpose: whoever installs Nomreh signs in by hand for anything
+   * else. This button exists so a fresh install is not a dead end, not as a list of the
+   * installation's accounts — `admin` and `knowledge` are not advertised on a public page.
    */
-  function fillAccount(role: "admin" | "teacher" | "knowledge") {
-    setUsername(role);
+  function fillTeacherAccount() {
+    setUsername("teacher");
     setPassword("123456789");
     setError("");
   }
@@ -90,12 +90,10 @@ export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: {
           </form>
 
           {showDemoAccounts && <div className="demo-accounts">
-            <div className="demo-accounts-heading"><span>دسترسی اولیهٔ نصب</span><i /></div>
-            <p>برای شروع، یکی از حساب‌های اولیه را انتخاب کنید. رمز هر سه در نصب تازه <span dir="ltr" className="mono">123456789</span> است.</p>
+            <div className="demo-accounts-heading"><span>حساب نمونه</span><i /></div>
+            <p>برای شروع می‌توانید حساب معلم نمونه را انتخاب کنید. رمز آن در نصب تازه <span dir="ltr" className="mono">123456789</span> است.</p>
             <div className="demo-account-grid">
-              <button onClick={() => fillAccount("teacher")}><span><UserRound size={17} /></span><strong>معلم نمونه</strong><small dir="ltr">teacher</small><Check size={14} /></button>
-              <button onClick={() => fillAccount("admin")}><span><ShieldCheck size={17} /></span><strong>مدیر سامانه</strong><small dir="ltr">admin</small><Check size={14} /></button>
-              <button onClick={() => fillAccount("knowledge")}><span><BookOpen size={17} /></span><strong>پایگاه دانش</strong><small dir="ltr">knowledge</small><Check size={14} /></button>
+              <button onClick={fillTeacherAccount}><span><UserRound size={17} /></span><strong>معلم نمونه</strong><small dir="ltr">teacher</small><Check size={14} /></button>
             </div>
             <small className="demo-security-note">پیش از استفادهٔ واقعی، رمزهای پیش‌فرض را تغییر دهید</small>
           </div>}

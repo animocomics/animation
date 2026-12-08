@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, Database, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, Settings, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
+import { BarChart3, Bell, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { faDate, faNumber } from "../lib/utils";
 
@@ -14,8 +14,12 @@ const navigation = [
   { href: "/grading", label: "آزمون جدید", icon: Sparkles },
   { href: "/review", label: "بازبینی نمرات", icon: ClipboardCheck, badge: true },
   { href: "/reports", label: "گزارش و تحلیل", icon: BarChart3 },
-  { href: "/knowledge", label: "پایگاه دانش دستخط", icon: Database },
 ];
+
+/* The teacher works through the exam, with one page of guidance at the end. The handwriting
+ * knowledge base and the correction settings are operator areas: they still exist at their own
+ * addresses, they are just not offered in a teacher's sidebar. */
+const teacherTools = [{ href: "/help", label: "راهنما", icon: CircleHelp }];
 
 const pageTitles: Array<{ match: (path: string) => boolean; title: string; subtitle: string }> = [
   { match: (path) => path === "/", title: "داشبورد", subtitle: "نمای کلی آزمون‌ها و تصحیح‌ها" },
@@ -74,9 +78,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 const Icon = item.icon;
                 return <Link key={item.href} href={item.href} className={`nav-item ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}><Icon size={20} strokeWidth={active ? 2.3 : 1.8} /><span>{item.label}</span>{item.badge && reviewCount > 0 && <span className="nav-badge">{faNumber(reviewCount)}</span>}</Link>;
               })}
-              <span className="nav-caption nav-caption-second">مدیریت</span>
-              <Link href="/settings" className={`nav-item ${pathname.startsWith("/settings") ? "active" : ""}`}><Settings size={20} strokeWidth={1.8} /><span>تنظیمات تصحیح</span></Link>
-              <Link href="/help" className={`nav-item ${pathname.startsWith("/help") ? "active" : ""}`}><CircleHelp size={20} strokeWidth={1.8} /><span>راهنما و بهترین روش</span></Link>
+              <span className="nav-caption nav-caption-second">کمک</span>
+              {teacherTools.map((item) => {
+                const active = pathname.startsWith(item.href);
+                const Icon = item.icon;
+                return <Link key={item.href} href={item.href} className={`nav-item ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}><Icon size={20} strokeWidth={1.8} /><span>{item.label}</span></Link>;
+              })}
             </>
           )}
         </nav>
@@ -91,7 +98,13 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="topbar-title"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Menu size={22} /></button><div><h1>{currentPage.title}</h1><p>{currentPage.subtitle}</p></div></div>
           <div className="topbar-actions">
             <span className="topbar-date">{faDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</span>
-            <Link href={user.role === "admin" ? "/admin" : "/settings"} className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title={user.role === "admin" ? "مدیریت اتصال مدل" : "وضعیت سرویس تصحیح"}><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></Link>
+            {/* A teacher sees the service state but is not handed a door to the operator's settings
+             * page; the pill is a plain indicator for them and a link only for the admin. */}
+            {isAdmin ? (
+              <Link href="/admin" className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="مدیریت اتصال مدل"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></Link>
+            ) : (
+              <span className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="وضعیت سرویس تصحیح"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></span>
+            )}
             {!isAdmin && <div className="notification-wrap">
               <button className="icon-button notification-button" aria-label={`اعلان‌ها، ${reviewCount} مورد`} onClick={() => setNotificationsOpen((open) => !open)}><Bell size={20} />{reviewCount > 0 && <span className="notification-dot" />}</button>
               {notificationsOpen && <div className="notification-popover card-popover"><div className="popover-heading"><strong>اعلان‌ها</strong><span>{faNumber(reviewCount)} مورد</span></div>{reviewCount ? <Link href={`/review?exam=${firstReviewExam?.id ?? ""}`} className="notification-item"><span className="notification-icon warning"><TriangleAlert size={18} /></span><span><strong>برگه‌هایی منتظر نظر شما هستند</strong><small>{faNumber(reviewCount)} برگه با هشدار ناخوانایی یا نمرهٔ مرزی</small></span></Link> : <div className="notification-empty"><Check size={20} /><p>همه‌چیز مرتب است؛ موردی برای بازبینی ندارید.</p></div>}</div>}

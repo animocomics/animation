@@ -75,15 +75,38 @@ test("the packer refuses to ship a build older than its source", () => {
   assert.match(source, /verifyFreshness\(\);\n  verifyBuild\(\);/);
 });
 
-test("the three starting accounts are seeded, and the login buttons use the same password", () => {
+test("the starting accounts are seeded, and the login hint matches the seeded password", () => {
   const db = read("lib/server/db.ts");
   assert.match(db, /NOMREH_REVIEWER_USERNAME \|\| "knowledge"/);
   assert.match(db, /role: "reviewer"/);
   assert.match(db, /123456789/);
   const form = read("components/login-form.tsx");
-  assert.match(form, /fillAccount\("knowledge"\)/);
+  // One hint only — the sample teacher. `admin` and `knowledge` are seeded but never advertised on
+  // the public login page, so the form must not mention them at all.
+  assert.match(form, /setUsername\("teacher"\)/);
   assert.match(form, /setPassword\("123456789"\)/);
-  // The old values must be gone from the form: a button that fills a password the seed does not
-  // create is worse than no button.
+  assert.doesNotMatch(form, /fillAccount/);
+  assert.doesNotMatch(form, /\badmin\b.{0,40}setUsername|setUsername\("admin"\)/);
   assert.doesNotMatch(form, /Admin@1405|Teacher@1405/);
+});
+
+test("a teacher's sidebar offers the guide, not the operator areas", () => {
+  const shell = read("components/app-shell.tsx");
+  // Still routed and still reachable — just not on the teacher's list.
+  assert.doesNotMatch(shell, /href: "\/knowledge"/);
+  assert.doesNotMatch(shell, /تنظیمات تصحیح<\/span>/);
+  assert.match(shell, /href: "\/help", label: "راهنما"/);
+  assert.doesNotMatch(shell, /nav-caption nav-caption-second">مدیریت</);
+});
+
+test("the grading stand-in can only be a local plain-HTTP address", () => {
+  const route = read("app/api/grade/route.ts");
+  // The override exists so the pipeline can be tested without a key. If it ever accepted a remote
+  // host, a stray environment variable would turn the production grading path into a detour.
+  assert.match(route, /url\.hostname === "127\.0\.0\.1"/);
+  assert.match(route, /url\.protocol !== "http:"/);
+  assert.match(route, /config = GRADING_STANDIN/);
+  assert.match(route, /const firstCall = GRADING_STANDIN/);
+  // And it must be reported at start-up: an ignored value looks exactly like an unconfigured provider.
+  assert.match(route, /grade stand-in ignored/);
 });

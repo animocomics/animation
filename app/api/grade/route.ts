@@ -27,6 +27,41 @@ import { isConfirmable, type Evidence } from "@/lib/server/reading-review";
 export const runtime = "nodejs";
 
 /**
+ * A stand-in for the model, for testing the pipeline without a key or a network.
+ *
+ * The route is the same one the product uses; only the last hop changes. `NOMREH_GRADE_STANDIN`
+ * names a base URL (plain HTTP on this machine only, exactly like the local Kaya egress rule), and
+ * the grading prompt is posted there instead of to the provider. The answer must be in the shape
+ * `normalizeGradingResult` already validates, so nothing downstream is bypassed: the same
+ * normalisation, the same quality gate, the same flags, the same storage.
+ *
+ * It exists because "does upload → read → score → report work" is a question about this platform,
+ * not about a vendor's uptime; it should be answerable on a machine with no key.
+ */
+const GRADING_STANDIN = (() => {
+  const raw = String(process.env.NOMREH_GRADE_STANDIN || "").trim().replace(/\/+$/, "");
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    const local = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1";
+    if (url.protocol !== "http:" || !local) return "";
+  } catch {
+    return "";
+  }
+  return raw;
+})();
+/* One line at start-up, because "is the stand-in actually compiled in?" cannot be answered from
+ * outside the running server — and an environment variable that silently did not arrive looks
+ * exactly like an unconfigured provider. */
+if (process.env.NOMREH_GRADE_STANDIN) {
+  console.log(
+    GRADING_STANDIN
+      ? `grade stand-in: ${GRADING_STANDIN}`
+      : `grade stand-in ignored: ${process.env.NOMREH_GRADE_STANDIN} is not a plain-HTTP address on this machine`,
+  );
+}
+
+/**
  * Which model reviews the reading.
  *
  * Same key, same endpoint; a different model only. Setting `NOMREH_REVIEW_MODEL` lets the
@@ -84,6 +119,48 @@ async function resolveGradeFiles(userId: string, files: GradeFileInput[]): Promi
   return resolved;
 }
 
+/**
+ * Posts a grading prompt to the stand-in and returns the same shape `callProvider` returns.
+ *
+ * Deliberately strict: a stand-in that answers with something else is an error, not a quietly
+ * empty result. Silently accepting a broken reply is how a pipeline test starts passing for the
+ * wrong reason.
+ */
+async function callStandin(
+  baseUrl: string,
+  prompt: string,
+  files: { name: string; type: string; data: string }[],
+): Promise<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number } }> {
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer standin" },
+    body: JSON.stringify({
+      model: "nomreh-standin",
+      messages: [
+        { role: "system", content: prompt },
+        ...files.map((file) => ({
+          role: "user" as const,
+          content: [{ type: "image_url", image_url: { url: `data:${file.type};base64,${file.data}` } }],
+        })),
+      ],
+    }),
+  });
+  if (!response.ok) throw new ProviderError(`stand-in answered ${response.status}`, 502);
+  const payload = (await response.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+  const content = payload.choices?.[0]?.message?.content;
+  if (!content) throw new ProviderError("stand-in answered without content", 502);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new ProviderError("stand-in answered with something that is not JSON", 502);
+  }
+  return {
+    result: parsed as Parameters<typeof normalizeGradingResult>[0],
+    usage: { inputTokens: payload.usage?.prompt_tokens ?? 0, outputTokens: payload.usage?.completion_tokens ?? 0 },
+  };
+}
+
 export async function POST(request: Request) {
   let user: AuthUser | undefined;
   let input: GradeApiRequest | undefined;
@@ -119,7 +196,11 @@ export async function POST(request: Request) {
     if (ownedExam.questionsNeedReview) {
       return NextResponse.json({ error: "سؤال‌ها و کلید هنوز تأیید نشده‌اند. ابتدا پیش‌نویس را با برگهٔ اصلی مقایسه و در گام ۲ تأیید کنید." }, { status: 409 });
     }
-    config = await getProviderConfig();
+    /* With a stand-in there is no provider to configure: that is the point of it. Everything after
+     * this line is the product's own pipeline; only the last hop is replaced. */
+    config = GRADING_STANDIN
+      ? { provider: "openai" as ProviderId, model: "nomreh-standin", apiKey: "standin" }
+      : await getProviderConfig();
     const jobKey = `${user.id}:${parsed.submissionId || parsed.examId}`;
     if (gradingInFlight.has(jobKey)) {
       return NextResponse.json(
@@ -203,7 +284,9 @@ export async function POST(request: Request) {
       message: `کیفیت عکس «${file}» برای خواندن مطمئن کافی نیست: ${quality.verdict}`,
     }));
     setImportStep(startedGrade.job.id, "در حال خواندن برگهٔ دانش‌آموز");
-    const firstCall = await callProvider({ ...config, prompt: buildGradingPrompt(input), files: providerFiles });
+    const firstCall = GRADING_STANDIN
+      ? await callStandin(GRADING_STANDIN, buildGradingPrompt(input), providerFiles)
+      : await callProvider({ ...config, prompt: buildGradingPrompt(input), files: providerFiles });
     usage = { ...firstCall.usage };
     let normalized = normalizeGradingResult(firstCall.result, input, config.provider, config.model, usage);
     if (qualityFlags.length) normalized = { ...normalized, flags: [...qualityFlags, ...normalized.flags] };
@@ -217,7 +300,9 @@ export async function POST(request: Request) {
     if (shouldVerify) {
       try {
         setImportStep(startedGrade.job.id, "در حال بازبینی دوم (حالت دقیق)");
-        const secondCall = await callProvider({ ...config, prompt: buildGradingPrompt(input, firstCall.result), files: providerFiles });
+        const secondCall = GRADING_STANDIN
+          ? await callStandin(GRADING_STANDIN, buildGradingPrompt(input, firstCall.result), providerFiles)
+          : await callProvider({ ...config, prompt: buildGradingPrompt(input, firstCall.result), files: providerFiles });
         usage.inputTokens += secondCall.usage.inputTokens;
         usage.outputTokens += secondCall.usage.outputTokens;
         const merged = mergeVerifiedResult(firstCall.result, secondCall.result);
@@ -307,7 +392,10 @@ export async function POST(request: Request) {
              * is how a text model starts inventing what the ink says.
              */
             const reviewer = await reviewConfig(config);
-            const call = await callProvider({ ...reviewer, task: "reading-review", prompt: buildReviewPrompt(reading, review.unknown), files: [] });
+            const reviewPrompt = buildReviewPrompt(reading, review.unknown);
+            const call = GRADING_STANDIN
+              ? await callStandin(GRADING_STANDIN, reviewPrompt, [])
+              : await callProvider({ ...reviewer, task: "reading-review", prompt: reviewPrompt, files: [] });
             usage.inputTokens += call.usage.inputTokens;
             usage.outputTokens += call.usage.outputTokens;
             const fixes = Array.isArray((call.result as unknown as { fixes?: unknown }).fixes) ? ((call.result as unknown as { fixes: ReadingFix[] }).fixes) : [];

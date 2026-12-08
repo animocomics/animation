@@ -258,3 +258,20 @@ node tools/store-kit/build.cjs  --run ~/Downloads/nomreh-run --profile tools/sto
 پروفایل تسکو (نام، رنگ، نشان، تیترها) در [`tools/store-kit/profiles/tasko.json`](./tools/store-kit/profiles/tasko.json) و توضیح تحویل آن در [`tools/store-kit/TASKO.md`](./tools/store-kit/TASKO.md) است؛ با `--profile` همان دستورها برای تسکو هم اجرا می‌شوند.
 
 نمونهٔ کامل و اندازه‌گرفته در [`store-assets/demo-nomreh/`](./store-assets/demo-nomreh/) است و توضیح کامل در [`tools/store-kit/README.md`](./tools/store-kit/README.md).
+
+## دانستن این‌که «کار می‌کند یا نه»، بدون کلید مدل
+
+«آپلود → خواندن → نمره → کارنامه» یک پرسش دربارهٔ همین پلتفرم است، نه دربارهٔ در‌دسترس‌بودن سرویس‌دهنده. دو ابزار این دو را از هم جدا می‌کنند:
+
+```sh
+node tools/grade-standin.cjs &            # مدل جایگزین محلی، همان قرارداد سرویس‌دهنده
+
+NOMREH_GRADE_STANDIN=http://127.0.0.1:4870 \
+NOMREH_DATA_DIR=/tmp/nomreh-test npm run build
+NOMREH_GRADE_STANDIN=http://127.0.0.1:4870 NOMREH_DATA_DIR=/tmp/nomreh-test PORT=3163 \
+  node .next/standalone/server.js &
+
+node tools/pipeline-test.cjs --base http://127.0.0.1:3163 --sheet برگه.jpg
+```
+
+`grade-standin` عکس یا PDF را نمی‌خواند و ادعا هم نمی‌کند؛ نتیجهٔ ثابت و معقول برمی‌گرداند تا نرمال‌سازی، دروازهٔ کیفیت، حساب بارم، قاعدهٔ هشدارها و صفحهٔ بازبینی آزموده شوند. آدرس جایگزین فقط `http` روی همین ماشین پذیرفته می‌شود، پس با یک `.env` اشتباه به مسیر تولید راه پیدا نمی‌کند. توضیح کامل در [`tools/PIPELINE-TEST.md`](./tools/PIPELINE-TEST.md).
