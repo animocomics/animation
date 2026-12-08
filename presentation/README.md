@@ -6,6 +6,7 @@
 | `nomreh-screenshots-deck.pdf` | همان ارائه در دو صفحهٔ A4 افقی — نمایش و چاپ |
 | `nomreh-screenshots-page-1.png` · `page-2.png` | همان دو صفحه به‌صورت تصویر |
 | `build-screenshot-deck.cjs` | سازندهٔ دو صفحه از روی `screenshots/` |
+| `SCREENSHOT-RUNBOOK.md` | **دستور کامل عکس‌برداری** — برای بازتولید یا سپردن کار به ایجنت دیگر |
 | `nomreh-presentation-fa.md` | سند معرفی دو صفحه‌ای، هم‌ترتیب با اینفوگرافیک |
 | `nomreh-infographic-1.png` | صفحهٔ ۱ — مسئله و راه‌حل (۱۷۰۰×۲۴۰۰) |
 | `nomreh-infographic-2.png` | صفحهٔ ۲ — کنترل معلم، سؤال‌ها، نقش‌ها، داده (۱۷۰۰×۲۴۰۰) |
