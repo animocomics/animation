@@ -101,6 +101,40 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      # Optional: publish the images to a GitHub Pages site so they can be looked at in a browser
+      # instead of downloaded. Runs only when STORE_PUBLIC_REPO is set (e.g. "owner/store-images")
+      # and STORE_PUBLISH_TOKEN is a token that can push to it.
+      - name: Publish to Pages
+        if: ${{ env.STORE_PUBLIC_REPO != '' }}
+        env:
+          STORE_PUBLIC_REPO: ${{ vars.STORE_PUBLIC_REPO }}
+          STORE_PUBLISH_TOKEN: ${{ secrets.STORE_PUBLISH_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "${STORE_PUBLISH_TOKEN:-}" ]; then
+            echo "::notice::STORE_PUBLIC_REPO is set but STORE_PUBLISH_TOKEN is not — skipping the publish."
+            exit 0
+          fi
+          work="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${STORE_PUBLISH_TOKEN}@github.com/${STORE_PUBLIC_REPO}.git" "$work"
+          rm -rf "$work/latest"
+          mkdir -p "$work/latest"
+          cp -r "$OUT/raw" "$OUT/store-out" "$OUT/run.json" "$work/latest/"
+          node -e '
+            const run = require("./" + process.env.OUT + "/run.json");
+            const fs = require("fs");
+            const cards = run.shots.map((s, i) => {
+              const file = `google/${String(i + 1).padStart(2, "0")}-google-1080x1920.png`;
+              return `<figure><img src="${file}" alt=""><figcaption><b>${s.title}</b><span>${s.route || s.url}</span></figcaption></figure>`;
+            }).join("\n");
+            fs.writeFileSync(process.argv[1], `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><title>${run.app || "store"} — store images</title><style>body{font-family:system-ui;background:#0b2622;color:#e8f2ee;margin:0;padding:24px}h1{font-size:20px}main{display:flex;gap:16px;flex-wrap:wrap}figure{margin:0;width:270px}img{width:100%;border-radius:10px;display:block}figcaption{font-size:13px;padding:8px 2px}figcaption span{display:block;opacity:.6;font-size:11px;direction:ltr}</style><h1>${run.app} — ${run.shots.length} screen(s) · captured ${run.capturedAt}</h1><main>${cards}</main>`);
+          ' "$work/latest/index.html"
+          cd "$work"
+          git -c user.name="store-kit" -c user.email="actions@users.noreply.github.com" add -A
+          git -c user.name="store-kit" -c user.email="actions@users.noreply.github.com" commit -q -m "store images for ${GITHUB_SHA::8}"
+          git push -q
+          echo "published to https://${STORE_PUBLIC_REPO%%/*}.github.io/${STORE_PUBLIC_REPO#*/}/"
+
       - name: Summary
         if: always()
         run: |

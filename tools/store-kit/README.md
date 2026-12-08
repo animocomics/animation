@@ -8,6 +8,7 @@ captures, the titles and the three store framings are all data.
 | --- | --- |
 | `capture.cjs` | Opens a real browser on **your** machine, you log in and press Enter per screen; writes captures + `run.json`. |
 | `capture-phone.cjs` | Unattended variant: walks a list of routes with a phone viewport and pixel ratio. |
+| `capture-runner.cjs` | The unattended variant: signs in from `SHOT_USER`/`SHOT_PASSWORD`, walks the profile's routes, writes the same run folder. Used by `.github/workflows/tasko-store-shots.yml`. |
 | `build.cjs` | Turns a run folder into 1080×1920 images for Google Play, Bazaar and Myket. |
 | `chromium.cjs` | Finds a Chromium this machine can start (Playwright → `@sparticuz/chromium`) and reports why it failed if it cannot. |
 | `profiles/` | One JSON per product: name, colours, mark, the Persian titles, optional framing tweaks. `nomreh.json` and `tasko.json` are the two in use. |

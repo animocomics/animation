@@ -33,6 +33,43 @@ manifest.json                       which capture became which file
 
 Every file is verified to be exactly 1080×1920 before the build reports success.
 
+## The version that runs without anybody sitting there
+
+If "it should just go and take them itself" is the requirement, the capture moves to a GitHub
+Actions runner: it has ordinary internet, so it can open the site, sign in and photograph the screens
+while nobody watches.
+
+`.github/workflows/tasko-store-shots.yml` does exactly that:
+
+1. installs Chromium,
+2. checks the site answers at all (and says so plainly if it does not),
+3. runs `tools/store-kit/capture-runner.cjs` with a phone viewport,
+4. frames the run for the three stores,
+5. uploads one artifact with the captures, `run.json` and every 1080×1920 image,
+6. writes a small table of "screen → title" into the run summary.
+
+Setup, once, in the repository's settings:
+
+| Where | Name | Value |
+| --- | --- | --- |
+| Actions → Secrets | `TASKO_USER` | the account the screenshots should be taken with |
+| Actions → Secrets | `TASKO_PASSWORD` | its password |
+| Actions → Variables | `STORE_PUBLIC_REPO` (optional) | `owner/store-images` — a public repo to publish to |
+| Actions → Secrets | `STORE_PUBLISH_TOKEN` (optional) | a token that can push to that repo |
+
+Then: **Actions → Tasko store screenshots → Run workflow**. Leave the fields empty to use
+`profiles/tasko.json`; fill in `routes` to photograph specific paths
+(`/dashboard,/requests,/requests/new`), or `submit_selector` if the login button has no
+`type="submit"`.
+
+The publish step is what turns it into a link instead of a ZIP: it writes the images plus a one-page
+index into the public repo, so the result can be opened in a browser. Without those two settings the
+run still works and the images come down as an artifact.
+
+The runner is not magic: if it cannot reach the site, the job stops at step 2 with the reason. It
+cannot fix DNS, an expired certificate, or a firewall that blocks data-centre IPs — that is a host
+question, not a screenshot question.
+
 ## What "the same thing as Nomreh" actually means
 
 For Nomreh the work was capture → frame → check. The kit keeps that order and takes the product out
