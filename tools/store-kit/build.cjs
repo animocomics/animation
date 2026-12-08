@@ -30,19 +30,34 @@ const flag = (name, fallback) => {
 
 const RUN_DIR = flag("run", "");
 const IN_DIR = flag("in", "");
+const PROFILE_PATH = path.resolve(flag("profile", path.join(__dirname, "profiles", "nomreh.json")));
 const OUT_DIR = path.resolve(flag("out", path.join(RUN_DIR || IN_DIR || ".", "store-out")));
 const PRESET = flag("preset", "all");
 const FONT_DIR = flag("font", path.join(__dirname, "..", "..", "presentation", "fonts"));
 const LIB_PATH = process.env.CHROME_LIB_PATH || "";
 
-/* The slot every Iranian store uses for phone screenshots. */
-const SLOT = { width: 1080, height: 1920 };
+/*
+ * Everything that belongs to one product rather than to the framing: its name, its colours, its
+ * marks, and the store slot it targets. A profile is a small JSON file (see `profiles/`), so the
+ * same captures can be framed for another product by pointing --profile at another file.
+ */
+const DEFAULT_BRAND = {
+  name: "نمره",
+  tagline: "دستیار تصحیح آزمون",
+  mark: "ن",
+  dark: "#0d322d",
+  lime: "#c7ed9c",
+  ink: "#f3f8f6",
+  sub: "#cfe3da",
+};
+
+const DEFAULT_SLOT = { width: 1080, height: 1920 };
 
 /* Three ready-made framings. They differ only in type size, safe margins and how much of the top of
  * the frame the headline may cover, so the same run can be rebuilt for each listing without
  * touching the captures. `head` is where the text block ends, `solid` how far down the dark panel
  * stays opaque before it fades into the picture. */
-const PRESETS = {
+const DEFAULT_PRESETS = {
   google: {
     label: "Google Play",
     head: 520, solid: 470, fadeEnd: 900, footer: 104, title: 66, body: 33, pad: 68,
@@ -60,27 +75,41 @@ const PRESETS = {
   },
 };
 
+const PROFILE = fs.existsSync(PROFILE_PATH) ? JSON.parse(fs.readFileSync(PROFILE_PATH, "utf8")) : {};
+const BRAND = { ...DEFAULT_BRAND, ...(PROFILE.brand || {}) };
+const SLOT = { ...DEFAULT_SLOT, ...(PROFILE.slot || {}) };
+/* Per-profile presets are merged key by key: a profile that only wants a taller headline panel
+ * should not have to repeat the type sizes. Anything it leaves out comes from the defaults. */
+const PRESETS = Object.fromEntries(
+  Object.entries(DEFAULT_PRESETS).map(([key, base]) => [key, { ...base, ...((PROFILE.presets || {})[key] || {}) }]),
+);
+for (const [key, preset] of Object.entries(PRESETS)) {
+  for (const field of ["head", "solid", "fadeEnd", "footer", "title", "body", "pad"]) {
+    if (typeof preset[field] !== "number" || !Number.isFinite(preset[field])) {
+      throw new Error(`preset “${key}”: ${field} must be a number (got ${JSON.stringify(preset[field])})`);
+    }
+  }
+}
+
 /* Words a review team can reject a listing for: unverifiable superlatives, prices, guarantees. The
  * builder only warns — the decision stays with the person submitting. */
-const FLAGS = ["بهترین", "اولین", "انقلابی", "رایگان", "تضمینی", "شمارهٔ ۱", "شماره ۱", "۱۰۰٪", "۱۰۰%", "بینظیر", "معجزه"];
-
-const BRAND = {
-  name: "نمره",
-  tagline: "دستیار تصحیح آزمون",
-  mark: "ن",
-  dark: "#0d322d",
-  brand: "#147d6f",
-  lime: "#c7ed9c",
-  mint: "#e4f4ed",
-  ink: "#f3f8f6",
-};
+const FLAGS = ["بهترین", "اولین", "انقلابی", "رایگان", "تضمینی", "شمارهٔ ۱", "شماره ۱", "۱۰۰٪", "۱۰۰%", "بی‌نظیر", "معجزه"];
 
 /* ---------- input ---------- */
 
+function manifestPath() {
+  if (RUN_DIR) return path.join(RUN_DIR, "run.json");
+  if (IN_DIR) return path.join(OUT_DIR, "run.json");
+  return "";
+}
+
 function readManifest() {
-  if (!RUN_DIR) return null;
-  const file = path.join(RUN_DIR, "run.json");
-  if (!fs.existsSync(file)) throw new Error(`no run.json in ${RUN_DIR} — is --run pointing at a capture run?`);
+  const file = manifestPath();
+  if (!file) return null;
+  if (!fs.existsSync(file)) {
+    if (RUN_DIR) throw new Error(`no run.json in ${RUN_DIR} — is --run pointing at a capture run?`);
+    return null;
+  }
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
@@ -94,7 +123,7 @@ function collectLooseShots() {
     shots: files.map((name, index) => ({
       file: name,
       title: `صفحهٔ ${index + 1}`,
-      body: "جای تیتر و توضیح را در build.cjs یا run.json پر کنید.",
+      body: "",
       route: name,
     })),
     root: IN_DIR,
@@ -104,9 +133,10 @@ function collectLooseShots() {
 function loadShots() {
   const manifest = readManifest();
   const loose = !manifest ? collectLooseShots() : null;
+  const root = manifest ? path.dirname(manifestPath()) : IN_DIR;
   const shots = (manifest ? manifest.shots : loose.shots).map((shot, index) => ({
     index,
-    file: path.join(manifest ? RUN_DIR : IN_DIR, shot.file),
+    file: path.resolve(root, shot.file),
     url: shot.url || "",
     route: shot.route || "",
     title: shot.title || `صفحهٔ ${index + 1}`,
@@ -116,6 +146,14 @@ function loadShots() {
     if (!fs.existsSync(shot.file)) throw new Error(`missing capture: ${shot.file}`);
   }
   return { shots, manifest };
+}
+
+/* Turns a profile's hex colour into an rgba() so the fades always match it. */
+function tint(hex, alpha) {
+  const clean = String(hex).replace("#", "");
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  const n = Number.parseInt(full, 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
 }
 
 /* ---------- assets ---------- */
@@ -179,28 +217,28 @@ body{font-family:"Vazirmatn",Tahoma,sans-serif;background:#fff;color:${BRAND.ink
  * fighting for the same line reads as a collage. It fades out over the next few hundred pixels, so
  * the picture arrives without a hard edge. */
 .scrim{position:absolute;left:0;right:0;top:0;height:${preset.fadeEnd}px;
-  background:linear-gradient(180deg,#0d322d 0%,#0d322d ${preset.solid}px,rgba(13,50,45,.97) ${preset.solid + (preset.fadeEnd - preset.solid) * 0.46}px,rgba(13,50,45,.72) ${preset.solid + (preset.fadeEnd - preset.solid) * 0.76}px,rgba(13,50,45,0) 100%)}
+  background:linear-gradient(180deg,${BRAND.dark} 0%,${BRAND.dark} ${preset.solid}px,${tint(BRAND.dark, 0.97)} ${preset.solid + (preset.fadeEnd - preset.solid) * 0.46}px,${tint(BRAND.dark, 0.72)} ${preset.solid + (preset.fadeEnd - preset.solid) * 0.76}px,${tint(BRAND.dark, 0)} 100%)}
 
 .head{position:absolute;left:0;right:0;top:0;padding:${Math.round(preset.pad * 0.62)}px ${preset.pad}px 0;height:${preset.head}px;display:flex;flex-direction:column;justify-content:flex-start}
 
 .eyebrow{align-self:flex-start;display:inline-flex;align-items:center;gap:10px;font-size:26px;font-weight:700;color:${BRAND.lime};
-  background:rgba(199,237,156,.14);border:1.5px solid rgba(199,237,156,.34);border-radius:999px;padding:9px 22px}
+  background:${tint(BRAND.lime, 0.14)};border:1.5px solid ${tint(BRAND.lime, 0.34)};border-radius:999px;padding:9px 22px}
 .eyebrow i{width:9px;height:9px;border-radius:50%;background:${BRAND.lime};display:block}
 h1{font-size:${preset.title}px;font-weight:900;line-height:1.38;margin-top:26px;letter-spacing:-.4px;color:${BRAND.ink}}
-p{font-size:${preset.body}px;font-weight:400;line-height:1.72;color:#cfe3da;margin-top:20px;max-width:${SLOT.width - preset.pad * 2}px}
+p{font-size:${preset.body}px;font-weight:400;line-height:1.72;color:${BRAND.sub};margin-top:20px;max-width:${SLOT.width - preset.pad * 2}px}
 
 /* A soft landing where the picture meets the bottom strip, so the two read as one frame. */
 .land{position:absolute;left:0;right:0;bottom:${preset.footer}px;height:150px;
-  background:linear-gradient(180deg,rgba(13,50,45,0),rgba(13,50,45,.55))}
+  background:linear-gradient(180deg,${tint(BRAND.dark, 0)},${tint(BRAND.dark, 0.55)})}
 
 .foot{position:absolute;left:0;right:0;bottom:0;height:${preset.footer}px;display:flex;align-items:center;justify-content:space-between;
-  gap:24px;padding:0 ${preset.pad}px;background:${BRAND.dark};border-top:2px solid rgba(199,237,156,.28)}
+  gap:24px;padding:0 ${preset.pad}px;background:${BRAND.dark};border-top:2px solid ${tint(BRAND.lime, 0.28)}}
 .brand{display:flex;align-items:center;gap:16px}
 .brand span{width:52px;height:52px;border-radius:17px;background:${BRAND.lime};color:${BRAND.dark};font-size:30px;font-weight:900;
   display:inline-flex;align-items:center;justify-content:center}
 .brand strong{font-size:30px;font-weight:900;display:block;line-height:1.2}
 .brand small{font-size:20px;font-weight:400;color:${BRAND.lime};display:block}
-.step{font-size:22px;font-weight:700;color:rgba(199,237,156,.8);letter-spacing:.5px}
+.step{font-size:22px;font-weight:700;color:${tint(BRAND.lime, 0.8)};letter-spacing:.5px}
 </style></head><body>
 <div class="frame">
   <img class="shot" src="${source}" alt="">
@@ -217,6 +255,28 @@ p{font-size:${preset.body}px;font-weight:400;line-height:1.72;color:#cfe3da;marg
   </div>
 </div>
 </body></html>`;
+}
+
+/* ---------- a run manifest from loose images ---------- */
+
+/* `--in` is for the ordinary case: a handful of PNGs, no run folder. Writing the manifest next to
+ * them means the titles become editable — the build never guesses twice. */
+function writeManifest(inDir, outDir) {
+  const files = fs.readdirSync(inDir).filter((name) => /\.(png|jpe?g)$/i.test(name)).sort();
+  const manifest = path.join(outDir, "run.json");
+  if (fs.existsSync(manifest)) {
+    console.log(`using the titles already in ${path.relative(process.cwd(), manifest)}`);
+    return;
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  const shots = files.map((name, index) => ({
+    file: path.relative(outDir, path.join(inDir, name)),
+    title: `صفحهٔ ${index + 1}`,
+    body: "",
+  }));
+  shots.forEach((shot, index) => (shot.title = `صفحهٔ ${index + 1}`));
+  fs.writeFileSync(manifest, JSON.stringify({ app: "", viewport: null, scale: null, shots }, null, 2));
+  console.log(`wrote ${path.relative(process.cwd(), manifest)} — put a Persian title on each shot and run again`);
 }
 
 /* ---------- output checks ---------- */
@@ -241,6 +301,7 @@ function lint(text, where) {
     process.exit(1);
   }
 
+  if (IN_DIR && !RUN_DIR) writeManifest(IN_DIR, OUT_DIR);
   const { shots } = loadShots();
   shots.forEach((shot) => (shot.total = shots.length));
   shots.forEach((shot) => lint(`${shot.title} ${shot.body}`, `shot ${shot.index + 1}`));

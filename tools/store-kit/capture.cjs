@@ -36,6 +36,9 @@ const has = (name) => argv.includes(`--${name}`);
 
 const OUT = path.resolve(flag("out", "store-run"));
 const BASE = flag("url", "https://tasko.arounidea.com");
+const PROFILE_PATH = flag("profile", "");
+const PROFILE = PROFILE_PATH ? JSON.parse(fs.readFileSync(path.resolve(PROFILE_PATH), "utf8")) : {};
+const HOME = PROFILE.home || "https://tasko.arounidea.com";
 const VIEWPORT = {
   width: Number(flag("width", 412)),
   height: Number(flag("height", 915)),
@@ -46,7 +49,7 @@ const MAX_SHOTS = Number(flag("shots", 8));
 /* Suggested titles, in the order the store usually wants them: what the app is for, then the one
  * thing each screen does best. They are suggestions — `run.json` is a plain file and can be edited
  * before building. A screen that is not in this list still gets a title, derived from its address. */
-const TITLES = [
+const FALLBACK_TITLES = [
   ["ورود و شروع کار", "همان لحظهٔ اول: ورود معلم و مدیر به فضای کاری."],
   ["داشبورد", "کارهای امروز، آزمون‌های در جریان و میان‌برهای هر روز."],
   ["فهرست آزمون‌ها", "همهٔ آزمون‌ها با وضعیت تصحیح و نمرهٔ کلاس."],
@@ -60,6 +63,8 @@ const TITLES = [
   ["تنظیمات", "سیاست تصحیح، آستانهٔ ارجاع و تأیید الزامی معلم."],
   ["مدیریت سامانه", "حساب‌ها، مصرف سرویس و انتخاب سرویس مدل."],
 ];
+
+const TITLES = PROFILE.titles || FALLBACK_TITLES;
 
 function label(url, index) {
   const [title, body] = TITLES[index] || [`صفحهٔ ${index + 1}`, ""];
@@ -100,9 +105,9 @@ function waitForEnter(question) {
   });
 
   const page = context.pages()[0] || (await context.newPage());
-  await page.goto(BASE, { waitUntil: "domcontentloaded" }).catch(() => {});
+  await page.goto(HOME, { waitUntil: "domcontentloaded" }).catch(() => {});
 
-  console.log("\nThe browser is open on " + BASE);
+  console.log("\nThe browser is open on " + HOME);
   console.log("Log in, open the screen you want first, then come back here.");
   console.log("Every Enter press takes one screenshot.\n");
   await waitForEnter("Press Enter for screenshot 1 …");
@@ -141,7 +146,7 @@ function waitForEnter(question) {
 
   fs.writeFileSync(
     path.join(OUT, "run.json"),
-    JSON.stringify({ app: new URL(BASE).host, capturedAt: new Date().toISOString(), viewport: VIEWPORT, scale: SCALE, shots }, null, 2),
+    JSON.stringify({ app: new URL(HOME).host, capturedAt: new Date().toISOString(), viewport: VIEWPORT, scale: SCALE, shots }, null, 2),
   );
 
   console.log(`\nDone. ${shots.length} capture(s) + run.json in ${OUT}`);

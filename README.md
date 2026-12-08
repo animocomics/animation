@@ -251,8 +251,10 @@ MASTER_PLAN.fa.md        # مسترپلن محصول، امنیت و پژوهش
 
 ```sh
 npm i --no-save playwright
-node tools/store-kit/capture.cjs --out ~/Downloads/nomreh-run
-node tools/store-kit/build.cjs --run ~/Downloads/nomreh-run
+node tools/store-kit/capture.cjs --out ~/Downloads/nomreh-run                 # تسکو: --profile tools/store-kit/profiles/tasko.json
+node tools/store-kit/build.cjs  --run ~/Downloads/nomreh-run --profile tools/store-kit/profiles/nomreh.json
 ```
+
+پروفایل تسکو (نام، رنگ، نشان، تیترها) در [`tools/store-kit/profiles/tasko.json`](./tools/store-kit/profiles/tasko.json) و توضیح تحویل آن در [`tools/store-kit/TASKO.md`](./tools/store-kit/TASKO.md) است؛ با `--profile` همان دستورها برای تسکو هم اجرا می‌شوند.
 
 نمونهٔ کامل و اندازه‌گرفته در [`store-assets/demo-nomreh/`](./store-assets/demo-nomreh/) است و توضیح کامل در [`tools/store-kit/README.md`](./tools/store-kit/README.md).

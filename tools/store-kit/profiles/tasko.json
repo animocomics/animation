@@ -1,0 +1,52 @@
+{
+  "app": "تسکو",
+  "home": "https://tasko.arounidea.com",
+  "slot": { "width": 1080, "height": 1920 },
+
+  "_brand": [
+    "These four colours and the one-letter mark are the only things the kit needs from the product.",
+    "They are the same tokens the Nomreh deck uses; replace them with Tasko's own and the frames",
+    "follow. #147d6f is a teal that reads close to the screenshots above, chosen so nothing clashes",
+    "while the real palette is being confirmed."
+  ],
+  "brand": {
+    "name": "تسکو",
+    "tagline": "پلتفرم خدمات شهری",
+    "mark": "ت",
+    "dark": "#0d322d",
+    "lime": "#c7ed9c",
+    "ink": "#f3f8f6",
+    "sub": "#cfe3da"
+  },
+
+  "_titles": [
+    "Placeholders, in the order the store wants them: what the product is, then one job per screen.",
+    "They describe city services because that is what Tasko is; rewrite them to match what the",
+    "captures actually show — the build only reads the strings. Anything unverifiable ('best',",
+    "'first', 'guaranteed') is reported as a warning before the images are written."
+  ],
+  "titles": [
+    ["ورود و شروع کار", "ورود شهروند با شمارهٔ موبایل و ادامهٔ کار از همان‌جا که مانده بود."],
+    ["داشبورد", "یک نگاه به درخواست‌های جاری و کارهای امروز، بدون جست‌وجو."],
+    ["ثبت درخواست", "انتخاب نوع خدمت، شرح کوتاه و ارسال همراه با موقعیت."],
+    ["پیگیری درخواست", "وضعیت هر درخواست، از ثبت تا انجام، با تاریخ و مسئول."],
+    ["خدمات شهری", "همهٔ خدمات در یک فهرست دسته‌بندی‌شده، با جست‌وجوی سریع."],
+    ["نقشه و موقعیت", "دیدن درخواست‌ها روی نقشه و انتخاب محدوده روی همان صفحه."],
+    ["اعلان‌ها", "تغییر وضعیت، پاسخ کارشناس و یادآوری‌ها در یک جریان."],
+    ["پرداخت و صورتحساب", "مبلغ، ریز پرداخت و تاریخچهٔ صورتحساب‌ها."],
+    ["پروفایل و نشانی‌ها", "اطلاعات شهروند و نشانی‌های ذخیره‌شده برای ثبت سریع."],
+    ["پشتیبانی", "گفت‌وگو با پشتیبانی و پیگیری همان گفت‌وگو."],
+    ["تنظیمات", "اعلان‌ها، زبان و تنظیمات حساب."],
+    ["پنل مدیریت", "مدیریت درخواست‌ها، کارشناسان و گزارش‌های روزانه."]
+  ],
+
+  "_presets": [
+    "Optional per-product framing. Delete this block to use the shared defaults in build.cjs;",
+    "keep it if Tasko's screens have a taller header and the headline needs more room."
+  ],
+  "presets": {
+    "google": { "head": 540, "solid": 490, "fadeEnd": 930 },
+    "bazaar": { "head": 590, "solid": 540, "fadeEnd": 990 },
+    "myket": { "head": 500, "solid": 450, "fadeEnd": 870 }
+  }
+}

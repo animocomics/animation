@@ -10,6 +10,8 @@ captures, the titles and the three store framings are all data.
 | `capture-phone.cjs` | Unattended variant: walks a list of routes with a phone viewport and pixel ratio. |
 | `build.cjs` | Turns a run folder into 1080×1920 images for Google Play, Bazaar and Myket. |
 | `chromium.cjs` | Finds a Chromium this machine can start (Playwright → `@sparticuz/chromium`) and reports why it failed if it cannot. |
+| `profiles/` | One JSON per product: name, colours, mark, the Persian titles, optional framing tweaks. `nomreh.json` and `tasko.json` are the two in use. |
+| `TASKO.md` | The hand-over note for the Tasko listing: commands, what the titles are, what to fix first. |
 
 ## The three steps
 
@@ -19,10 +21,10 @@ npm i --no-save playwright            # or: npx playwright install chromium
 npm i --no-save playwright-core @sparticuz/chromium
 
 # 2 — capture. Log in yourself in the window that opens.
-node tools/store-kit/capture.cjs --out ~/Downloads/tasko-run
+node tools/store-kit/capture.cjs --profile tools/store-kit/profiles/tasko.json --out ~/Downloads/tasko-run
 
 # 3 — build. Three sizes of the same run, one folder per store.
-node tools/store-kit/build.cjs --run ~/Downloads/tasko-run
+node tools/store-kit/build.cjs --run ~/Downloads/tasko-run --profile tools/store-kit/profiles/tasko.json
 ```
 
 Output:
@@ -37,6 +39,14 @@ tasko-run/store-out/
 ```
 
 `--preset google` (or `bazaar`, `myket`) builds one store only, `--preset all` is the default.
+`--profile <file>` picks the product; without it the Nomreh profile is used.
+
+Already have a handful of PNGs and nothing else? Hand the folder straight to the builder — it writes
+a `run.json` next to itself, you put a title on each line, run it again:
+
+```sh
+node tools/store-kit/build.cjs --in ~/Downloads/tasko-shots --profile tools/store-kit/profiles/tasko.json
+```
 
 ## Where the text comes from
 
