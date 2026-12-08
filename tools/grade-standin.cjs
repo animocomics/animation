@@ -23,6 +23,11 @@ const http = require("node:http");
 const PORT = Number(process.env.STANDIN_PORT || 4870);
 const HOST = process.env.STANDIN_HOST || "127.0.0.1";
 const LOG = process.env.STANDIN_LOG || "";
+/* Optional: reply with only the first n questions, cut mid-JSON, to exercise the truncation path. */
+const TRUNCATE_AFTER = Number(process.env.STANDIN_TRUNCATE_AFTER || 0);
+/* Optional: how long this "model" takes to answer. A real vision model on a page takes seconds, and
+ * the deadline planner and the browser's polling both need to be tested against a slow one. */
+const DELAY_MS = Number(process.env.STANDIN_DELAY_MS || 0);
 
 /* One plausible answer per exam, generated from the prompt so the numbers are stable but not
  * identical every time: the same submission always gets the same score, which is what a test
@@ -86,6 +91,7 @@ function criteriaFor(question, earned, max) {
     return {
       criterionId: criterion.id || `criterion-${index + 1}`,
       score,
+      maxScore: points,
       note: score > 0 ? "شاهد در برگه دیده شد." : "شاهد کافی در برگه دیده نشد.",
     };
   });
@@ -140,7 +146,7 @@ function buildResult(prompt, images, exam) {
 const server = http.createServer((request, response) => {
   const chunks = [];
   request.on("data", (chunk) => chunks.push(chunk));
-  request.on("end", () => {
+  request.on("end", () => setTimeout(() => {
     const body = Buffer.concat(chunks).toString("utf8");
     if (request.method === "GET") {
       response.writeHead(200, { "content-type": "application/json" });
@@ -172,7 +178,7 @@ const server = http.createServer((request, response) => {
     }
 
     /* The prompt is a system message; the pages arrive as separate user messages. */
-    const result = isReview(prompt) ? { fixes: [] } : buildResult(prompt, images, parseExam(prompt));
+    let result = isReview(prompt) ? { fixes: [] } : buildResult(prompt, images, parseExam(prompt));
     if (LOG) {
       require("node:fs").appendFileSync(
         LOG,
@@ -185,16 +191,31 @@ const server = http.createServer((request, response) => {
         : `standin: review pass → 0 fixes`,
     );
 
+    /* Cutting the answer on purpose.
+     *
+     * This is the small-output failure the pipeline has to survive, and it is not reproducible with a
+     * stand-in that always answers in full: `STANDIN_TRUNCATE_AFTER=n` returns the first n questions
+     * and stops mid-JSON, exactly as a model does when its max_tokens runs out. The product's own
+     * salvage and continuation path then does the recovering, which is what is being tested. */
+    let content = JSON.stringify(result);
+    const cutAfter = TRUNCATE_AFTER;
+    if (cutAfter > 0 && Array.isArray(result.questions) && result.questions.length > cutAfter) {
+      const marker = '{"questionId"';
+      const parts = content.split(marker);
+      content = `${parts.slice(0, cutAfter + 1).join(marker)}${marker}"__cut":"`;
+      console.log(`standin: answer cut after ${cutAfter} question(s) on purpose`);
+    }
+
     response.writeHead(200, { "content-type": "application/json" });
     response.end(
       JSON.stringify({
         id: `standin_${Date.now()}`,
         model: "nomreh-standin",
-        choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(result) }, finish_reason: "stop" }],
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: cutAfter > 0 ? "length" : "stop" }],
         usage: { prompt_tokens: 1200 + images * 800, completion_tokens: 400, total_tokens: 1600 + images * 800 },
       }),
     );
-  });
+  }, Math.max(0, DELAY_MS)));
 });
 
 server.listen(PORT, HOST, () => {

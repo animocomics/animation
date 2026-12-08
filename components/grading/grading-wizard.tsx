@@ -74,21 +74,43 @@ function resultNeedsReview(result: GradingResult): boolean {
   return result.flags.some((flag) => flag.severity !== "info") || result.questions.some((question) => question.needsReview);
 }
 
-type GradingJobSnapshot = { status: "working" | "done" | "failed"; step?: string; result?: GradingResult; error?: string };
+type GradingJobSnapshot = { status: "working" | "done" | "failed"; step?: string; result?: GradingResult; error?: string; elapsedSeconds?: number };
 
 const GRADE_POLL_MS = 2_000;
-const GRADE_GIVE_UP_MS = 20 * 60 * 1000;
+/**
+ * When the browser stops waiting for an answer.
+ *
+ * It used to be twenty minutes flat, and a long sheet on a small model can honestly take longer than
+ * that: the plan splits it into several calls, a free tier spaces them out, and twenty minutes of
+ * polling then reported "this took too long and was abandoned" about a job that was still working.
+ * The ceiling is now generous, and the browser says how long it has been waiting, so a slow run looks
+ * slow instead of broken.
+ */
+const GRADE_GIVE_UP_MS = 45 * 60 * 1000;
+
+/**
+ * The short version of a long line from the server.
+ *
+ * A plan note is a full sentence about page groups; it belongs in the log, not in a one-line status.
+ * Cut on a word boundary so the status stays readable while the job runs.
+ */
+function shortStep(step: string): string {
+  const clean = step.replace(/\s+/g, " ").trim();
+  return clean.length <= 90 ? clean : `${clean.slice(0, 90).replace(/\s+\S*$/, "")}…`;
+}
 
 /**
  * Waits for one student's grading job.
  *
  * Each poll is a tiny request that no reverse proxy can time out, so a slow model no
  * longer arrives as a proxy error page. A dropped poll is retried: the job lives on
- * the server, not on this connection.
+ * the server, not on this connection. Slow is not stuck: while the server keeps answering, the wait
+ * is reported with the step and the elapsed seconds rather than treated as a failure.
  */
-async function pollGradingJob(jobId: string): Promise<GradingJobSnapshot> {
+async function pollGradingJob(jobId: string, onProgress?: (snapshot: GradingJobSnapshot) => void): Promise<GradingJobSnapshot> {
   const startedAt = Date.now();
   let failures = 0;
+  let lastSeen = 0;
   for (;;) {
     await new Promise((resolve) => window.setTimeout(resolve, GRADE_POLL_MS));
     if (Date.now() - startedAt > GRADE_GIVE_UP_MS) {
@@ -103,7 +125,14 @@ async function pollGradingJob(jobId: string): Promise<GradingJobSnapshot> {
       }
       failures = 0;
       const snapshot = await response.json() as GradingJobSnapshot;
-      if (snapshot.status === "working") continue;
+      if (snapshot.status === "working") {
+        /* A job whose elapsed seconds stopped moving is a job nobody is working on; one that keeps
+         * moving is merely slow. Both poll the same way, but only the second is worth telling the
+         * teacher about. */
+        lastSeen = snapshot.elapsedSeconds ?? lastSeen;
+        if (onProgress) onProgress({ ...snapshot, elapsedSeconds: lastSeen });
+        continue;
+      }
       return snapshot;
     } catch {
       failures += 1;
@@ -134,6 +163,9 @@ export function GradingWizard() {
   const [hasRun, setHasRun] = useState(false);
   const [activeIds, setActiveIds] = useState<string[]>([]);
   const [completedCount, setCompletedCount] = useState(0);
+  /* What the server says it is doing right now, and for how long: a split run makes several calls and
+   * the teacher needs to see it moving, not just spinning. */
+  const [liveStep, setLiveStep] = useState<{ step: string; seconds: number } | null>(null);
   const [runTotal, setRunTotal] = useState(0);
   const loadedExisting = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -320,6 +352,7 @@ export function GradingWizard() {
     setHasRun(false);
     setCompletedCount(0);
     setActiveIds([]);
+    setLiveStep(null);
     const processingSubmissions = draft.submissions.map((submission) => selectedIds.includes(submission.id) ? { ...submission, status: "processing" as const, error: undefined } : submission);
     const processingDraft = { ...draft, submissions: processingSubmissions, status: "grading" as const };
     setDraft(processingDraft);
@@ -366,7 +399,9 @@ export function GradingWizard() {
           // a two-minute grading run into "504" with no result at all.
           const started = await response.json() as { jobId?: string; error?: string };
           if (!response.ok || !started.jobId) throw new Error(started.error || "نتیجهٔ معتبر از سرور دریافت نشد.");
-          const finished = await pollGradingJob(started.jobId);
+          const finished = await pollGradingJob(started.jobId, (snapshot) => {
+            setLiveStep({ step: shortStep(String(snapshot.step || "")), seconds: snapshot.elapsedSeconds || 0 });
+          });
           if (finished.status === "failed" || !finished.result) throw new Error(finished.error || "نتیجهٔ معتبر از سرور دریافت نشد.");
           const result = finished.result;
           const schoolClass = classes.find((item) => item.id === draft.classId);
@@ -514,7 +549,7 @@ export function GradingWizard() {
 
             <section className="card run-submissions-card">
               <div className="card-header"><div><h3 className="card-title">صف تصحیح</h3><p className="card-subtitle">دو برگه به‌صورت هم‌زمان پردازش می‌شود؛ خطای یک برگه بقیه را متوقف نمی‌کند.</p></div>{!running && <button className="btn btn-ghost btn-sm" disabled={!eligibleSubmissions.length} onClick={() => setSelectedIds(selectedIds.length === eligibleSubmissions.length ? [] : eligibleSubmissions.map((submission) => submission.id))}>{selectedIds.length === eligibleSubmissions.length ? "لغو انتخاب همه" : "انتخاب همه"}</button>}</div>
-              {(running || hasRun) && <div className="run-progress-panel"><div><span>{running ? "در حال خواندن و ارزیابی برگه‌ها…" : failedIds.current.size ? "اجرا تمام شد؛ برخی برگه‌ها نیازمند تلاش مجدد هستند." : "همهٔ برگه‌های انتخاب‌شده پردازش شدند."}</span><strong>{faNumber(Math.min(completedCount, currentProgress))} / {faNumber(currentProgress)}</strong></div><div className="progress-track"><div className="progress-fill" style={{ width: `${currentProgress ? Math.min(100, (completedCount / currentProgress) * 100) : 0}%` }} /></div><small>این صفحه را باز نگه دارید. نتیجهٔ هر برگه بلافاصله پس از پایان ذخیره می‌شود.</small></div>}
+              {(running || hasRun) && <div className="run-progress-panel"><div><span>{running ? (liveStep?.step ? `${liveStep.step}${liveStep.seconds ? ` · ${faNumber(liveStep.seconds)} ثانیه` : ""}` : "در حال خواندن و ارزیابی برگه‌ها…") : failedIds.current.size ? "اجرا تمام شد؛ برخی برگه‌ها نیازمند تلاش مجدد هستند." : "همهٔ برگه‌های انتخاب‌شده پردازش شدند."}</span><strong>{faNumber(Math.min(completedCount, currentProgress))} / {faNumber(currentProgress)}</strong></div><div className="progress-track"><div className="progress-fill" style={{ width: `${currentProgress ? Math.min(100, (completedCount / currentProgress) * 100) : 0}%` }} /></div><small>این صفحه را باز نگه دارید. نتیجهٔ هر برگه بلافاصله پس از پایان ذخیره می‌شود. برگهٔ بزرگ روی مدل کوچک چند مرحله طول می‌کشد و همین‌جا مرحله‌به‌مرحله نشان داده می‌شود.</small></div>}
               <div className="run-queue-list">{eligibleSubmissions.map((submission) => {
                 const active = activeIds.includes(submission.id);
                 const selected = selectedIds.includes(submission.id);

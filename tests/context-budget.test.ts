@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls } from "../lib/server/context-budget";
+import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls, vendorContextWindow, type CallBudget } from "../lib/server/context-budget";
 
 /*
  * These tests exist because "any model must be able to do it" is a claim about arithmetic, and
@@ -10,12 +10,25 @@ import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls }
 
 const questions = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `q${index + 1}` }));
 
+/** A budget with the defaults, overridden per test. */
+const budget = (overrides: Partial<CallBudget>) => ({
+  inputTokens: 0,
+  outputTokens: 0,
+  imageTokens: 1200,
+  questionTokens: 260,
+  maxCalls: 12,
+  maxFilesPerCall: 0,
+  intervalMs: 0,
+  deadlineMs: 0,
+  ...overrides,
+});
+
 test("no limits configured keeps the single call the product always made", () => {
   const plan = planGradingCalls({
     promptTokens: 4000,
     fileTokens: Array.from({ length: 7 }, () => 1200),
     questions: questions(6),
-    budget: { inputTokens: 0, outputTokens: 0, imageTokens: 1200, questionTokens: 260, maxCalls: 12 },
+    budget: budget({ inputTokens: 0, outputTokens: 0 }),
   });
   assert.equal(plan.groups.length, 1);
   assert.equal(plan.oversize, false);
@@ -29,7 +42,7 @@ test("a small context window splits the pages, not the questions", () => {
     promptTokens: 3000,
     fileTokens: Array.from({ length: 7 }, () => 1200),
     questions: questions(6),
-    budget: { inputTokens: 8000, outputTokens: 0, imageTokens: 1200, questionTokens: 260, maxCalls: 12 },
+    budget: budget({ inputTokens: 8000, outputTokens: 0 }),
   });
   assert.equal(plan.groups.length, 2);
   assert.deepEqual(plan.groups.map((group) => group.files.length), [4, 3]);
@@ -44,7 +57,7 @@ test("a small output budget splits the questions, and each answer asks only for 
     promptTokens: 2000,
     fileTokens: [1200, 1200],
     questions: questions(12),
-    budget: { inputTokens: 0, outputTokens: 1300, imageTokens: 1200, questionTokens: 260, maxCalls: 12 },
+    budget: budget({ inputTokens: 0, outputTokens: 1300 }),
   });
   assert.equal(plan.groups.length, 3);
   assert.deepEqual(plan.groups.map((group) => group.questionIds.length), [5, 5, 2]);
@@ -56,7 +69,7 @@ test("both limits together multiply, and the plan refuses before it runs past th
     promptTokens: 3000,
     fileTokens: Array.from({ length: 6 }, () => 1200),
     questions: questions(12),
-    budget: { inputTokens: 6000, outputTokens: 600, imageTokens: 1200, questionTokens: 260, maxCalls: 2 },
+    budget: budget({ inputTokens: 6000, outputTokens: 600, maxCalls: 2 }),
   });
   /* Prompt 3000 plus two pages at 1200 is 5400, under the 6000 window; a third page would be 6600,
    * so the pages fall into three groups of two. The answer budget allows two questions per call,
@@ -74,7 +87,7 @@ test("a page bigger than the whole window is still sent, alone, with a note", ()
     promptTokens: 500,
     fileTokens: [20000, 1000],
     questions: questions(1),
-    budget: { inputTokens: 4000, outputTokens: 0, imageTokens: 1200, questionTokens: 260, maxCalls: 12 },
+    budget: budget({ inputTokens: 4000, outputTokens: 0 }),
   });
   assert.deepEqual(plan.groups.map((group) => group.files), [[0], [1]]);
   assert.match(plan.notes.join(" "), /به‌تنهایی/);
@@ -138,7 +151,10 @@ test("the budget reads its numbers from the environment and clamps them", () => 
     NOMREH_QUESTION_TOKENS: "200",
     NOMREH_MAX_CALLS: "4",
   } as unknown as NodeJS.ProcessEnv);
-  assert.deepEqual(budget, { inputTokens: 9000, outputTokens: 2048, imageTokens: 900, questionTokens: 200, maxCalls: 4 });
+  assert.deepEqual(
+    { inputTokens: budget.inputTokens, outputTokens: budget.outputTokens, imageTokens: budget.imageTokens, questionTokens: budget.questionTokens, maxCalls: budget.maxCalls },
+    { inputTokens: 9000, outputTokens: 2048, imageTokens: 900, questionTokens: 200, maxCalls: 4 },
+  );
   /* A wild value is clamped, not trusted: a window of a hundred million tokens would plan one call
    * for a booklet no model can hold. */
   const clamped = callBudget({ NOMREH_CALL_INPUT_TOKENS: "999999999" } as unknown as NodeJS.ProcessEnv);
@@ -149,4 +165,58 @@ test("the token estimate leans high, which is the safe direction", () => {
   /* Persian costs more tokens per character than English; 2.2 chars per token over-states. */
   assert.equal(estimateTextTokens("a".repeat(2200)), 1000);
   assert.ok(estimateTextTokens("سلام دنیا") >= 4);
+});
+
+test("with nothing configured the window comes from the vendor, not from zero", () => {
+  /* The default path used to be "one call for everything", which is the one shape a small model
+   * cannot serve. The default now asks what the vendor can hold, and an unknown vendor is assumed
+   * small rather than unbounded. */
+  assert.equal(callBudget({} as unknown as NodeJS.ProcessEnv, "gemini").inputTokens, 1_000_000);
+  assert.equal(callBudget({} as unknown as NodeJS.ProcessEnv, "kaya").inputTokens, 32_000);
+  assert.ok(vendorContextWindow("tokenrouter") <= 32_000);
+  assert.ok(vendorContextWindow("something-unknown") <= 16_000);
+});
+
+test("a provider that accepts few images per request splits the pages even with a huge window", () => {
+  /* The 400 that looks like a broken model: four pages fit the window easily, the gateway accepts
+   * two images per request. */
+  const plan = planGradingCalls({
+    promptTokens: 2000,
+    fileTokens: [1200, 1200, 1200, 1200, 1200],
+    questions: questions(2),
+    budget: budget({ inputTokens: 100000, maxFilesPerCall: 2 }),
+  });
+  assert.deepEqual(plan.groups.map((group) => group.files.length), [2, 2, 1]);
+  assert.match(plan.notes.join(" "), /حداکثر 2 تصویر/);
+});
+
+test("a deadline keeps the calls that fit and names the questions left unanswered", () => {
+  /* Six questions at two per call is three calls; at 100 s each that is five minutes, and the
+   * operator allowed four. The result must say which questions it never reached instead of
+   * returning a score that silently omits them. */
+  const plan = planGradingCalls({
+    promptTokens: 2000,
+    fileTokens: [1200, 1200],
+    questions: questions(6),
+    budget: budget({ outputTokens: 520, deadlineMs: 240_000 }),
+    callSeconds: 100,
+  });
+  assert.equal(plan.groups.length, 2);
+  assert.deepEqual(plan.uncovered, ["q5", "q6"]);
+  assert.equal(plan.oversize, false);
+  assert.match(plan.notes.join(" "), /بی‌نتیجه/);
+});
+
+test("the deadline never trims the plan to nothing", () => {
+  /* A run too slow for its own deadline still makes one call: a result about part of the sheet is
+   * worth more than a timeout, as long as the rest is reported. */
+  const plan = planGradingCalls({
+    promptTokens: 2000,
+    fileTokens: [1200, 1200],
+    questions: questions(8),
+    budget: budget({ outputTokens: 520, deadlineMs: 30_000 }),
+    callSeconds: 100,
+  });
+  assert.equal(plan.groups.length, 1);
+  assert.equal(plan.uncovered.length, 6);
 });

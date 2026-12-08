@@ -64,7 +64,7 @@ const criterionResultSchema = z.object({
   note: z.string(),
 });
 
-const questionResultSchema = z.object({
+export const questionResultSchema = z.object({
   questionId: z.string(),
   transcript: z.string(),
   extractedAnswer: z.string(),

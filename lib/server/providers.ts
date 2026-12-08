@@ -1,4 +1,4 @@
-import { gradingJsonSchema, modelResultSchema, type ModelResult } from "./grading-schema";
+import { gradingJsonSchema, modelResultSchema, questionResultSchema, type ModelResult } from "./grading-schema";
 import { ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS, answerKeyImportJsonSchema, answerKeyImportResultSchema, type AnswerKeyImportResult } from "./answer-key-import-schema";
 import { QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, questionImportJsonSchema, questionImportResultSchema, salvageQuestionImport, type QuestionImportResult } from "./question-import-schema";
 import type { GradeApiRequest, ProviderId } from "../types";
@@ -46,6 +46,115 @@ interface ProviderCallInput {
 interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult> {
   result: T;
   usage: { inputTokens: number; outputTokens: number };
+  /**
+   * Set when the model ran out of output budget mid-answer and the JSON was salvaged question by
+   * question. The unanswered ones are simply absent, which the caller must treat as "not graded",
+   * never as zero.
+   */
+  truncated?: { savedQuestions: number };
+}
+
+/**
+ * Reads a grading answer the model never finished.
+ *
+ * A small output budget cuts the JSON mid-object — the failure looks identical to a broken model,
+ * and the usual handling (throw, try again, try another model) spends money to fail the same way.
+ * Every completed question in it is still a real answer about a real page, so they are kept and the
+ * cut is reported. The caller then knows exactly which questions are missing and asks for those
+ * only, which is the one thing a truncated answer is still good for.
+ *
+ * The brace scan respects strings and escapes, so a Persian rationale containing `}` cannot end the
+ * object early.
+ */
+export function salvageGradingAnswer(text: string): { result: ModelResult; saved: number } | null {
+  /* An intact answer is not salvaged: the caller only reaches this after a failed parse, and a
+   * function that "rescues" valid JSON would hide a real shape error behind a partial result. */
+  try {
+    JSON.parse(text);
+    return null;
+  } catch {
+    // Cut, which is the only case worth rescuing.
+  }
+  const key = /"questions"\s*:\s*\[/.exec(text);
+  if (!key) return null;
+  const start = key.index + key[0].length;
+  const items: unknown[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let itemStart = -1;
+  for (let at = start; at < text.length; at += 1) {
+    const ch = text[at];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) itemStart = at;
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0 && itemStart >= 0) {
+        try {
+          items.push(JSON.parse(text.slice(itemStart, at + 1)));
+        } catch {
+          // One damaged object must not cost the whole answer; the others are still readable.
+        }
+        itemStart = -1;
+      }
+      continue;
+    }
+    if (ch === "]" && depth === 0) break;
+  }
+  if (!items.length) return null;
+  /* The envelope around the questions is shorter than the questions themselves and usually arrives
+   * whole, so it is re-read rather than invented: identity, confidence and summary come from the
+   * model or not at all. A truncated envelope yields empty strings, which the normaliser already
+   * treats as "not read". */
+  const head = text.slice(0, key.index);
+  const envelope = (field: string): unknown => {
+    const pattern = new RegExp(`"${field}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|[-0-9.]+|true|false)`);
+    const found = pattern.exec(head);
+    if (!found) return undefined;
+    try {
+      return JSON.parse(found[1]);
+    } catch {
+      return undefined;
+    }
+  };
+  const textField = (field: string): string => (typeof envelope(field) === "string" ? (envelope(field) as string) : "");
+  const numberField = (field: string, fallback: number): number => (typeof envelope(field) === "number" ? (envelope(field) as number) : fallback);
+  /* Each question is validated on its own: one object that arrived damaged should cost that question,
+   * not the nine that are intact. */
+  const questions = items
+    .filter((item) => item !== null && typeof item === "object" && "questionId" in item)
+    .flatMap((item) => {
+      const one = questionResultSchema.safeParse(item);
+      return one.success ? [one.data] : [];
+    });
+  if (!questions.length) return null;
+  const parsed = modelResultSchema.safeParse({
+    detectedStudentName: textField("detectedStudentName"),
+    detectedStudentCode: textField("detectedStudentCode"),
+    detectedClassName: textField("detectedClassName"),
+    identityConfidence: numberField("identityConfidence", 0),
+    summary: textField("summary"),
+    strengths: [],
+    improvements: [],
+    overallConfidence: numberField("overallConfidence", 0),
+    questions,
+    flags: [],
+  });
+  if (!parsed.success) return null;
+  return { result: parsed.data, saved: parsed.data.questions.length };
 }
 
 export class ProviderError extends Error {
@@ -569,6 +678,14 @@ function parseProviderResult(input: ProviderCallInput, value: string): ModelResu
     if (input.task === "answer-key-import") return answerKeyImportResultSchema.parse(parsed);
     return modelResultSchema.parse(parsed);
   } catch {
+    if (!isImportTask(input.task)) {
+      /* A grading answer that is cut rather than malformed: keep the questions it did finish. */
+      const salvaged = salvageGradingAnswer(value);
+      if (salvaged) {
+        console.log(`grading answer truncated: ${salvaged.saved} question(s) survived`);
+        return salvaged.result;
+      }
+    }
     throw new ProviderError(isImportTask(input.task) ? "ساختار پیش‌نویس مدل کامل نیست؛ هیچ سؤال یا کلیدی ذخیره نشد. فایل واضح‌تر یا مدل دیگری امتحان کنید." : "ساختار نتیجهٔ مدل کامل نیست. نتیجه ذخیره نشد تا نمرهٔ اشتباه ثبت نشود؛ دوباره تلاش کنید.", 502);
   }
 }
@@ -1419,25 +1536,43 @@ export function callProvider(input: ProviderCallInput): Promise<ProviderCallResu
  * asks four at a time and merges the answers. Without it, the prompt asks for everything, exactly
  * as before.
  */
-export function buildGradingPrompt(request: GradeApiRequest, previousResult?: ModelResult, only?: string[]): string {
+export function buildGradingPrompt(
+  request: GradeApiRequest,
+  previousResult?: ModelResult,
+  only?: string[],
+  /* "audit" is a second, independent look at the same draft; "continue" is the rest of a sheet the
+   * same model was already reading. They take the same draft and must not read like each other:
+   * telling a model to "audit its own first draft" when it is being asked to finish reading the
+   * remaining questions makes it re-judge the work instead of doing it.
+   *
+   * `settledQuestions` is what the continuation must not ask again: the model has a short answer
+   * budget, and the questions it already answered would be spent on writing them out twice. */
+  mode: "audit" | "continue" = "audit",
+  settledQuestions?: string[],
+): string {
   const wanted = only && only.length ? new Set(only) : null;
+  const settled = settledQuestions && settledQuestions.length ? new Set(settledQuestions) : null;
   const examForPrompt = {
     ...request.exam,
     questions: request.exam.questions
       .filter((question) => !wanted || wanted.has(question.id))
+      .filter((question) => !settled || !settled.has(question.id))
       .map((question) => ({
         ...question,
         // Student identity is never part of the scoring rationale.
       })),
   };
-  return `${previousResult ? "ممیزی مستقل دوم:\nنتیجهٔ اول فقط یک پیش‌نویس است. آن را بدون تعصب و با مراجعهٔ دوباره به تصویر بررسی کن؛ در صورت خطا اصلاحش کن. هشدار واقعی را حذف نکن مگر اینکه با شاهد روشن حل شده باشد.\n" : "تصحیح اولیه:\n"}
+  const continuing = Boolean(previousResult) && mode === "continue";
+  return `${previousResult && !continuing ? "ممیزی مستقل دوم:\nنتیجهٔ اول فقط یک پیش‌نویس است. آن را بدون تعصب و با مراجعهٔ دوباره به تصویر بررسی کن؛ در صورت خطا اصلاحش کن. هشدار واقعی را حذف نکن مگر اینکه با شاهد روشن حل شده باشد.\n" : previousResult ? "ادامهٔ تصحیح:\nاین برگه در چند مرحله خوانده می‌شود چون مدل انتخاب‌شده نمی‌تواند همهٔ سؤال‌ها را در یک پاسخ جا بدهد.\n" : "تصحیح اولیه:\n"}
 آزمون و بارم:
 ${JSON.stringify(examForPrompt)}
 
 ${request.exam.settings.anonymize ? "فهرست هویت به‌عنوان راهنما ارسال نشده است؛ نام و کد را فقط از مدرک روی برگه استخراج کن و هرگز در ارزیابی علمی دخالت نده." : `نام ثبت‌شدهٔ دانش‌آموز فقط برای تطبیق و به‌عنوان راهنماست، نه مدرک هویت: ${request.student.name}. اگر روی برگه متفاوت است هشدار ambiguous بده؛ نام و کد تشخیصی را فقط مطابق مدرک روی برگه گزارش کن.`}
 
-${previousResult ? `پیش‌نویس اول برای ممیزی:\n${JSON.stringify(previousResult)}\n` : ""}
-${wanted
-    ? `این درخواست بخشی از یک تصحیح است: فقط برای ${examForPrompt.questions.length} سؤال فهرست‌شده نتیجه بده و بقیه را کنار بگذار. فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند.`
-    : "فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند. نتیجهٔ کامل همهٔ سؤال‌ها را برگردان."}`;
+${previousResult && mode === "audit" ? `${continuing ? "پاسخ‌های تا اینجا (برای اینکه تکرار نشوند):" : "پیش‌نویس اول برای ممیزی:"}\n${JSON.stringify(previousResult)}\n` : ""}
+${settled?.size
+    ? `این ادامهٔ همان تصحیح است: ${settled.size} سؤال قبلاً پاسخ داده شده و از این فهرست حذف شده است. فقط برای ${examForPrompt.questions.length} سؤال باقی‌مانده نتیجه بده؛ نمرهٔ همین‌ها را از نو بگیر و بقیه را تکرار نکن. فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند.`
+    : wanted
+      ? `این درخواست بخشی از یک تصحیح است: فقط برای ${examForPrompt.questions.length} سؤال فهرست‌شده نتیجه بده و بقیه را کنار بگذار. فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند.`
+      : "فایل‌های پیوست فقط متعلق به همین دانش‌آموز هستند. نتیجهٔ کامل همهٔ سؤال‌ها را برگردان."}`;
 }

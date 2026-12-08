@@ -10,7 +10,7 @@ import { mergeVerifiedResult, normalizeGradingResult } from "@/lib/server/normal
 import { prepareProviderFiles } from "@/lib/server/pdf-vision";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { providerByteLimit as providerSizeLimit } from "@/lib/server/provider-traits";
-import { buildGradingPrompt, callProvider, ProviderError } from "@/lib/server/providers";
+import { buildGradingPrompt, callProvider, ProviderError, salvageGradingAnswer } from "@/lib/server/providers";
 import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls } from "@/lib/server/context-budget";
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib/types";
@@ -131,7 +131,7 @@ async function callStandin(
   baseUrl: string,
   prompt: string,
   files: { name: string; type: string; data: string }[],
-): Promise<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number } }> {
+): Promise<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number }; truncated?: { savedQuestions: number } }> {
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer standin" },
@@ -154,12 +154,45 @@ async function callStandin(
   try {
     parsed = JSON.parse(content);
   } catch {
-    throw new ProviderError("stand-in answered with something that is not JSON", 502);
+    /* A stand-in asked to cut its answer is how the truncation path is tested without a vendor: the
+     * salvage is the product's own, not a special case for the test. */
+    const salvaged = salvageGradingAnswer(content);
+    if (!salvaged) throw new ProviderError(`stand-in answered with something that is not JSON (${content.length} chars)`, 502);
+    return {
+      result: salvaged.result,
+      usage: { inputTokens: payload.usage?.prompt_tokens ?? 0, outputTokens: payload.usage?.completion_tokens ?? 0 },
+      truncated: { savedQuestions: salvaged.saved },
+    };
   }
   return {
     result: parsed as Parameters<typeof normalizeGradingResult>[0],
     usage: { inputTokens: payload.usage?.prompt_tokens ?? 0, outputTokens: payload.usage?.completion_tokens ?? 0 },
   };
+}
+
+/**
+ * How long the last grading call took, in seconds.
+ *
+ * Kept on the process, not in the request, because it is a measurement of *this host talking to this
+ * vendor* and it stays true across sheets. It is only used to predict whether a planned run fits the
+ * operator's wall clock; with no measurement yet the plan does not trim anything, which is the safe
+ * direction — a run that has never happened cannot be known to be too slow.
+ */
+const timingGlobal = globalThis as typeof globalThis & { __nomrehCallSeconds?: number };
+function lastCallSeconds(): number {
+  return timingGlobal.__nomrehCallSeconds && timingGlobal.__nomrehCallSeconds > 0 ? timingGlobal.__nomrehCallSeconds : 0;
+}
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let at = 0; at < Math.max(1, size) && at < items.length; at += Math.max(1, size)) out.push(items.slice(at, at + Math.max(1, size)));
+  return out;
+}
+
+function noteCallSeconds(seconds: number): void {
+  if (!Number.isFinite(seconds) || seconds <= 0) return;
+  /* A slow average would trim every future run; recent behaviour is the better predictor. */
+  const previous = lastCallSeconds();
+  timingGlobal.__nomrehCallSeconds = previous ? Math.round((previous * 0.6 + seconds * 0.4) * 10) / 10 : seconds;
 }
 
 export async function POST(request: Request) {
@@ -297,14 +330,18 @@ export async function POST(request: Request) {
      * other questions, which is what makes the merge safe. With no limits configured this is exactly
      * one call, as before.
      */
-    const budget = callBudget();
+    const budget = callBudget(process.env, config.provider);
     const basePrompt = buildGradingPrompt(input);
     const promptTokens = estimateTextTokens(basePrompt);
+    /* How long one call has taken so far, for the deadline arithmetic: an unknown duration must not
+     * be guessed, so the first run simply has no prediction and the plan does not trim. */
+    const callSeconds = lastCallSeconds();
     const plan = planGradingCalls({
       promptTokens,
       fileTokens: providerFiles.map(() => budget.imageTokens),
       questions: input.exam.questions,
       budget,
+      callSeconds,
     });
     if (plan.oversize) throw new ProviderError(plan.notes[plan.notes.length - 1], 413);
     for (const note of plan.notes) console.log(`grade plan: ${note}`);
@@ -312,46 +349,181 @@ export async function POST(request: Request) {
     if (plan.groups.length === 1) setImportStep(startedGrade.job.id, "در حال خواندن برگهٔ دانش‌آموز");
     else setImportStep(startedGrade.job.id, `در حال خواندن برگه در ${plan.groups.length} مرحله (مدل کوچک‌تر از برگه است)`);
 
-    let firstResult: Parameters<typeof normalizeGradingResult>[0] | null = null;
     /* The same results the normaliser saw, kept for the second pass: `mergeVerifiedResult` compares
      * raw model answers, and giving it normalised ones would compare two different shapes. */
     const rawResults: Array<Parameters<typeof mergeVerifiedResult>[0]> = [];
-    const calls: Array<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number } }> = [];
-    for (const [index, group] of plan.groups.entries()) {
-      if (plan.groups.length > 1) {
-        setImportStep(startedGrade.job.id, `در حال خواندن بخش ${index + 1} از ${plan.groups.length}`);
-      }
+    /*
+     * One call to the model, timed, throttled and made to fit the answer budget.
+     *
+     * The three things this adds are the three ways a planned run fails on a real vendor:
+     *
+     *  - an answer cut off by the output limit comes back missing its last questions, and asking
+     *    again for all of them is how a small model is asked to fail twice. `truncated` says so, and
+     *    the missing questions are asked for once more, with the answers so far attached;
+     *  - a free tier answers 429 to a burst, so the calls are spaced by `intervalMs`;
+     *  - the run is timed, so the operator's own wall clock can shape the plan instead of a proxy
+     *    killing the request in the middle of it.
+     */
+    const ask = async (
+      group: { files: number[]; questionIds: string[] },
+      previous?: Parameters<typeof normalizeGradingResult>[0] | null,
+      options: { mode?: "audit" | "continue"; settled?: string[] } = {},
+    ) => {
       const files = group.files.map((fileIndex) => providerFiles[fileIndex]);
-      const prompt = group.questionIds.length === input.exam.questions.length
+      const whole = group.questionIds.length === input.exam.questions.length && !previous;
+      const prompt = whole
         ? buildGradingPrompt(input)
-        : buildGradingPrompt(input, undefined, group.questionIds);
+        : previous
+          ? buildGradingPrompt(input, previous as Parameters<typeof buildGradingPrompt>[1], group.questionIds, options.mode ?? "audit", options.settled)
+          : buildGradingPrompt(input, undefined, group.questionIds);
+      const startedAt = Date.now();
       const call = GRADING_STANDIN
         ? await callStandin(GRADING_STANDIN, prompt, files)
         : await callProvider({ ...config, prompt, files });
+      noteCallSeconds((Date.now() - startedAt) / 1000);
       usage.inputTokens += call.usage.inputTokens;
       usage.outputTokens += call.usage.outputTokens;
+      return call;
+    };
+
+    const calls: Array<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number } }> = [];
+    /* Which questions each call was actually asked. A call is graded against its own scope, never
+     * against the whole sheet: the normaliser flags a question that is missing from an answer, and a
+     * split call is missing every question it was not asked — nine "the model returned nothing" flags
+     * for nine questions that were each answered by a different call. */
+    const callScopes: string[][] = [];
+    /* Questions already answered, and the answers, for the sequential continuation. A cut answer is
+     * continued with the page it was cut on, not with the whole sheet. */
+    type RawQuestion = Parameters<typeof normalizeGradingResult>[0]["questions"][number];
+    const answered = new Map<string, RawQuestion>();
+    let partial: Parameters<typeof normalizeGradingResult>[0] | null = null;
+    const collect = (result: Parameters<typeof normalizeGradingResult>[0]) => {
+      for (const question of result.questions) {
+        if (!question.transcript.trim()) continue;
+        const existing = answered.get(question.questionId);
+        if (!existing || question.confidence > existing.confidence) answered.set(question.questionId, question);
+      }
+      partial = { ...result, questions: [...answered.values()] };
+    };
+    let lastGroup: number | null = null;
+    /* Which call starts each group's answers, so the audit can find that group's whole draft even
+     * when the first pass needed a continuation call. */
+    const groupStarts: number[] = [];
+    for (const [index, group] of plan.groups.entries()) {
+      if (plan.groups.length > 1) {
+        setImportStep(startedGrade.job.id, `در حال خواندن بخش ${index + 1} از ${plan.groups.length}`);
+        if (budget.intervalMs > 0 && lastGroup === index - 1 && index > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
+      }
+      lastGroup = index;
+      groupStarts[index] = calls.length;
+      const call = await ask(group, partial, { mode: "continue", settled: [...answered.keys()] });
       calls.push(call);
+      callScopes.push(group.questionIds);
       rawResults.push(call.result);
-      if (!firstResult) firstResult = call.result;
+      collect(call.result);
+    }
+
+    /*
+     * A cut answer is finished, one question group at a time.
+     *
+     * The output budget is per call, and a model that cannot fit nine questions in one answer still
+     * answers three well — asking it for all nine again would fail the same way and cost the same
+     * money. So the questions it did not reach are grouped by the same budget and asked for in as
+     * many calls as that takes, each one told what has already been answered. This is the whole
+     * difference between a small output budget being usable and being fatal.
+     *
+     * Bounded, deliberately: the run may not grow past the call cap already agreed, and every
+     * question that is still unanswered when the allowance runs out is named for the teacher.
+     */
+    const truncatedQuestions = new Set<string>();
+    const allowance = Math.max(0, budget.maxCalls - calls.length);
+    if (budget.outputTokens > 0 && allowance > 0) {
+      const perCall = Math.max(1, Math.floor(budget.outputTokens / Math.max(1, budget.questionTokens)));
+      for (const [index, group] of plan.groups.entries()) {
+        const to = index + 1 < plan.groups.length ? groupStarts[index + 1] : rawResults.length;
+        const reached = new Set(rawResults.slice(groupStarts[index] || 0, to).flatMap((result) => result.questions.map((question) => question.questionId)));
+        const missing = group.questionIds.filter((id) => !reached.has(id));
+        if (!missing.length) continue;
+        for (const questionId of missing) truncatedQuestions.add(questionId);
+        for (const part of chunk(missing, perCall)) {
+          if (calls.length >= budget.maxCalls) break;
+          setImportStep(startedGrade.job.id, `پاسخ مدل بریده شد؛ ${missing.length} سؤال باقی‌مانده در ${Math.ceil(missing.length / perCall)} مرحله پرسیده می‌شود`);
+          if (budget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
+          const followUp = await ask({ files: group.files, questionIds: part }, partial, {
+            mode: "continue",
+            settled: [...new Set([...reached, ...answered.keys()])],
+          });
+          calls.push(followUp);
+          callScopes.push(part);
+          rawResults.push(followUp.result);
+          collect(followUp.result);
+          for (const question of followUp.result.questions) if (question.transcript.trim()) truncatedQuestions.delete(question.questionId);
+        }
+      }
     }
 
     /* Normalise each answer against the same request, then merge. Normalising first means a partial
      * call cannot quietly zero the questions it did not answer: it never sees them. A question that
      * appears in two answers (a page split) is merged by evidence, and a genuine disagreement becomes
      * a flag rather than a silent choice. */
-    const normalised = calls.map((call) =>
-      normalizeGradingResult(call.result, input, config.provider, config.model, call.usage),
-    );
+    const normalised = calls.map((call, index) => {
+      const scope = new Set(callScopes[index] || input.exam.questions.map((question) => question.id));
+      /* `passScore: 0` because a part-sheet's total is not the sheet's total: a call that answered two
+       * of nine questions could land near the pass mark by arithmetic alone and raise a
+       * grade-boundary warning about a number nobody computed. The boundary is checked once, after
+       * the merge, against the real total. */
+      const narrowed: GradeApiRequest = {
+        ...input,
+        exam: { ...input.exam, passScore: 0, questions: input.exam.questions.filter((question) => scope.has(question.id)) },
+      };
+      return normalizeGradingResult(call.result, narrowed, config.provider, config.model, call.usage);
+    });
     const mergeNotes: string[] = [];
     let normalized = mergeGradingResults(normalised, (questionId, kept, dropped) => {
       mergeNotes.push(`در دو تماس، نمرهٔ سؤال ${questionId} یکسان نبود (${kept} و ${dropped}) و ثابت نگه داشته شد؛ نیازمند بررسی معلم است.`);
     });
+    /* The merged result is about the whole sheet again: the parts were narrowed to each call's own
+     * questions, so the total has to be stated over the exam's own maximum. */
+    {
+      const maxScore = Math.round(input.exam.questions.reduce((sum, question) => sum + question.maxScore, 0) * 100) / 100;
+      const nearPass = input.exam.passScore > 0 && Math.abs(normalized.totalScore - input.exam.passScore) <= 0.5;
+      normalized = {
+        ...normalized,
+        maxScore,
+        percentage: maxScore ? Math.round((normalized.totalScore / maxScore) * 1000) / 10 : 0,
+        flags: nearPass && !normalized.flags.some((flag) => flag.type === "grade_boundary")
+          ? [{
+            id: `flag_${randomUUID()}`,
+            type: "grade_boundary" as const,
+            severity: "warning" as const,
+            message: "نمرهٔ کل نزدیک مرز قبولی است؛ پیش از نهایی‌کردن برگه را بازبینی کنید.",
+          }, ...normalized.flags]
+          : normalized.flags,
+      };
+    }
     /* A merged run describes the whole sheet, not the first call: the model's own summary covered
      * only the questions and pages that call saw. */
     if (calls.length > 1) {
       normalized = {
         ...normalized,
         summary: `${normalized.summary} (این برگه بزرگ‌تر از یک تماس بود؛ در ${calls.length} مرحله خوانده و یکجا جمع شد.)`,
+      };
+    }
+    if (truncatedQuestions.size) {
+      const numbers = [...truncatedQuestions]
+        .map((id) => input!.exam.questions.find((question) => question.id === id)?.number)
+        .filter((number): number is number => typeof number === "number");
+      normalized = {
+        ...normalized,
+        flags: [
+          {
+            id: `flag_${randomUUID()}`,
+            type: "other" as const,
+            severity: "critical" as const,
+            message: `پاسخ مدل برای ${truncatedQuestions.size} سؤال (${numbers.slice(0, 8).join("، ")}${numbers.length > 8 ? " و بقیه" : ""}) حتی با پرسیدن دوباره کامل نشد؛ سقف پاسخ مدل از این بیشتر اجازه نمی‌دهد. نمرهٔ آن‌ها صفر ثبت شده ولی صفر واقعی نیست — سقف پاسخ مدل را در تنظیمات اتصال بالا ببرید یا مدلی با سقف بالاتر انتخاب کنید.`,
+          },
+          ...normalized.flags,
+        ],
       };
     }
     if (mergeNotes.length) {
@@ -368,7 +540,42 @@ export async function POST(request: Request) {
         ],
       };
     }
+    /*
+     * Questions the plan could not reach, said out loud.
+     *
+     * A deadline can end the run before every group is done, and the normaliser gives an unanswered
+     * question a zero. Left alone that is a wrong mark presented as a mark: a student who wrote a
+     * correct answer to question nine gets zero for it because the operator's time ran out. The flag
+     * makes it the teacher's job to finish it, and the zero is never final.
+     */
+    if (plan.uncovered.length) {
+      const numbers = plan.uncovered
+        .map((id) => input!.exam.questions.find((question) => question.id === id)?.number)
+        .filter((number): number is number => typeof number === "number");
+      normalized = {
+        ...normalized,
+        flags: [
+          {
+            id: `flag_${randomUUID()}`,
+            type: "other" as const,
+            severity: "critical" as const,
+            message: `${plan.uncovered.length} سؤال در این اجرا تصحیح نشد (${numbers.slice(0, 8).join("، ")}${numbers.length > 8 ? " و بقیه" : ""}) چون اجرا به سقف زمانی رسید. نمرهٔ آن‌ها صفر ثبت شده ولی صفر واقعی نیست؛ همان برگه را با مدلی با پنجرهٔ بزرگ‌تر یا دستهٔ کوچک‌تر دوباره بفرستید یا همان سؤال‌ها را دستی بررسی کنید.`,
+          },
+          ...normalized.flags,
+        ],
+      };
+    }
     if (qualityFlags.length) normalized = { ...normalized, flags: [...qualityFlags, ...normalized.flags] };
+
+    /*
+     * The first pass's own notes, kept so the audit cannot delete them.
+     *
+     * The audit re-normalises a merged draft, and a flag is only as alive as the question it is
+     * attached to: a merge can replace a question object, and the note explaining the split or the
+     * disagreement goes with it. Those notes are about the *run*, not about one question, so they are
+     * re-attached after the audit and never regenerated from the audit's own view.
+     */
+    const runNotes = normalized.flags.filter((flag) => flag.severity !== "info").map((flag) => ({ ...flag }));
 
     const shouldVerify = input.exam.settings.gradingMode === "precise"
       ? normalized.flags.length > 0 || normalized.questions.some((question) => question.needsReview)
@@ -382,34 +589,88 @@ export async function POST(request: Request) {
         /* The audit follows the same plan as the first pass: the same groups, the same pages, the
          * same subset of questions. A second pass that asked for more than the first could not fit
          * on the model that needed splitting in the first place. */
+        /* The audit asks about the same groups, and a group that needed a continuation in the first
+         * pass is audited with everything that pass answered: re-splitting here would audit an answer
+         * that is not the answer being checked. */
         const auditResults: Array<Parameters<typeof mergeVerifiedResult>[0]> = [];
         for (const [index, group] of plan.groups.entries()) {
           if (plan.groups.length > 1) setImportStep(startedGrade.job.id, `بازبینی دوم، بخش ${index + 1} از ${plan.groups.length}`);
-          const files = group.files.map((fileIndex) => providerFiles[fileIndex]);
-          const prompt = group.questionIds.length === input.exam.questions.length
-            ? buildGradingPrompt(input, rawResults[index])
-            : buildGradingPrompt(input, rawResults[index], group.questionIds);
-          const call = GRADING_STANDIN
-            ? await callStandin(GRADING_STANDIN, prompt, files)
-            : await callProvider({ ...config, prompt, files });
-          usage.inputTokens += call.usage.inputTokens;
-          usage.outputTokens += call.usage.outputTokens;
+          if (index > 0 && budget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
+          const from = groupStarts[index];
+          const to = index + 1 < plan.groups.length ? groupStarts[index + 1] : rawResults.length;
+          const answeredHere = new Map<string, RawQuestion>();
+          for (const result of rawResults.slice(from, to)) {
+            for (const question of result.questions) {
+              if (!question.transcript.trim()) continue;
+              const existing = answeredHere.get(question.questionId);
+              if (!existing || question.confidence > existing.confidence) answeredHere.set(question.questionId, question);
+            }
+          }
+          const draftOf = { ...rawResults[from], questions: [...answeredHere.values()] };
+          /*
+           * The audit is asked about the questions that group actually answered, not about the
+           * group's whole planned list. A group whose tail was dropped for time never saw those
+           * questions; asking the audit about them is how an "unanswered" verdict, produced by the
+           * audit's own blind spot, replaced a real first-pass answer.
+           */
+          const auditGroup = { files: group.files, questionIds: [...answeredHere.keys()] };
+          if (!auditGroup.questionIds.length) continue;
+          const call = await ask(auditGroup, draftOf as Parameters<typeof normalizeGradingResult>[0]);
           auditResults.push(call.result);
         }
-        /* The audit is merged per group with its own first draft, then the groups are joined. */
-        let merged = mergeVerifiedResult(rawResults[0], auditResults[0]);
-        for (let index = 1; index < plan.groups.length; index += 1) {
-          const part = mergeVerifiedResult(rawResults[index], auditResults[index]);
-          merged = {
-            ...merged,
-            questions: [...merged.questions, ...part.questions],
-            flags: [...merged.flags, ...part.flags],
-          };
+        /*
+         * The audit's answer, merged question by question, never wholesale.
+         *
+         * `mergeVerifiedResult` returns the whole audit result, including its own `questions` array —
+         * and that array only contains the questions the audit was shown. Starting the join from the
+         * first group therefore lost every later group's questions, which the final normalisation
+         * then reported as "the model returned nothing" for eight questions that were answered.
+         *
+         * So the base is the **whole** first pass, deduplicated by question id, and each audit answer
+         * is laid over it. A blank audit answer never replaces a real first-pass answer, and a
+         * question nobody re-read keeps what the first pass said about it.
+         */
+        const answered = (value: { transcript?: string }) => Boolean(String(value.transcript || "").trim());
+        const baseById = new Map<string, RawQuestion>();
+        for (const result of rawResults) {
+          for (const question of result.questions) {
+            const existing = baseById.get(question.questionId);
+            if (!existing) {
+              baseById.set(question.questionId, question);
+              continue;
+            }
+            if (!answered(existing) && answered(question)) baseById.set(question.questionId, question);
+            else if (question.confidence > existing.confidence) baseById.set(question.questionId, question);
+          }
         }
+        for (const audit of auditResults) {
+          /* An audit only speaks about the questions it was asked; anything else in its answer is a
+           * verdict on a page it was not shown. What matters here is the opposite direction: a
+           * question the audit leaves out keeps the first pass's answer, it does not become empty. */
+          for (const question of audit.questions) {
+            const existing = baseById.get(question.questionId);
+            if (!existing) continue;
+            if (answered(existing) && !answered(question)) continue;
+            baseById.set(question.questionId, question);
+          }
+        }
+        const dedupedFlags = [...rawResults.flatMap((result) => result.flags), ...auditResults.flatMap((result) => result.flags)]
+          .filter((flag, index, all) => all.findIndex((candidate) => candidate.type === flag.type && candidate.questionId === flag.questionId && candidate.page === flag.page) === index);
+        const merged: Parameters<typeof mergeVerifiedResult>[0] = {
+          ...rawResults[0],
+          questions: [...baseById.values()],
+          flags: dedupedFlags,
+        };
         const verified = normalizeGradingResult(merged, input, config.provider, config.model, usage, "verified");
         const changed = verified.totalScore !== normalized.totalScore || verified.questions.some((question, index) => question.score !== normalized.questions[index]?.score);
         verified.verification = changed ? "corrected" : "verified";
         normalized = verified;
+        /* What the run itself said — a cut plan, a disagreeing merge, an unread question — survives
+         * the audit. Otherwise the second pass is how a warning disappears from a sheet that deserved
+         * it. */
+        const present = new Set(normalized.flags.map((flag) => flag.message));
+        const missing = runNotes.filter((flag) => !present.has(flag.message));
+        if (missing.length) normalized = { ...normalized, flags: [...missing, ...normalized.flags] };
       } catch (error) {
         normalized = {
           ...normalized,
