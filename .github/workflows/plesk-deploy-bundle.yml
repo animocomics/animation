@@ -1,8 +1,15 @@
 name: Attach deploy bundle to release
 on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - .github/workflows/plesk-deploy-bundle.yml
   workflow_dispatch:
     inputs:
       tag: { description: "release tag", required: true, default: "nomreh-deploy" }
+env:
+  TAG: nomreh-deploy
 permissions:
   contents: write
 jobs:
@@ -22,5 +29,6 @@ jobs:
           ZIP=$(ls -1 ../nomreh-deploy-*.zip 2>/dev/null | head -1 || ls -1 nomreh-deploy-*.zip | head -1)
           echo "bundle: $ZIP"
           sha256sum "$ZIP" | tee "$ZIP.sha256"
-          gh release view "${{ inputs.tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.tag }}" --title "نمره — بستهٔ آمادهٔ نصب روی Plesk" --notes "Bundle prepared by CI: extract, npm run prepare:plesk, npm run start:plesk."
-          gh release upload "${{ inputs.tag }}" "$ZIP" "$ZIP.sha256" --clobber
+          TAG="${{ inputs.tag }}"; TAG="${TAG:-nomreh-deploy}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "نمره — بستهٔ آمادهٔ نصب روی Plesk" --notes "Bundle prepared by CI: extract, npm run prepare:plesk, npm run start:plesk."
+          gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
