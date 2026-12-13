@@ -162,10 +162,26 @@ jobs:
         run: |
           set -o pipefail
           cd android
-          if ! ./gradlew --no-daemon --stacktrace assembleRelease \
-              -PnomrehStoreFile="$NOMREH_KEYSTORE" \
-              -PnomrehStorePassword="$NOMREH_KEYSTORE_PASSWORD" \
-              -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" > ../gradle.log 2>&1; then
+          # Gradle resolves its own plugins and the Android Gradle Plugin from Maven Central on every
+          # cold runner, and one of those downloads occasionally fails (observed: kotlin-stdlib:2.2.0
+          # "Could not resolve", with the build otherwise ready). That is a network failure, not a
+          # build failure, so it is retried — up to three attempts and only when the log shows a
+          # resolution problem. A compile error is never retried and never masked.
+          attempt=1
+          while : ; do
+            if ./gradlew --no-daemon --stacktrace assembleRelease \
+                -PnomrehStoreFile="$NOMREH_KEYSTORE" \
+                -PnomrehStorePassword="$NOMREH_KEYSTORE_PASSWORD" \
+                -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" > ../gradle.log 2>&1; then
+              break
+            fi
+            reason=$(grep -m1 -E "Could not resolve|Could not download|Read timed out|Connection reset|Connect to .* failed|Temporary failure in name resolution" ../gradle.log || true)
+            if [ -n "$reason" ] && [ "$attempt" -lt 3 ]; then
+              echo "::warning title=gradle dependency download failed::attempt $attempt of 3 — ${reason:0:200} — retrying"
+              attempt=$((attempt + 1))
+              sleep $((attempt * 20))
+              continue
+            fi
             echo "==== gradle.log (last 120 lines) ===="
             tail -120 ../gradle.log
             # Gradle's own "What went wrong" block, republished as annotations. The raw job log is the
@@ -180,7 +196,8 @@ jobs:
             reason=$(grep -m1 -E "^e: |error:|FAILURE:|Could not resolve|Execution failed|SDK location" ../gradle.log | cut -c1-300)
             echo "::error title=gradle failed::${reason:-exit code 1, see the log}"
             exit 1
-          fi
+          done
+          echo "built on attempt $attempt"
           tail -15 ../gradle.log
           ls -la app/build/outputs/apk/release/
 
