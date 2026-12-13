@@ -1,0 +1,196 @@
+name: Build the Android app (APK)
+
+# The Nomreh app: a thin Android shell whose only own screen asks which server the school runs, then
+# shows the product itself. It cannot be built on a machine without a JDK and the Android SDK, so it
+# is built here — and the build is expected to prove itself before it publishes, exactly like the
+# Windows .exe: an APK that installs and opens to a white page is worse than no APK, because it looks
+# like the product is broken.
+#
+# What "prove" means for an artefact that cannot be installed on the runner:
+#   1. the web assets are inside the archive (`assets/public/index.html`), so the WebView has a page;
+#   2. the manifest carries INTERNET and the network-security config, so a school server is reachable;
+#   3. `aapt2 dump badging` reports the package name, version and launcher activity — the three things
+#      an installer actually checks;
+#   4. the APK is signed by the key in the archive (`apksigner verify`), because an unsigned release
+#      APK is rejected by every phone at install time with a message nobody can act on.
+#
+# The signing key is generated once per run if no secret is configured, and the certificate
+# fingerprint is printed in the release notes. A self-signed APK is installable ("install unknown
+# apps") and is the honest thing for a school-side app that is distributed directly rather than
+# through a store: no Play listing exists for it, and inventing one would be a claim.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'android/**'
+      - 'mobile/**'
+      - 'capacitor.config.json'
+      - 'tools/android/**'
+      - 'package.json'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    if: github.repository == 'animocomics/animation'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the branch this was triggered from
+        uses: actions/checkout@v4
+
+      - name: Use Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Use JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Assemble the app's own page and sync it into the Android project
+        run: |
+          npm run mobile:web
+          npx cap sync android
+          test -f android/app/src/main/assets/public/index.html || {
+            echo "::error title=the app carries no page::assets/public/index.html is missing, so the WebView would open to a white screen"
+            exit 1
+          }
+
+      - name: Generate the launcher icon and splash from the product mark
+        run: node tools/android/icon.cjs
+
+      # The app's only own screen is the "which server?" form. A wrong address there means a teacher
+      # cannot reach their school at all, so the address logic is tested out of the page that was just
+      # synced into the Android project — not out of a copy in a test file.
+      - name: Test the address screen that ships in the APK
+        run: node tools/android/prove-page.cjs --from android/app/src/main/assets/public/index.html
+
+      # A release key. If the operator has configured one as a secret it is used, so that an update
+      # installs *over* the previous version; otherwise a fresh key is generated for this run and its
+      # fingerprint is published, which is enough to install and to tell two builds apart.
+      - name: Prepare the signing key
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/key"
+          KEYSTORE="$RUNNER_TEMP/key/release.jks"
+          if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${KEYSTORE_PASSWORD}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            echo "key=configured" >> "$GITHUB_OUTPUT"
+            echo "Using the signing key configured in repository secrets."
+          else
+            ALIAS="nomreh"
+            password="$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 24)"
+            keytool -genkeypair -v -keystore "$KEYSTORE" -alias "$ALIAS" \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$password" -keypass "$password" \
+              -dname "CN=Nomreh, OU=School, O=Nomreh, L=Tehran, C=IR" >/dev/null 2>&1
+            KEYSTORE_PASSWORD="$password"
+            KEY_ALIAS="$ALIAS"
+            echo "key=generated" >> "$GITHUB_OUTPUT"
+            echo "No signing key in secrets; generated a self-signed one for this build."
+          fi
+          {
+            echo "store=$KEYSTORE"
+            echo "password=$KEYSTORE_PASSWORD"
+            echo "alias=$KEY_ALIAS"
+          } >> "$GITHUB_OUTPUT"
+          keytool -list -v -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" \
+            | grep -E "SHA256:|Owner:" | head -4 || true
+
+      - name: Build the release APK
+        env:
+          NOMREH_KEYSTORE: ${{ steps.keystore.outputs.store }}
+          NOMREH_KEYSTORE_PASSWORD: ${{ steps.keystore.outputs.password }}
+          NOMREH_KEY_ALIAS: ${{ steps.keystore.outputs.alias }}
+        run: |
+          set -o pipefail
+          cd android
+          if ! ./gradlew --no-daemon assembleRelease \
+              -PnomrehStoreFile="$NOMREH_KEYSTORE" \
+              -PnomrehStorePassword="$NOMREH_KEYSTORE_PASSWORD" \
+              -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" > ../gradle.log 2>&1; then
+            echo "==== gradle.log (tail) ===="
+            tail -80 ../gradle.log
+            reason=$(grep -m1 -E "^e: |error:|FAILURE:|Could not resolve|Execution failed" ../gradle.log | cut -c1-300)
+            echo "::error title=gradle failed::${reason:-exit code 1, see the log}"
+            exit 1
+          fi
+          tail -15 ../gradle.log
+          ls -la app/build/outputs/apk/release/
+
+      - name: Prove the APK is installable and complete
+        run: node tools/android/prove.cjs
+
+      - name: Keep the APK as a build artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nomreh-android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      # A link anyone can use, with the numbers this build actually produced — the size, the sha256,
+      # the package name and the certificate fingerprint — so the person downloading it can check the
+      # file instead of trusting the sentence.
+      - name: Publish it as a release download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          size=$(stat -c %s "$APK")
+          sha=$(sha256sum "$APK" | cut -d' ' -f1)
+          badging=$(node tools/android/prove.cjs --print-badging 2>/dev/null | head -8 || true)
+          cert=$(node tools/android/prove.cjs --print-cert 2>/dev/null | head -3 || true)
+          {
+            echo "نسخهٔ اندروید «نمره» — همان وب‌اپ، در یک قالب نازک اندرویدی."
+            echo ""
+            echo "**نصب:** فایل را روی گوشی باز کنید. اندروید برای نصب از بیرون فروشگاه هشدار می‌دهد؛ اجازه دهید."
+            echo ""
+            echo "**اولین اجرا:** نشانی سرور مدرسه را می‌پرسد (همان که مدیر سامانه داده). آن را یک بار وارد کنید و همان‌جا می‌ماند."
+            echo ""
+            echo "**در این فایل چه چیزی هست:** فقط صفحهٔ «نشانی سرور» و خودِ برنامه که از سرور شما می‌آید. هیچ کپی دومی از کد در APK نیست، پس نسخهٔ اپ و نسخهٔ سرور هرگز از هم جدا نمی‌شوند."
+            echo ""
+            echo "**چه چیزی کلید می‌خواهد:** خواندن برگه. آن کلید روی سرور است، نه در این فایل."
+            echo ""
+            echo "**ساخته‌شده از** \`${GITHUB_SHA}\` روی Android SDK و JDK 21."
+            echo ""
+            echo "حجم: $size بایت · sha256: \`$sha\`"
+            echo ""
+            if [ -n "$cert" ]; then
+              echo "**گواهی امضا (خودامضا):**"
+              echo '```'
+              echo "$cert"
+              echo '```'
+            fi
+            if [ -n "$badging" ]; then
+              echo "**آنچه نصب‌کننده می‌خواند:**"
+              echo '```'
+              echo "$badging"
+              echo '```'
+            fi
+          } > notes-android.md
+          tag=nomreh-android
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "نمره — اندروید (APK)" --notes "…"
+          gh release upload "$tag" "$APK" --clobber
+          gh release edit "$tag" --notes-file notes-android.md
+          echo "released $size bytes, sha256 $sha"

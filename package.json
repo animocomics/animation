@@ -37,6 +37,10 @@
     "kaya:stub": "node scripts/nomreh-kaya-stub.cjs",
     "reach": "node scripts/nomreh-reachability.cjs",
     "hwlab": "node tools/handwriting-lab/server.cjs",
+    "mobile:web": "node tools/android/web.cjs",
+    "mobile:sync": "node tools/android/web.cjs && cap sync android",
+    "mobile:icons": "node tools/android/icon.cjs",
+    "mobile:apk": "node tools/android/web.cjs && cap sync android && node tools/android/icon.cjs && cd android && ./gradlew assembleRelease",
     "measure:ink": "tsx tools/ink-vs-pixels.ts --dir ${NOMREH_INK_CORPUS:-/tmp/poh}",
     "hwlab:pack": "node tools/handwriting-lab/build-exe.cjs --dir",
     "store:capture": "node tools/store-kit/capture.cjs",
@@ -59,13 +63,17 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@next/swc-wasm-nodejs": "file:vendor/next-swc-wasm-nodejs-16.4.3.tgz",
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/cli": "^8.7.1",
+    "@capacitor/core": "^8.7.1",
     "@esbuild/linux-x64": "0.28.2",
+    "@next/swc-wasm-nodejs": "file:vendor/next-swc-wasm-nodejs-16.4.3.tgz",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@typescript/typescript-linux-x64": "7.0.2",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.1"
   }
 }

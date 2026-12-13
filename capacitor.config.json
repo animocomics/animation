@@ -1,0 +1,12 @@
+{
+  "appId": "ir.nomreh.app",
+  "appName": "نمره",
+  "webDir": "mobile/www",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0f172a"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

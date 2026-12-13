@@ -40,3 +40,15 @@ tools/platform-exe/dist/
 # A build stashes public/_next here so Next.js can compile; it is generated, never committed.
 /public/.static-backup-*/
 /.static-stash/
+
+# Android: the app's assembled web directory and Gradle's output are generated, never committed.
+# The Capacitor project itself (android/) *is* committed: it carries the manifest, the activity,
+# the network config and the generated icons, and rebuilding it from a template on every CI run
+# would make the shipped APK depend on whatever the template looks like that day.
+/mobile/www/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/.idea/
+/android/capacitor-cordova-android-plugins/build/
