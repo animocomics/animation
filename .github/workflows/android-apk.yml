@@ -42,15 +42,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the branch this was triggered from
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Use Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Use JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -157,13 +157,22 @@ jobs:
         run: |
           set -o pipefail
           cd android
-          if ! ./gradlew --no-daemon assembleRelease \
+          if ! ./gradlew --no-daemon --stacktrace assembleRelease \
               -PnomrehStoreFile="$NOMREH_KEYSTORE" \
               -PnomrehStorePassword="$NOMREH_KEYSTORE_PASSWORD" \
               -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" > ../gradle.log 2>&1; then
-            echo "==== gradle.log (tail) ===="
-            tail -80 ../gradle.log
-            reason=$(grep -m1 -E "^e: |error:|FAILURE:|Could not resolve|Execution failed" ../gradle.log | cut -c1-300)
+            echo "==== gradle.log (last 120 lines) ===="
+            tail -120 ../gradle.log
+            # Gradle's own "What went wrong" block, republished as annotations. The raw job log is the
+            # real record, but a person reading the build page sees annotations first — and a build
+            # that fails with "Process completed with exit code 1" explains nothing. Each of the first
+            # twelve lines becomes its own annotation, so the cause is visible without a download.
+            awk '/\* What went wrong:/{flag=1} flag{print} /\* Try:/{flag=0}' ../gradle.log \
+              | head -12 | sed 's/%/%25/g; s/\r//g; s/\n/%0A/g' \
+              | while IFS= read -r line; do
+                  echo "::error title=gradle::${line:0:900}"
+                done
+            reason=$(grep -m1 -E "^e: |error:|FAILURE:|Could not resolve|Execution failed|SDK location" ../gradle.log | cut -c1-300)
             echo "::error title=gradle failed::${reason:-exit code 1, see the log}"
             exit 1
           fi
