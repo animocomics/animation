@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+const root = path.resolve(__dirname, "..");
 import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls, vendorContextWindow, type CallBudget } from "../lib/server/context-budget";
 
 /*
@@ -159,6 +162,67 @@ test("the budget reads its numbers from the environment and clamps them", () => 
    * for a booklet no model can hold. */
   const clamped = callBudget({ NOMREH_CALL_INPUT_TOKENS: "999999999" } as unknown as NodeJS.ProcessEnv);
   assert.equal(clamped.inputTokens, 4_000_000);
+});
+
+test("a long scanned sheet is planned, not refused", () => {
+  /*
+   * The page ceiling and the call cap have to agree, or raising one only changes which refusal the
+   * teacher reads. A 40-page scan at 5 images per call is 8 page groups; with a single question group
+   * that is 8 calls, and the old default cap of 12 would have allowed it — but the old *page* limit
+   * (20) refused the file before planning ever ran. Now the page limit is 50 and the cap is 40, so a
+   * booklet this size is planned and graded. The numbers here are the defaults, not overrides.
+   */
+  const budget = callBudget({} as NodeJS.ProcessEnv, "kaya");
+  assert.equal(budget.maxCalls, 40);
+  assert.equal(budget.maxFilesPerCall, 5);
+
+  const pages = Array.from({ length: 40 }, () => 1200);
+  const plan = planGradingCalls({
+    promptTokens: 1500,
+    fileTokens: pages,
+    questions: Array.from({ length: 8 }, (_, index) => ({ id: `q-${index}` })),
+    budget,
+  });
+  assert.equal(plan.oversize, false, `a 40-page sheet must be planned: ${plan.notes.join(" ")}`);
+  assert.equal(plan.groups.length, 8, "40 pages at 5 per call is 8 calls");
+  /* Every page is in exactly one group: nothing is dropped between planning and sending. */
+  const covered = plan.groups.flatMap((group) => group.files).sort((a, b) => a - b);
+  assert.deepEqual(covered, Array.from({ length: 40 }, (_, index) => index));
+});
+
+test("the page limits are settings, and their defaults are stated", async () => {
+  /*
+   * `MAX_PDF_PAGES` used to be a constant 20 that no operator could change without editing code —
+   * and it was read once at import, so even an environment variable would have needed a restart.
+   * Both numbers are settings now, because the right value depends on the host's egress allowance,
+   * which only the operator knows.
+   *
+   * This is checked by behaviour, not by grepping the source: a test that matches a string passes
+   * when the code is renamed and fails when it is merely reformatted, which is exactly backwards.
+   */
+  const vision = await import("../lib/server/pdf-vision");
+  const saved = { pages: process.env.NOMREH_MAX_PDF_PAGES, files: process.env.NOMREH_MAX_VISION_FILES };
+  try {
+    delete process.env.NOMREH_MAX_PDF_PAGES;
+    delete process.env.NOMREH_MAX_VISION_FILES;
+    assert.equal(vision.maxPdfPages(), 50, "the default must cover a full booklet, not 20 pages");
+    assert.equal(vision.maxVisionFiles(), 60);
+
+    process.env.NOMREH_MAX_PDF_PAGES = "80";
+    assert.equal(vision.maxPdfPages(), 80, "a setting must take effect without a restart");
+
+    process.env.NOMREH_MAX_PDF_PAGES = "0";
+    assert.equal(vision.maxPdfPages(), 50, "zero is a typo, not a request to refuse every file");
+    process.env.NOMREH_MAX_PDF_PAGES = "garbage";
+    assert.equal(vision.maxPdfPages(), 50);
+    process.env.NOMREH_MAX_PDF_PAGES = "100000";
+    assert.equal(vision.maxPdfPages(), 200, "the ceiling still protects memory");
+  } finally {
+    if (saved.pages === undefined) delete process.env.NOMREH_MAX_PDF_PAGES;
+    else process.env.NOMREH_MAX_PDF_PAGES = saved.pages;
+    if (saved.files === undefined) delete process.env.NOMREH_MAX_VISION_FILES;
+    else process.env.NOMREH_MAX_VISION_FILES = saved.files;
+  }
 });
 
 test("the token estimate leans high, which is the safe direction", () => {

@@ -99,7 +99,8 @@ pdf += "trailer<</Size " + (objects.length + 1) + "/Root 1 0 R>>\\nstartxref\\n"
 
 const document = await pdfjs.getDocument({
   data: new Uint8Array(Buffer.from(pdf, "latin1")),
-  useSystemFonts: true,
+  // Must match lib/server/pdf-vision.ts: true silently drops every glyph.
+  useSystemFonts: false,
   isEvalSupported: false,
   cMapUrl: path.join(pdfjsRoot, "cmaps") + path.sep,
   cMapPacked: true,
@@ -120,11 +121,22 @@ context.fillStyle = "#ffffff";
 context.fillRect(0, 0, canvas.width, canvas.height);
 await page.render({ canvasContext: context, viewport }).promise;
 const jpeg = canvas.toBuffer("image/jpeg", 80);
+/*
+ * Count the ink, not the bytes.
+ *
+ * The previous check was jpeg.length < 500, and a completely blank page produced 3683 bytes of
+ * white — so this probe reported "page rendered" for as long as rendering was broken. Judging a
+ * render by its file size is judging a photograph by its weight.
+ */
+const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+let ink = 0;
+for (let index = 0; index < pixels.length; index += 4) if (pixels[index] < 100) ink += 1;
 canvas.width = 1;
 canvas.height = 1;
 await document.destroy();
 if (jpeg.length < 500) throw new Error("the rendered page came back empty (" + jpeg.length + " bytes)");
-console.log("    pdf.js in the standalone tree: text decoded, page rendered (" + decoded + ", " + jpeg.length + " bytes)");
+if (ink < 50) throw new Error("the rendered page has no text on it (" + ink + " dark pixels); glyphs are being dropped");
+console.log("    pdf.js in the standalone tree: text decoded, page rendered with " + ink + " ink pixels (" + decoded + ", " + jpeg.length + " bytes)");
 `,
   );
   try {

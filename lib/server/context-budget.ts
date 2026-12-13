@@ -95,7 +95,19 @@ export function callBudget(env: NodeJS.ProcessEnv = process.env, provider = ""):
     outputTokens: numberSetting(env.NOMREH_CALL_OUTPUT_TOKENS, 0, 0, 65536) || maxOutput,
     imageTokens: numberSetting(env.NOMREH_IMAGE_TOKENS, 1200, 100, 20000),
     questionTokens: numberSetting(env.NOMREH_QUESTION_TOKENS, 260, 40, 4000),
-    maxCalls: numberSetting(env.NOMREH_MAX_CALLS, 12, 1, 60),
+    /*
+     * 12 was enough while a PDF could not exceed 20 pages, and it is not enough now.
+     *
+     * A call carries one page group and one question group; a 40-page scanned sheet at 5 images per
+     * call is 8 calls before any question grouping is considered. Leaving the cap at 12 would refuse
+     * exactly the sheets the higher page limit was raised to accept — and refuse them with "too many
+     * calls" instead of "too many pages", which is a worse sentence for the same wall.
+     *
+     * The ceiling is 60 because the host's egress allowance is the real limit (120 requests per 20
+     * minutes, see provider-rate-limit.ts): a plan above 60 calls cannot finish inside one window
+     * even when nothing else is running. Operators with a larger allowance raise both numbers.
+     */
+    maxCalls: numberSetting(env.NOMREH_MAX_CALLS, 40, 1, 60),
     /* The vendor's own limit, unless the operator has measured a different one. */
     maxFilesPerCall: provider
       ? providerMaxFiles(provider as ProviderId, env.NOMREH_MAX_PAGES_PER_CALL)

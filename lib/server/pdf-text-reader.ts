@@ -29,7 +29,10 @@ export async function readPdfTextPages(file: { name: string; type: string; data:
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
     loadingTask = getDocument({
       data: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
-      useSystemFonts: true,
+      /* Text extraction never draws a glyph, so this flag does not change what is decoded; it is set
+       * to the same value as the renderer so the two paths cannot drift into reading a file
+       * differently. See the note in pdf-vision.ts for what `true` costs there. */
+      useSystemFonts: false,
       isEvalSupported: false,
       cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
       cMapPacked: true,

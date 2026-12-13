@@ -69,6 +69,38 @@ test("a host that ran out of memory is not reported as the teacher's corrupt fil
   assert.equal(starved.retryable, true);
 });
 
+test("a crash in the pipeline is never shown to a teacher as a JavaScript error", () => {
+  /*
+   * Observed on a real `/api/grade` job: a model reply that was valid JSON but had no questions
+   * produced `Cannot read properties of undefined (reading 'trim')` on the teacher's screen. The
+   * fallback in teacherSafeError returned `message` unchanged, and that branch is reachable from any
+   * wrong-shaped vendor reply — a normal failure mode, not an exotic one.
+   *
+   * A teacher cannot act on a stack fragment, cannot read it, and reasonably concludes their paper
+   * was corrupted. The sentence must say what happened (the reply was unreadable), that the file is
+   * fine, and that retrying is allowed.
+   */
+  const crashes = [
+    "Cannot read properties of undefined (reading 'trim')",
+    "Cannot read property 'length' of null",
+    "x is not a function",
+    "Cannot convert undefined or null to object",
+    "ENOENT: no such file or directory, open '/var/www/data/uploads/x.pdf'",
+  ];
+  for (const message of crashes) {
+    const safe = teacherSafeError(new Error(message));
+    assert.ok(!/Cannot read|is not a function|ENOENT|undefined|null/i.test(safe.error), `leaked: ${safe.error}`);
+    assert.match(safe.error, /خوانا نبود|تصحیح/);
+    assert.equal(safe.retryable, true, "an unreadable reply is worth retrying");
+    assert.equal(safe.code, "model-reply-unreadable");
+  }
+
+  /* A genuine sentence still survives the fallback untouched: the fix must not flatten every
+   * message into one generic line, or the teacher loses the only specific advice they get. */
+  const specific = teacherSafeError(new Error("تعداد صفحات این برگه از سقف تنظیم‌شده بیشتر است؛ آن را به دسته‌های کوچک‌تر تقسیم کنید."));
+  assert.match(specific.error, /دسته‌های کوچک‌تر/);
+});
+
 test("the admin failure log scrubs every secret shape", () => {
   const dirty = "Authorization: Bearer sk-llm-abcdef123456 and AIzaSyABCDEFGHIJKLMNOP and Bearer eyJhbGciOi.abc.def";
   const clean = scrubSecret(dirty);

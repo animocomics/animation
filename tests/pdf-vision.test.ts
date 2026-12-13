@@ -26,6 +26,45 @@ async function makePdf(pageCount: number, scanned = false): Promise<GradeApiRequ
   return { name: "exam.pdf", type: "application/pdf", data: Buffer.from(await document.save()).toString("base64") };
 }
 
+/** Ink in a rendered page: pixels dark enough to be print rather than paper. */
+async function inkOf(base64: string): Promise<number> {
+  const image = await loadImage(Buffer.from(base64, "base64"));
+  const canvas = createCanvas(image.width, image.height);
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0);
+  const { data } = context.getImageData(0, 0, image.width, image.height);
+  let dark = 0;
+  for (let index = 0; index < data.length; index += 4) if (data[index] < 100) dark += 1;
+  return dark;
+}
+
+/**
+ * A typed page must reach the model with its text on it.
+ *
+ * This is the test that was missing for a long time, and the bug it catches is the worst kind: a
+ * rendered page with no text still produced a 51 KB JPEG that passed every size assertion, so the
+ * model was asked to grade blank paper. `useSystemFonts: true` made pdf.js request each glyph's
+ * outline before the font had resolved, log a warning, and skip the glyph; the rules, boxes and
+ * scanned images on the page still drew, which is why the file looked plausible.
+ *
+ * The assertions are on what a model would actually see: ink on the page, and pages that differ
+ * from one another. Counting bytes proves neither.
+ */
+test("a typed page renders its text, not a blank sheet", async () => {
+  const output = await renderPdfToVisionFiles(await makePdf(3), 30);
+  assert.equal(output.length, 3);
+  const ink = await Promise.all(output.map((file) => inkOf(file.data)));
+  for (const [index, dark] of ink.entries()) {
+    /* Eight lines of 16-24 px text at 3000 px width land well above 1000 dark pixels; a blank page
+     * is 0, and the failure mode this guards against was exactly 0. */
+    assert.ok(dark > 500, `page ${index + 1} rendered almost blank (${dark} dark pixels)`);
+  }
+  /* Each page says a different page number, so identical output means the renderer reused one page
+   * for all of them — the other way a page can be "lost" without any error. */
+  const distinct = new Set(output.map((file) => file.data));
+  assert.equal(distinct.size, 3, "each page must render its own content");
+});
+
 test("DeepSeek PDF preprocessing renders scanned/image and vector pages to readable high-resolution JPEGs", async () => {
   const output = await renderPdfToVisionFiles(await makePdf(2, true), 30);
   assert.equal(output.length, 2);
@@ -143,8 +182,30 @@ test("invalid PDF content fails clearly before any model call", async () => {
 });
 
 test("page count and total vision-file limits stop oversized PDF jobs", async () => {
-  const tooManyPages = await makePdf(21);
-  await assert.rejects(renderPdfToVisionFiles(tooManyPages, 30), (error: unknown) => error instanceof ProviderError && error.status === 413);
+  /*
+   * The page ceiling is a setting now (default 50), so the test cannot hard-code "21 is too many":
+   * that assertion silently became wrong the moment the default rose, and it failed for the right
+   * reason. What must hold is the rule, not the number — a sheet above the ceiling is refused with
+   * 413, a sheet at the ceiling is accepted, and the refusal names the limit it enforced.
+   */
+  const saved = process.env.NOMREH_MAX_PDF_PAGES;
+  try {
+    process.env.NOMREH_MAX_PDF_PAGES = "6";
+    const overLimit = await makePdf(7);
+    await assert.rejects(renderPdfToVisionFiles(overLimit, 60), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.status, 413);
+      assert.match(error.message, /۶|7/, "the message must state the limit the operator set");
+      return true;
+    });
+    const atLimit = await makePdf(6);
+    assert.equal((await renderPdfToVisionFiles(atLimit, 60)).length, 6, "a sheet at the ceiling is read in full");
+  } finally {
+    if (saved === undefined) delete process.env.NOMREH_MAX_PDF_PAGES;
+    else process.env.NOMREH_MAX_PDF_PAGES = saved;
+  }
+
+  /* The total-files ceiling is separate: it refuses before rendering starts. */
   const twoPages = await makePdf(2);
   await assert.rejects(renderPdfToVisionFiles(twoPages, 1), (error: unknown) => error instanceof ProviderError && error.status === 413);
 });

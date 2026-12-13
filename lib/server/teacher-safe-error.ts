@@ -114,6 +114,32 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
   if (/Kaya|Gemini|DeepSeek|OpenAI|Z\.AI|MiniMax|Inkling|Mistral|مدل /.test(message)) {
     return { error: GREETING, retryable: false, code: code || "provider" };
   }
+
+  /*
+   * A crash is not a sentence.
+   *
+   * The fallback used to return `message` unchanged, so a model answer too damaged to parse surfaced
+   * on the teacher's screen as "Cannot read properties of undefined (reading 'trim')" - a JavaScript
+   * stack fragment, in English, about code the teacher cannot see or change. It says nothing about
+   * what happened (the model's reply was unreadable) and nothing about what to do, and it reads like
+   * the platform corrupted their paper.
+   *
+   * Seen for real: a stand-in returning `{"questions": []}` produced exactly that message on a `/api/grade`
+   * job. The same path is reachable from any reply that is valid JSON but has the wrong fields, which is
+   * a normal vendor failure mode, not an exotic one.
+   *
+   * The rule is now: anything shaped like a runtime error is replaced, and the real text stays in the
+   * job row for the administrator. Only messages that are already human sentences survive the fallback.
+   */
+  const looksLikeRuntimeError =
+    /Cannot read propert|is not a function|undefined is not|Cannot convert undefined|null to object|is not defined|\bTypeError\b|\bRangeError\b|\bReferenceError\b|\bSyntaxError\b|Maximum call stack|out of memory|ENOENT|EACCES|EISDIR/.test(message);
+  if (looksLikeRuntimeError || (error instanceof Error && /^(TypeError|RangeError|ReferenceError|SyntaxError)$/.test(error.name))) {
+    return {
+      error: "پاسخ مدل برای این برگه خوانا نبود، پس نتیجه‌ای ثبت نشد. فایل شما خراب نیست؛ یک بار دیگر تصحیح کنید. اگر تکرار شد، به مدیر سامانه اطلاع دهید.",
+      retryable: true,
+      code: "model-reply-unreadable",
+    };
+  }
   return { error: message || "این عملیات کامل نشد. لطفاً دوباره تلاش کنید.", retryable: true, code: code || "unknown" };
 }
 

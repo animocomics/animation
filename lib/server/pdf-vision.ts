@@ -5,8 +5,44 @@ import { detectLineBoxes, planLineParts } from "./line-parts";
 import { ProviderError } from "./providers";
 import { providerNeedsPdfRaster } from "./provider-traits";
 
-const MAX_PDF_PAGES = 20;
-const MAX_TOTAL_VISION_FILES = 30;
+/*
+ * How many pages one file may have, and how many page images one grading run may carry.
+ *
+ * Twenty was a guess, and it was the wrong kind: a real paper — a multi-page exam booklet, a
+ * worksheet with an answer sheet stapled to it — routinely has more, and refusing it tells the
+ * teacher to split a file that is perfectly readable. Nothing in the pipeline actually needs that
+ * low a ceiling now that pages are grouped, so the default is raised to what the *outbound budget*
+ * can pay for, and both numbers are operator settings for the hosts that can afford more:
+ *
+ *   NOMREH_MAX_PDF_PAGES          pages in one file           (default 50)
+ *   NOMREH_MAX_VISION_FILES       page images in one run      (default 60)
+ *
+ * They must be raised together, and the reason is arithmetic, not caution: one provider call costs
+ * one request against the host's egress allowance (120 per 20 minutes here), and a page group is
+ * `NOMREH_MAX_PAGES_PER_CALL` images wide. Raising the page count without raising the call budget
+ * just moves the refusal from "too many pages" to "too many calls", which is the same wall with a
+ * less useful sentence in front of it. `providerBudgetAll()` in the panel shows the spend.
+ */
+function pageLimitSetting(name: string, fallback: number, floor: number, ceiling: number): number {
+  const raw = Number(String(process.env[name] ?? "").trim());
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.min(ceiling, Math.max(floor, Math.round(raw)));
+}
+/*
+ * Read at use, not at import. A `const` captured the value when the module was first loaded, so an
+ * operator who changed the setting saw no change until the process restarted — and a test could not
+ * exercise the setting at all without a separate process. The functions are the settings.
+ */
+export function maxPdfPages(): number {
+  return pageLimitSetting("NOMREH_MAX_PDF_PAGES", 50, 1, 200);
+}
+export function maxVisionFiles(): number {
+  return pageLimitSetting("NOMREH_MAX_VISION_FILES", 60, 1, 200);
+}
+/* The numbers at module load, for documentation strings that quote them. Enforcing uses the
+ * functions above, so a changed setting applies to the next upload without a restart. */
+export const MAX_PDF_PAGES = maxPdfPages();
+export const MAX_TOTAL_VISION_FILES = maxVisionFiles();
 
 /**
  * How large a page is rendered before it is sent to the model.
@@ -103,7 +139,22 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
     loadingTask = getDocument({
       data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-      useSystemFonts: true,
+      /*
+       * `useSystemFonts` MUST stay false when rendering.
+       *
+       * With it true, pdf.js routes glyph drawing through the font-face path: it asks the canvas for
+       * each character's outline before the font object has resolved, gets "Requesting object that
+       * isn't resolved yet Helvetica_path_h", logs a warning and *silently skips the glyph*. The page
+       * still renders its rules, boxes and images, so the JPEG comes back non-empty and nothing
+       * looks wrong — but every letter of a typed or digitally produced PDF is missing.
+       *
+       * Measured on this repo's own test sheet: a page with 280 characters of text and 18 ruled lines
+       * rendered as 0 dark pixels with the flag true and 301 with it false. The build probe missed it
+       * because it checked the JPEG's byte size (3683 bytes of white) rather than its ink; it counts
+       * ink now. Handwriting on a *scanned* page is an embedded image and was never affected — which
+       * is exactly why this survived: the sheets that were tested were scans.
+       */
+      useSystemFonts: false,
       isEvalSupported: false,
       cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
       cMapPacked: true,
@@ -119,8 +170,10 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
     if (onlyPages && onlyPages.length > availableSlots) {
       throw new ProviderError(`این PDF ${onlyPages.length} صفحهٔ تصویری دارد و تنها ${availableSlots} جای خالی باقی است؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
     }
-    if (onlyPage === undefined && (document.numPages > MAX_PDF_PAGES || document.numPages > availableSlots)) {
-      throw new ProviderError(`PDF «${file.name}» ${document.numPages} صفحه دارد. حداکثر ${MAX_PDF_PAGES} صفحه برای هر PDF و ۳۰ صفحه/فایل در هر تصحیح پشتیبانی می‌شود؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
+    const pageCeiling = maxPdfPages();
+    const fileCeiling = maxVisionFiles();
+    if (onlyPage === undefined && (document.numPages > pageCeiling || document.numPages > availableSlots)) {
+      throw new ProviderError(`PDF «${file.name}» ${document.numPages} صفحه دارد. حداکثر ${pageCeiling} صفحه برای هر PDF و ${fileCeiling} صفحه/فایل در هر تصحیح پشتیبانی می‌شود؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
     }
     if (typeof onlyPage === "number" && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > document.numPages)) {
       throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
@@ -511,7 +564,7 @@ export async function prepareProviderFiles(
   for (const file of files) {
     // `onlyPages` renders just those pages: the pages whose text was already read exactly are not
     // worth a single token of image, and on a seven-page paper that is four pages of the bill.
-    const converted = await renderPdfToVisionFiles(file, MAX_TOTAL_VISION_FILES - output.length, options.onlyPages);
+    const converted = await renderPdfToVisionFiles(file, maxVisionFiles() - output.length, options.onlyPages);
     output.push(...converted);
   }
   return output;
