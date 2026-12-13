@@ -1,0 +1,26 @@
+name: Attach deploy bundle to release
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: "release tag", required: true, default: "nomreh-deploy" }
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci --include=dev --omit=optional --engine-strict=false --no-audit --no-fund
+      - run: npm run build:plesk
+      - run: node scripts/build-deploy-zip.cjs
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          ZIP=$(ls -1 ../nomreh-deploy-*.zip 2>/dev/null | head -1 || ls -1 nomreh-deploy-*.zip | head -1)
+          echo "bundle: $ZIP"
+          sha256sum "$ZIP" | tee "$ZIP.sha256"
+          gh release view "${{ inputs.tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.tag }}" --title "نمره — بستهٔ آمادهٔ نصب روی Plesk" --notes "Bundle prepared by CI: extract, npm run prepare:plesk, npm run start:plesk."
+          gh release upload "${{ inputs.tag }}" "$ZIP" "$ZIP.sha256" --clobber
