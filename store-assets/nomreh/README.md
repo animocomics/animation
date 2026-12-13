@@ -1,5 +1,8 @@
 # تصاویر و متن فروشگاه «نمره»
 
+**دانلود آماده:** [ریلیز `nomreh-store`](https://github.com/animocomics/animation/releases/tag/nomreh-store)
+— `nomreh-store-listing.pdf`، `nomreh-presentation.pdf` و `nomreh-store-images.zip` (هر ۳۶ تصویر + هر دو سند).
+
 این پوشه همان چیزی است که برای ثبت برنامه در Google Play، کافه‌بازار و مایکت لازم است — تصویرها، متن، و یک صفحهٔ ارائه. همهٔ تصویرها عکسِ **نسخهٔ در حال اجرای برنامه** هستند، نه طرح.
 
 | فایل | چیست |
