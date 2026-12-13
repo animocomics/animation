@@ -7,6 +7,7 @@
  * builds, native-module checks and production requests use Node 22.
  */
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const https = require("node:https");
@@ -143,6 +144,14 @@ function runRuntimeNpm(runtime, args, extraEnvironment = {}) {
   const command = invocation.npmCli ? runtime.nodeBinary : invocation.command;
   const prefix = invocation.npmCli ? [invocation.npmCli] : [];
   execute(command, [...prefix, ...args], {
+    cwd: APP_ROOT,
+    env: { ...runtimeEnvironment(runtime), ...extraEnvironment },
+  });
+}
+
+/** Runs a script with the project-local Node 22 (not npm, so no lifecycle hooks are involved). */
+function runRuntimeNode(runtime, args, extraEnvironment = {}) {
+  execute(runtime.nodeBinary, args, {
     cwd: APP_ROOT,
     env: { ...runtimeEnvironment(runtime), ...extraEnvironment },
   });
@@ -367,10 +376,28 @@ async function ensureRuntime() {
 
 function installDependencies(runtime) {
   console.log("Installing application dependencies with the domain-local Node 22…");
-  // Install build-time types/test tools explicitly, but omit unused optional
-  // native alternatives. Plesk builds with Next's WASM compiler; the required
-  // glibc canvas binary is a direct production dependency, not an optional one.
-  runRuntimeNpm(runtime, ["install", "--include=dev", "--omit=optional", "--ignore-scripts", "--engine-strict=false", "--no-audit", "--no-fund"]);
+  /*
+   * `npm ci` when the lockfile is here, `npm install` only when it is not.
+   *
+   * `ci` is the difference between "this build is the commit" and "this build is whatever npm
+   * resolved today": it installs the exact versions in package-lock.json, refuses to touch it, and
+   * fails loudly if the lockfile and package.json disagree instead of silently upgrading a package
+   * under a production build. The previous script used `install` here, which is how a host can end
+   * up building a different dependency tree than the one that was tested.
+   *
+   * `--ignore-scripts` stays: every native dependency this project uses ships a prebuilt binary
+   * (there is no gyp compile step), and .npmrc already sets it for the same reason.
+   */
+  const hasLock = fs.existsSync(path.join(APP_ROOT, "package-lock.json"));
+  runRuntimeNpm(runtime, [
+    hasLock ? "ci" : "install",
+    "--include=dev",
+    "--omit=optional",
+    "--ignore-scripts",
+    "--engine-strict=false",
+    "--no-audit",
+    "--no-fund",
+  ]);
 }
 
 function stashObsoleteRouteConflicts(root = APP_ROOT) {
@@ -530,7 +557,25 @@ function reportNativeRequirements() {
   return floor;
 }
 
+/**
+ * Does the production runtime work on *this* host?
+ *
+ * Two things are checked, and both are the ones that have actually failed here: `node:sqlite` opens
+ * (Node 22 feature, absent on the host's own Node 17) and `@napi-rs/canvas` draws a pixel (a native
+ * binary compiled against a different glibc loads or does not).
+ *
+ * The canvas is required from the tree that will serve, not from the repository root. That
+ * distinction is the whole difference between a real check and a decorative one: a prepared bundle
+ * ships `.next/standalone/node_modules` and no root `node_modules` at all, so a root-level require
+ * fails with MODULE_NOT_FOUND — which reads exactly like "your host cannot run this build" while
+ * actually meaning "the check looked in a folder that is not there". Found by extracting the deploy
+ * archive into an empty directory and running prepare:plesk in it, the way the host does.
+ */
 function smokeRuntime(runtime) {
+  const standaloneModules = path.join(APP_ROOT, ".next", "standalone", "node_modules");
+  const canvasRoot = fs.existsSync(path.join(standaloneModules, "@napi-rs", "canvas"))
+    ? standaloneModules
+    : APP_ROOT;
   const source = `
     const { DatabaseSync } = require("node:sqlite");
     const database = new DatabaseSync(":memory:");
@@ -538,13 +583,14 @@ function smokeRuntime(runtime) {
     database.prepare("INSERT INTO smoke VALUES (?)").run(22);
     if (database.prepare("SELECT value FROM smoke").get().value !== 22) throw new Error("SQLite smoke failed");
     database.close();
-    const { createCanvas } = require("@napi-rs/canvas");
+    const canvasPath = ${JSON.stringify(require.resolve("@napi-rs/canvas", { paths: [canvasRoot] }))};
+    const { createCanvas } = require(canvasPath);
     const canvas = createCanvas(4, 4);
     const context = canvas.getContext("2d");
     context.fillStyle = "#162a68";
     context.fillRect(0, 0, 4, 4);
     if (canvas.toBuffer("image/png").length < 20) throw new Error("Canvas smoke failed");
-    console.log("Node " + process.version + ", SQLite and canvas are ready.");
+    console.log("Node " + process.version + ", SQLite and canvas are ready (canvas from " + canvasPath.split("node_modules").slice(-1)[0].replace(/^\\//, "") + ").");
   `;
   execute(runtime.nodeBinary, ["-e", source], { cwd: APP_ROOT, env: runtimeEnvironment(runtime) });
 }
@@ -600,6 +646,60 @@ async function prepare() {
   console.log("in that case run build:plesk, which builds against this host instead.");
 }
 
+/**
+ * How much memory this host will let the build use, and what to tell Next.js.
+ *
+ * This is the failure that produces "The build script failed with exit code 1" and nothing else: on
+ * a VPS with 1–2 GB, Node's default heap for the build process is enough to start and not enough to
+ * finish, so the kernel kills it. The operator sees exit code 1 and no message, because the process
+ * that would have printed one was the process that died.
+ *
+ * Measuring it here means the error can name the number, and a small host can be told to build in a
+ * mode that fits: one worker, no per-page static generation in parallel, worker threads off.
+ */
+function hostMemory() {
+  const total = Math.round(os.totalmem() / (1024 * 1024));
+  let available = total;
+  try {
+    // Linux reports what is actually free (MemAvailable); os.freemem() counts page cache as used and
+    // would report a 2 GB host as having 40 MB, which is not what the build is limited by.
+    const info = fs.readFileSync("/proc/meminfo", "utf8");
+    const match = /MemAvailable:\s+(\d+) kB/.exec(info);
+    if (match) available = Math.round(Number(match[1]) / 1024);
+  } catch { /* not Linux, or no procfs: fall back to total */ }
+  return { total, available };
+}
+
+/**
+ * The heap Next.js is allowed. Half of what is free, floored at 768 MB (below that the compiler
+ * cannot finish at all) and capped at 4 GB (above that it only adds GC pauses).
+ */
+function buildHeapMb() {
+  const { available } = hostMemory();
+  return Math.max(768, Math.min(4096, Math.floor(available / 2)));
+}
+
+function buildEnvironment(wasmDirectory) {
+  const heap = buildHeapMb();
+  const { total } = hostMemory();
+  const lowMemory = total < 2048 || heap < 1536;
+  return {
+    env: {
+      NEXT_TEST_WASM: "1",
+      NEXT_TEST_WASM_DIR: wasmDirectory,
+      XDG_CACHE_HOME: path.join(APP_ROOT, ".next", "cache"),
+      // Next respects NODE_OPTIONS when it spawns its own compiler processes.
+      NODE_OPTIONS: `--max-old-space-size=${heap}`,
+      NOMREH_BUILD_HEAP_MB: String(heap),
+      // Set only on a small host: fewer parallel workers is slower but fits.
+      ...(lowMemory ? { NOMREH_BUILD_LOW_MEMORY: "1", NEXT_PRIVATE_WORKER_THREADS: "0" } : {}),
+    },
+    heap,
+    total,
+    lowMemory,
+  };
+}
+
 async function build() {
   progressStartedAt = Date.now();
   progressEnabled = true;
@@ -622,11 +722,22 @@ async function build() {
     // generated public directory aside, then restore it for the guarded sync.
     routeStash = stashObsoleteRouteConflicts();
     staticStash = stashPublicStaticForBuild();
-    runRuntimeNpm(runtime, ["run", "build"], {
-      NEXT_TEST_WASM: "1",
-      NEXT_TEST_WASM_DIR: wasmDirectory,
-      XDG_CACHE_HOME: path.join(APP_ROOT, ".next", "cache"),
-    });
+    const buildEnv = buildEnvironment(wasmDirectory);
+    console.log(`Host memory: ${buildEnv.total} MB total, heap cap for this build: ${buildEnv.heap} MB${buildEnv.lowMemory ? " (low-memory mode: one worker, no parallel page builds)" : ""}.`);
+    progress(`Building with a ${buildEnv.heap} MB heap`);
+    /*
+     * The two build steps around `next build` are run explicitly, not left to npm's pre/post hooks.
+     *
+     * `.npmrc` in this repository sets `ignore-scripts=true`, which is right for package lifecycle
+     * scripts on a shared host — and it also switches off `prebuild` and `postbuild`. The result is
+     * a build that succeeds and a server that cannot open a single PDF: `postbuild` is what copies
+     * `pdf.worker.mjs`, `cmaps/` and `standard_fonts/` into `.next/standalone`, and without it
+     * pdf.js fails at runtime with "Setting up fake worker failed" on every upload. That exact
+     * failure shipped once already.
+     */
+    runRuntimeNode(runtime, ["scripts/stash-public-next.cjs"], buildEnv.env);
+    runRuntimeNpm(runtime, ["run", "build", "--ignore-scripts=false"], buildEnv.env);
+    runRuntimeNode(runtime, ["scripts/standalone-assets.cjs"], buildEnv.env);
     if (!fs.existsSync(path.join(APP_ROOT, ".next", "BUILD_ID"))) throw new Error("The production build did not create .next/BUILD_ID; nothing was compacted.");
     restorePublicStaticAfterBuild(staticStash, true);
     progress("Publishing Next.js static assets for nginx");
@@ -642,7 +753,29 @@ async function build() {
   } catch (error) {
     try { restorePublicStaticAfterBuild(staticStash); } catch (restoreError) { console.error(`The previous public static assets could not be restored: ${restoreError.message}`); }
     try { restoreObsoleteRouteConflicts(routeStash); } catch (restoreError) { console.error(`The previous route source could not be restored: ${restoreError.message}`); }
-    progress(error instanceof Error ? error.message : String(error), "FAILED");
+    /*
+     * A build failure on a shared host is usually one of three things, and the raw message names
+     * none of them: the kernel killed the compiler for memory, npm could not reach the registry, or
+     * the compiler rejected the source. The first is by far the most common, and its only symptom is
+     * "exited with status 1" — so the failure is annotated with what this host has and which of the
+     * three it looks like.
+     */
+    const memory = hostMemory();
+    const message = error instanceof Error ? error.message : String(error);
+    const looksLikeMemory = /status (137|143)|heap out of memory|Killed|SIGKILL|JavaScript heap/i.test(message);
+    const looksLikeNetwork = /EAI_AGAIN|ETIMEDOUT|ECONNRESET|ENOTFOUND|network|403 Forbidden|429 Too Many/i.test(message);
+    let advice = "";
+    if (looksLikeMemory) {
+      advice = `This looks like the build running out of memory: this host reports ${memory.total} MB total and ${memory.available} MB available, and the build was given a ${buildHeapMb()} MB heap. Close anything else using memory, add swap, or build on a bigger machine and upload the prebuilt bundle (npm run prepare:plesk on the host afterwards needs no build at all).`;
+    } else if (looksLikeNetwork) {
+      advice = "This looks like npm not reaching the package registry. Check that the host can reach registry.npmjs.org (or the mirror in .npmrc), then run the build again.";
+    }
+    progress(advice ? `${message} — ${advice}` : message, "FAILED");
+    if (advice) {
+      console.error("");
+      console.error(advice);
+      console.error("");
+    }
     throw error;
   } finally {
     progressEnabled = false;

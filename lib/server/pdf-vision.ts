@@ -157,6 +157,29 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
     return output;
   } catch (error) {
     if (error instanceof ProviderError) throw error;
+    /*
+     * Not every failure here is the teacher's file.
+     *
+     * A host that runs out of memory while rendering the page throws `RangeError: Array buffer
+     * allocation failed`, or the canvas allocation fails, or pdf.js reports a worker that could not
+     * start because the runtime is incomplete. All three landed on the same sentence — "the file is
+     * encrypted, corrupt or non-standard, upload a healthy copy" — which is false and sends the
+     * teacher to re-scan a file that was fine. Observed while proving a deploy archive: the same PDF
+     * that fails on a memory-starved host renders in 300 ms once the servers hogging RAM were
+     * stopped.
+     *
+     * So the message names the machine when the evidence is about the machine, and only blames the
+     * file when the evidence is about the file (an invalid PDF exception from pdf.js).
+     */
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    const aboutMemory = /Array buffer allocation failed|out of memory|ENOMEM|Cannot allocate|allocation failed/i.test(detail);
+    const aboutRuntime = /Cannot find (module|package)|Setting up fake worker failed|ERR_MODULE_NOT_FOUND/i.test(detail);
+    if (aboutMemory) {
+      throw new ProviderError(`حافظهٔ سرور برای تبدیل PDF «${file.name}» به تصویر کافی نبود. فایل خراب نیست؛ چند لحظه بعد دوباره تلاش کنید یا فایل را به دسته‌های کوچک‌تر تقسیم کنید.`, 503);
+    }
+    if (aboutRuntime) {
+      throw new ProviderError(`تبدیل PDF روی این سرور کامل نصب نشده است (موتور تصویرسازی ناقص است). این مشکل فایل شما نیست؛ به مدیر سامانه اطلاع دهید.`, 500);
+    }
     throw new ProviderError(`تبدیل PDF «${file.name}» به تصویر انجام نشد. فایل رمزدار، خراب یا غیراستاندارد است؛ نسخهٔ سالم و بدون رمز را دوباره بارگذاری کنید.`, 400);
   } finally {
     if (loadingTask) await loadingTask.destroy().catch(() => undefined);

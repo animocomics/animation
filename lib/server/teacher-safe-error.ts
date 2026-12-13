@@ -56,6 +56,15 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
    * a configuration problem: telling the teacher to re-save their file would send them to fix the wrong
    * thing, and the sentence they got said "conversion failed" about a conversion that had worked. */
   if (/PDF/.test(plain) && /تبدیل/.test(plain)) {
+    /* The host ran out of room while rendering — the file is fine and retrying is the answer. This has
+     * to be tested before the "unreadable" branch, because both sentences contain "تبدیل" and "PDF";
+     * ordering is the whole fix. */
+    if (/حافظه|سرور/.test(plain)) {
+      return { error: "سرور در این لحظه حافظهٔ کافی برای تبدیل این برگه نداشت. فایل شما سالم است؛ چند لحظهٔ دیگر دوباره تلاش کنید یا برگه را به دسته‌های کوچک‌تر تقسیم کنید.", retryable: true, code: "pdf-host-memory" };
+    }
+    if (/کامل نصب نشده|مدیر سامانه/.test(plain)) {
+      return { error: GREETING, retryable: false, code: "pdf-runtime-incomplete" };
+    }
     if (/رمزدار|خراب|غیراستاندارد|انجام نشد/.test(plain)) {
       return { error: "این فایل PDF در سامانه باز نشد؛ ممکن است رمزدار یا خراب باشد. نسخهٔ سالم را دوباره بارگذاری کنید یا همان برگه را عکس بگیرید.", retryable: false, code: "pdf-unreadable" };
     }

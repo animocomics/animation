@@ -33,7 +33,7 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.match(launcher, /safeChildErrorDetails/);
   assert.match(launcher, /stdio: \["inherit", "inherit", "pipe"\]/);
   assert.match(launcher, /NEXT_TEST_WASM: "1"/);
-  assert.match(launcher, /--include=dev", "--omit=optional/);
+  assert.match(launcher, /"--include=dev",\s*"--omit=optional/);
   assert.match(launcher, /XDG_CACHE_HOME: path\.join\(APP_ROOT, "\.next", "cache"\)/);
   assert.equal(packageJson.dependencies["@napi-rs/canvas-linux-x64-gnu"], "0.1.100");
   assert.equal(packageJson.dependencies.typescript, undefined);
@@ -58,6 +58,28 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.match(cacheWorkflow, new RegExp(`NODE_VERSION: ${version}`));
   assert.match(cacheWorkflow, new RegExp(`EXPECTED_SHA256: ${sha256}`));
   assert.match(cacheWorkflow, new RegExp(`EXPECTED_SIZE: ${archiveSize}`));
+  /*
+   * Three things the host build got wrong, pinned here because each one failed silently:
+   *
+   *   - `.npmrc` sets `ignore-scripts=true`, so npm's `prebuild`/`postbuild` hooks never run on a
+   *     Plesk host. `scripts/standalone-assets.cjs` (and the stash that must precede it) therefore
+   *     never executed, and the shipped server had no pdf.js worker, cmaps or standard fonts — every
+   *     PDF upload ended in "Setting up fake worker failed". The build has to call them itself.
+   *   - the build heap was whatever Node guessed, and a small host was killed with exit code 1 and no
+   *     message at all. It is now measured from /proc/meminfo.
+   *   - dependencies are installed with `npm ci` when a lockfile exists, so the host builds the tree
+   *     that was tested instead of whatever npm resolved that day.
+   */
+  assert.match(launcher, /runRuntimeNode\(runtime, \["scripts\/standalone-assets\.cjs"\], buildEnv\.env\)/);
+  assert.match(launcher, /runRuntimeNode\(runtime, \["scripts\/stash-public-next\.cjs"\], buildEnv\.env\)/);
+  assert.match(launcher, /--ignore-scripts=false/);
+  assert.match(launcher, /function hostMemory\(/);
+  assert.match(launcher, /max-old-space-size=/);
+  assert.match(launcher, /NOMREH_BUILD_LOW_MEMORY/);
+  assert.match(launcher, /hasLock \? "ci" : "install"/);
+  /* The failure annotation is the difference between "exit code 1" and an instruction. */
+  assert.match(launcher, /heap out of memory|Killed/);
+  assert.match(launcher, /EAI_AGAIN/);
   assert.match(cacheWorkflow, /git push origin HEAD:main/);
   assert.match(launcher, /Using the verified Node runtime archive bundled in the GitHub deployment/);
   assert.match(launcher, /cdn\.npmmirror\.com/);

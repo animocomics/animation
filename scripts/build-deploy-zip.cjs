@@ -145,6 +145,30 @@ function main() {
     throw new Error(".next/BUILD_ID is missing; run `npm run build` before packaging so the archive is runnable.");
   }
 
+  /*
+   * The archive carries a prebuilt server, so it must contain the three things pdf.js reads from
+   * disk at runtime. A bundle without them installs, starts, serves every page — and then fails on
+   * the first uploaded PDF with "Setting up fake worker failed", which reads to a teacher as "your
+   * file is corrupt". That shipped once; it does not ship again, because this check refuses to
+   * package rather than leaving the discovery to the school.
+   */
+  const standalonePdfjs = path.join(APP_ROOT, ".next", "standalone", "node_modules", "pdfjs-dist");
+  if (fs.existsSync(path.join(APP_ROOT, ".next", "standalone"))) {
+    const required = [
+      "legacy/build/pdf.mjs",
+      "legacy/build/pdf.worker.mjs",
+      "cmaps",
+      "standard_fonts",
+    ];
+    const missing = required.filter((entry) => !fs.existsSync(path.join(standalonePdfjs, entry)));
+    if (missing.length) {
+      throw new Error(
+        `Refusing to package: the prebuilt server cannot open a PDF (missing ${missing.join(", ")} in .next/standalone/node_modules/pdfjs-dist). Run node scripts/standalone-assets.cjs — npm run build alone skips it when .npmrc sets ignore-scripts.`,
+      );
+    }
+    console.log("prebuilt PDF runtime verified: worker, cmaps, standard fonts");
+  }
+
   // Plesk's document root is <app>/public and nginx serves the built client
   // assets from public/_next. A package without them makes the browser 404 every
   // script, so the page renders its loading shell and never hydrates. Always
@@ -156,6 +180,12 @@ function main() {
   if (!fs.existsSync(publicNext) || !fs.readdirSync(publicNext).length) {
     throw new Error("public/_next is missing after the static sync; refusing to package a bundle that cannot hydrate.");
   }
+
+  const standaloneServer = path.join(APP_ROOT, ".next", "standalone", "server.js");
+  if (!fs.existsSync(standaloneServer) || !fs.existsSync(path.join(APP_ROOT, ".next", "standalone", "node_modules"))) {
+    throw new Error("Refusing to package: .next/standalone has no server.js or no node_modules, so prepare:plesk would have nothing to run.");
+  }
+  console.log("prebuilt server verified: .next/standalone/server.js + node_modules");
 
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });

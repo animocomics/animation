@@ -52,6 +52,23 @@ test("a PDF that could not be opened and a PDF a model refused are different sen
   assert.doesNotMatch(refused.error, /PDF|فایل/);
 });
 
+test("a host that ran out of memory is not reported as the teacher's corrupt file", () => {
+  /*
+   * The renderer used to answer every failure with "the file is encrypted, corrupt or non-standard",
+   * including a `RangeError: Array buffer allocation failed` thrown while the machine was out of RAM.
+   * That sentence is false in that case and sends the teacher to re-scan a file that is fine — seen
+   * for real while proving a deploy archive on a busy host, where the same PDF rendered in 318 KB
+   * once the memory was free. The status code matters too: 503 asks the client to retry, 400 tells
+   * it never to.
+   */
+  const starved = teacherSafeError(
+    Object.assign(new Error("حافظهٔ سرور برای تبدیل PDF «a.pdf» به تصویر کافی نبود. فایل خراب نیست؛ چند لحظه بعد دوباره تلاش کنید."), { status: 503 }),
+  );
+  assert.match(starved.error, /حافظه/);
+  assert.doesNotMatch(starved.error, /خراب یا غیراستاندارد/);
+  assert.equal(starved.retryable, true);
+});
+
 test("the admin failure log scrubs every secret shape", () => {
   const dirty = "Authorization: Bearer sk-llm-abcdef123456 and AIzaSyABCDEFGHIJKLMNOP and Bearer eyJhbGciOi.abc.def";
   const clean = scrubSecret(dirty);
