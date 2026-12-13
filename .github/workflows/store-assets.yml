@@ -1,0 +1,103 @@
+name: Publish the store listing
+
+# The store bundle — the listing PDF, the one-page presentation sheet and the 36 framed screenshots —
+# is built and committed, so publishing it is a copy job, not a build job. It runs here because the
+# machines that edit the repository cannot always reach GitHub's asset upload host, and a release that
+# silently stays empty is worse than no release: the link in the README would 404.
+#
+# The workflow only publishes what is committed. It does not regenerate the images: those come from a
+# real running instance with sample data, which is a deliberate, reviewed step (see
+# `store-assets/nomreh/README.md`, and `presentation/SCREENSHOT-RUNBOOK.md` for the traps).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'store-assets/nomreh/**'
+      - '.github/workflows/store-assets.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'animocomics/animation'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the bundle is complete and the size the stores ask for
+        run: |
+          set -euo pipefail
+          fail() { echo "::error title=store bundle::$1"; exit 1; }
+          for file in nomreh-store-listing.pdf nomreh-presentation.pdf; do
+            [ -s "store-assets/nomreh/$file" ] || fail "missing or empty: $file"
+          done
+          for store in google bazaar myket; do
+            count=$(ls "store-assets/nomreh/store/$store"/*.png 2>/dev/null | wc -l)
+            [ "$count" -ge 8 ] || fail "$store has $count images; the stores want at least 8 (12 is what was captured)"
+          done
+          # Every image must be the slot size the three stores accept, read from the PNG header itself.
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const root = "store-assets/nomreh/store";
+            let checked = 0;
+            for (const store of fs.readdirSync(root)) {
+              for (const name of fs.readdirSync(path.join(root, store))) {
+                if (!name.endsWith(".png")) continue;
+                const buffer = fs.readFileSync(path.join(root, store, name));
+                const width = buffer.readUInt32BE(16);
+                const height = buffer.readUInt32BE(20);
+                if (width !== 1080 || height !== 1920) {
+                  console.error(`::error title=wrong image size::${store}/${name} is ${width}x${height}, expected 1080x1920`);
+                  process.exit(1);
+                }
+                checked += 1;
+              }
+            }
+            console.log(`${checked} images, all 1080x1920`);
+          '
+
+      - name: Pack the whole bundle into one download
+        run: |
+          set -euo pipefail
+          cd store-assets/nomreh
+          zip -qr "$RUNNER_TEMP/nomreh-store-images.zip" store nomreh-presentation.pdf nomreh-store-listing.pdf README.md
+          cd "$RUNNER_TEMP"
+          sha256sum nomreh-store-images.zip
+          ls -l nomreh-store-images.zip
+
+      - name: Publish to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=nomreh-store
+          cd store-assets/nomreh
+          listing=$(sha256sum nomreh-store-listing.pdf | cut -d' ' -f1)
+          sheet=$(sha256sum nomreh-presentation.pdf | cut -d' ' -f1)
+          images=$(cat store/google/*.png | wc -c)
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "نمره — تصاویر و متن فروشگاه" --notes "…"
+          gh release upload "$tag" \
+            nomreh-store-listing.pdf nomreh-presentation.pdf "$RUNNER_TEMP/nomreh-store-images.zip" --clobber
+          {
+            echo "همهٔ تصویرها عکسِ **نسخهٔ در حال اجرای برنامه** هستند (مرورگر، حساب معلم نمونه، دادهٔ نمونهٔ خود برنامه). هیچ تصویری طراحی مجدد یا ساختگی نیست."
+            echo ""
+            echo "| فایل | چیست |"
+            echo "| --- | --- |"
+            echo "| \`nomreh-store-listing.pdf\` | ۳ صفحه: متن فروشگاه (کوتاه، کامل، قابلیت‌ها، «پیش از نصب بخوانید») + ۱۲ تصویر با توضیح هرکدام |"
+            echo "| \`nomreh-presentation.pdf\` | یک صفحه A4 افقی: شش گام کار معلم، برای ارائه |"
+            echo "| \`nomreh-store-images.zip\` | همهٔ فایل‌ها + ۳۶ تصویر ۱۰۸۰×۱۹۲۰ در \`store/google\` و \`store/bazaar\` و \`store/myket\` |"
+            echo ""
+            echo "sha256: سند فروشگاه \`$listing\` · برگهٔ ارائه \`$sheet\`"
+            echo ""
+            echo "**ثبت در فروشگاه انجام نشده** — این بسته آماده است، ولی در Google Play یا بازار چیزی ارسال نشده."
+            echo ""
+            echo "ساخته‌شده از \`${GITHUB_SHA}\`"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release view "$tag" --json assets --jq '.assets[] | "\(.name) \(.size)"'
