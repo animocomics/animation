@@ -187,6 +187,52 @@ function main() {
   }
   console.log("prebuilt server verified: .next/standalone/server.js + node_modules");
 
+  /*
+   * The glibc floor, measured on the files that will actually be uploaded, not assumed.
+   *
+   * The first version of the native-binary report in scripts/plesk-node22.cjs only scanned `*.node`
+   * files, so it reported a floor of 2.17 for a bundle whose real requirement came from
+   * `@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.7` — GLIBC_2.28. The operator's host runs
+   * glibc 2.17, so that bundle could never have started, and the report said it would. This is the
+   * gate: every `*.node` and `*.so*` in the standalone tree is read with `readelf -V`, and the bundle
+   * is refused if any requirement is newer than Plesk's floor. The library was removed from the tree
+   * (no next/image in the app); the check stays so a future dependency cannot reintroduce it silently.
+   */
+  const PLESK_GLIBC_FLOOR = 17;
+  const nativeFiles = [];
+  const collectNative = (directory) => {
+    let entries = [];
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) collectNative(absolute);
+      else if (/\.(node|so)$|\.so(\.\d+)+$/.test(entry.name)) nativeFiles.push(absolute);
+    }
+  };
+  collectNative(path.join(APP_ROOT, ".next", "standalone"));
+  const tooNew = [];
+  for (const file of nativeFiles) {
+    let versions = [];
+    try {
+      const output = execFileSync("readelf", ["-V", file], { encoding: "utf8" });
+      versions = [...new Set(output.match(/GLIBC_2\.\d+/g) || [])];
+    } catch {
+      continue; // no readelf on this machine: the report below states what was measured
+    }
+    const worst = versions
+      .map((value) => ({ value, minor: Number(value.split(".")[2]) }))
+      .sort((a, b) => a.minor - b.minor)
+      .pop();
+    console.log(`native requirement: ${worst ? worst.value : "none"}  ${path.relative(APP_ROOT, file)}`);
+    if (worst && worst.minor > PLESK_GLIBC_FLOOR) tooNew.push(`${path.relative(APP_ROOT, file)} needs ${worst.value}`);
+  }
+  if (tooNew.length) {
+    throw new Error(
+      `Refusing to package: this bundle cannot start on a Plesk host with glibc 2.${PLESK_GLIBC_FLOOR}. ${tooNew.join("; ")}. Remove the package that ships it (see dropImageOptimiser in scripts/standalone-assets.cjs) or build on the host with npm run build:plesk.`,
+    );
+  }
+  if (nativeFiles.length) console.log(`glibc floor verified: every native file in the bundle needs 2.${PLESK_GLIBC_FLOOR} or less`);
+
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
 

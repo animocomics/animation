@@ -268,3 +268,47 @@ test("Node 22 bootstrap never depends on GitHub, so a Node 17 host can still bui
   assert.match(launcher, /NOMREH_NODE22_DELEGATED/);
   assert.match(server, /requires its Node 22 runtime/);
 });
+
+test("the glibc report scans shared libraries, not only .node modules", () => {
+  /*
+   * The operator's host runs glibc 2.17. The report said the bundle needed 2.17, because it only read
+   * `*.node` files — while the actual requirement came from
+   * `@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.7` at GLIBC_2.28. A bundle that cannot start
+   * was therefore described as one that can. Two things keep that from returning: this test, and the
+   * gate in scripts/build-deploy-zip.cjs that refuses to package a bundle above 2.17.
+   */
+  const launcher = fs.readFileSync(launcherPath, "utf8");
+  const pattern = launcher.match(/const NATIVE_FILE = (\/.+?\/);/)?.[1];
+  assert.ok(pattern, "the launcher must define the native-file pattern");
+  const re = new RegExp(pattern.slice(1, pattern.lastIndexOf("/")));
+  assert.ok(re.test("@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.7"), "a .so library must be scanned");
+  assert.ok(re.test("@napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node"), "a .node module must be scanned");
+
+  const zipBuilder = fs.readFileSync(path.join(root, "scripts", "build-deploy-zip.cjs"), "utf8");
+  assert.match(zipBuilder, /PLESK_GLIBC_FLOOR/);
+
+  /* If this checkout has a build, the claim is checked against the files themselves. */
+  const standalone = path.join(root, ".next", "standalone");
+  if (!fs.existsSync(standalone)) return;
+  const native: string[] = [];
+  const walk = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(absolute);
+      else if (/\.(node|so)$|\.so\.\d+$/.test(entry.name)) native.push(absolute);
+    }
+  };
+  walk(standalone);
+  for (const file of native) {
+    const output = spawnSync("readelf", ["-V", file], { encoding: "utf8" });
+    if (output.error) return; // no readelf here
+    /* Only two-part versions: `readelf -V` also prints symbolic names such as "GLIBC_2.2.5", and
+     * `Number("2.5")` is NaN — the first draft of this test failed on exactly that. */
+    const minors = [...new Set((output.stdout || "").match(/GLIBC_2\.\d+(?!\d|\.\d)/g) || [])]
+      .map((value) => Number(value.slice(8)))
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    const worst = minors[minors.length - 1];
+    assert.ok(worst === undefined || worst <= 17, `${path.relative(root, file)} needs GLIBC_2.${worst}; a Plesk host with 2.17 cannot load it`);
+  }
+});

@@ -196,6 +196,59 @@ function sizeOf(target) {
   return fs.readdirSync(target).reduce((sum, name) => sum + sizeOf(path.join(target, name)), 0);
 }
 
+/**
+ * Remove Next's image optimiser from the shipped tree — not as an optimisation, as a compatibility fix.
+ *
+ * `@img/sharp-libvips-linux-x64` ships `libvips-cpp.so`, and that library demands **GLIBC_2.28** while
+ * everything else in this bundle needs 2.17 or less. Plesk hosts still run CentOS 7-family systems with
+ * glibc 2.17, so a bundle carrying sharp simply cannot start there; measured with
+ * `readelf -V` on the shipped file:
+ *
+ *   skia.linux-x64-gnu.node      → GLIBC_2.16
+ *   sharp-linux-x64-0.35.5.node  → GLIBC_2.17
+ *   libvips-cpp.so.8.18.7        → GLIBC_2.28   ← the real floor, and nothing here uses it
+ *
+ * The app has no `next/image` import anywhere, so `/ _next/image` is never called and sharp is never
+ * loaded. Removing it lowers the floor from 2.28 to 2.17 (18 MB smaller as well). If an import is ever
+ * added, the guard below fails the build and says so instead of shipping a broken optimiser.
+ */
+function dropImageOptimiser() {
+  const imageRoot = path.join(standalone, "node_modules", "@img");
+  const sourceFiles = [];
+  const collect = (directory) => {
+    let entries = [];
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) collect(absolute);
+      else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry.name)) sourceFiles.push(absolute);
+    }
+  };
+  for (const directory of ["app", "components", "lib", "pages"]) collect(path.join(root, directory));
+  let usesNextImage = false;
+  for (const file of sourceFiles) {
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
+    if (/from\s+["']next\/(?:future\/)?image["']|require\(["']next\/(?:future\/)?image["']\)/.test(text)) {
+      usesNextImage = true;
+      console.log(`    sharp kept: ${path.relative(root, file)} imports next/image`);
+      break;
+    }
+  }
+  if (usesNextImage) return;
+  // This repository installs with --omit=optional, so @img may not be here at all. An absent directory
+  // is the good case: nothing to remove and nothing to raise the floor.
+  let names = [];
+  try { names = fs.readdirSync(imageRoot); } catch { return; }
+  let removed = 0;
+  for (const name of names) {
+    if (!/^sharp(-|$)/.test(name)) continue;
+    fs.rmSync(path.join(imageRoot, name), { recursive: true, force: true });
+    removed += 1;
+  }
+  if (removed) console.log(`    standalone tree: removed ${removed} sharp package(s); no next/image in the app, and libvips needs glibc 2.28`);
+}
+
 function main() {
   if (!fs.existsSync(standalone)) {
     console.log("no .next/standalone in this build; nothing to complete.");
@@ -203,6 +256,7 @@ function main() {
   }
   for (const asset of RUNTIME_ASSETS) copyAsset(asset);
   copyStatic();
+  dropImageOptimiser();
   trimForeignBinaries();
   provePdfWorks();
   console.log("    standalone tree: static assets copied, pdf.js complete");

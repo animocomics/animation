@@ -501,16 +501,21 @@ function compactProduction(runtime) {
 /**
  * Every native binary this bundle will load, and the oldest glibc it demands.
  *
- * Measured in the bundle this was written for:
+ * Measured with `readelf -V` on the shipped files:
  *
- *   @napi-rs/canvas-linux-x64-gnu  → GLIBC_2.8   (needs nothing newer than a decade-old host)
- *   @img/sharp-linux-x64           → GLIBC_2.17  (Next's own image optimiser)
+ *   @napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node   → GLIBC_2.16
+ *   @img/sharp-linux-x64/lib/sharp-linux-x64-0.35.5.node    → GLIBC_2.17
+ *   @img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.7  → GLIBC_2.28   ← the real floor
  *
- * So the real floor is 2.17, not 2.28 — and that is why the vendored runtime is the glibc-2.17
- * build of Node. A host below 2.17 cannot load sharp at all, and the honest answer there is the
- * musl or a rebuild, not another attempt at the same binary. This function is what turns "it does
- * not start" into a sentence that says which file and which minimum.
+ * The third line is why the first version of this function was wrong: it only looked at `*.node`
+ * files, so a bundle whose actual requirement came from a `.so` reported 2.17 and an operator on a
+ * glibc 2.17 host (CentOS 7 family, still common on Plesk) was told the bundle would run. It does
+ * not. Both shapes are scanned now. The library itself is gone from the bundle (no `next/image`
+ * anywhere — see dropImageOptimiser in scripts/standalone-assets.cjs), so the floor is 2.17, but the
+ * measurement must not depend on that being true.
  */
+const NATIVE_FILE = /\.(node|so)$|\.so(\.\d+)+$/;
+
 function nativeRequirements() {
   const root = path.join(APP_ROOT, ".next", "standalone", "node_modules");
   const findings = [];
@@ -520,7 +525,7 @@ function nativeRequirements() {
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       if (entry.isDirectory()) { walk(absolute); continue; }
-      if (!absolute.endsWith(".node")) continue;
+      if (!NATIVE_FILE.test(absolute)) continue;
       let newest = "";
       try {
         const output = spawnSync("readelf", ["-V", absolute], { encoding: "utf8" }).stdout || "";
