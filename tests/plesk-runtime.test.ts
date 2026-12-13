@@ -27,7 +27,19 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.equal(version, "22.22.3");
   assert.equal(runtimePackage.dependencies.node, version);
   assert.equal(packageJson.scripts["build:plesk"], "\"$npm_node_execpath\" scripts/plesk-node22.cjs build");
-  assert.equal(packageJson.scripts.build, "next build --webpack");
+  /*
+   * `build` must not compile. Plesk's Node.js extension runs install → build → restart on every
+   * Enable/Restart, and reports a failed build as "Installing, building and restarting the Node.js
+   * application. The build script failed with exit code 1." — with no cause. When `build` was
+   * `next build --webpack`, that step ran a 1.5 GB compiler on a host that may have 1 GB and was killed
+   * by the kernel. The deployed application needs no compile at all: the payload carries the build.
+   * The compiling script is `build:source`, and `build:plesk` still compiles on purpose.
+   */
+  assert.equal(packageJson.scripts.build, "node scripts/build-noop.cjs");
+  assert.equal(packageJson.scripts["build:source"], "next build --webpack");
+  assert.equal(packageJson.scripts["build:assets"], "node scripts/standalone-assets.cjs");
+  assert.equal(packageJson.scripts.prebuild, undefined, "npm lifecycle hooks are disabled by .npmrc; nothing may depend on them");
+  assert.equal(packageJson.scripts.postbuild, undefined);
   assert.equal(packageJson.dependencies["better-sqlite3"], undefined);
   assert.match(launcher, /require\("node:sqlite"\)/);
   assert.match(launcher, /safeChildErrorDetails/);
@@ -341,5 +353,33 @@ test("a deployment whose source is newer than its build says so", () => {
   const stamp = manifest.readManifest(root);
   if (stamp && fs.existsSync(path.join(root, ".next", "BUILD_ID"))) {
     assert.equal(stamp.sourceDigest, digest, "vendor/nomreh-app.json is stale: run npm run build:bundle and commit it");
+  }
+});
+
+test("Plesk's own build step succeeds in a checkout it has never built", () => {
+  /*
+   * The exact command Plesk runs, in a tree that has no node_modules and no .next. It must exit 0
+   * without loading a single dependency — this script only reads the filesystem — because on the
+   * operator's host that step is what produced "exit code 1" and nothing else.
+   */
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-plesk-step-"));
+  try {
+    fs.mkdirSync(path.join(sandbox, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(sandbox, "vendor"), { recursive: true });
+    fs.copyFileSync(path.join(root, "scripts", "build-noop.cjs"), path.join(sandbox, "scripts", "build-noop.cjs"));
+    // A payload is present but is not a real archive: the step must not try to open it.
+    fs.writeFileSync(path.join(sandbox, "vendor", "nomreh-app.tar.gz"), "placeholder");
+    const result = spawnSync(process.execPath, [path.join(sandbox, "scripts", "build-noop.cjs")], { encoding: "utf8" });
+    assert.equal(result.status, 0, `the no-op build must exit 0, got ${result.status}: ${result.stderr}`);
+    assert.match(result.stdout, /Nothing to build/);
+
+    // Without a payload and without a build, it must refuse quickly and name the real routes rather
+    // than starting a compiler that would be killed on a small host.
+    fs.rmSync(path.join(sandbox, "vendor"), { recursive: true, force: true });
+    const refused = spawnSync(process.execPath, [path.join(sandbox, "scripts", "build-noop.cjs")], { encoding: "utf8" });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /build:plesk/);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });

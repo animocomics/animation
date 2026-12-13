@@ -97,6 +97,39 @@ Host memory: 3940 MB total, heap cap for this build: 1710 MB.
 
 ---
 
+## ۰٫۵٫۱) چرا پیام «The build script failed with exit code 1» دیگر تکرار نمی‌شود
+
+پلسک موقع **Enable/Restart** سه کار می‌کند: نصب وابستگی‌ها، اجرای اسکریپت `build`، ری‌استارت. اگر در
+`package.json` کلیدی به نام `build` باشد، آن مرحله **همیشه** اجرا می‌شود — و تا نسخهٔ قبل، `build` همان
+`next build --webpack` بود. یعنی پلسک خودش روی هاست دوباره کامپایل می‌کرد و روی هاست کم‌حافظه با
+سیگنال ۱۳۷ کشته می‌شد؛ چیزی که پلسک فقط این‌طور گزارش می‌کند:
+
+```text
+Installing, building and restarting the Node.js application.
+The build script failed with exit code 1.
+```
+
+از v32 به بعد `build` **هیچ‌چیز کامپایل نمی‌کند**:
+
+```text
+$ npm run build
+Nothing to build: this deployment carries its own production build.
+  vendor/nomreh-app.tar.gz → unpacked by server.js on start, no compilation on this host.
+Next: restart the Node.js application (Plesk → Node.js → Restart App).
+```
+
+۰٫۱۵ ثانیه، exit code ۰، و **بدون نیاز به `node_modules`**. اندازه‌گیری‌شده روی یک کپی تازه از مخزن
+بدون `.next` و بدون `node_modules`.
+
+| دستور | چه می‌کند | کِی استفاده شود |
+|---|---|---|
+| `npm run build` | هیچ‌چیز (فقط بررسی می‌کند بسته سالم است) | خودکار توسط پلسک |
+| `npm run build:plesk` | کامپایل کامل روی هاست با Node 22 | فقط اگر خودت روی هاست کد را عوض کردی |
+| `npm run build:source` | `next build --webpack` خام | روی ماشین قوی یا CI |
+| `npm run build:bundle` | payload تازه می‌سازد | بعد از هر build که می‌خواهی کامیت شود |
+
+---
+
 ## ۰٫۶) اگر با Git دیپلوی می‌کنید (Pull / Deploy now) — این را بخوانید
 
 Git فقط **فایل** را کپی می‌کند و **هیچ دستوری اجرا نمی‌کند**. پس «deploy موفق» با «کد جدید در حال اجرا»

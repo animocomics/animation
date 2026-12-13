@@ -741,7 +741,15 @@ async function build() {
      * failure shipped once already.
      */
     runRuntimeNode(runtime, ["scripts/stash-public-next.cjs"], buildEnv.env);
-    runRuntimeNpm(runtime, ["run", "build", "--ignore-scripts=false"], buildEnv.env);
+    /*
+     * `build:source`, not `build`.
+     *
+     * `build` is deliberately a no-op now (scripts/build-noop.cjs): Plesk runs it by itself on every
+     * Enable/Restart, and a real compile there is what died with "The build script failed with exit
+     * code 1" on a host with too little memory. The compiling script therefore has its own name, and
+     * this route — the one that means "I want to compile here" — calls it explicitly.
+     */
+    runRuntimeNpm(runtime, ["run", "build:source"], buildEnv.env);
     runRuntimeNode(runtime, ["scripts/standalone-assets.cjs"], buildEnv.env);
     if (!fs.existsSync(path.join(APP_ROOT, ".next", "BUILD_ID"))) throw new Error("The production build did not create .next/BUILD_ID; nothing was compacted.");
     restorePublicStaticAfterBuild(staticStash, true);

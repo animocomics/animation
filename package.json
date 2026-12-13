@@ -5,9 +5,9 @@
   "description": "Multi-user Persian AI exam grading, class roster and gradebook platform",
   "scripts": {
     "dev": "next dev -H 0.0.0.0",
-    "build": "next build --webpack",
-    "prebuild": "node scripts/stash-public-next.cjs",
-    "postbuild": "node scripts/standalone-assets.cjs",
+    "build": "node scripts/build-noop.cjs",
+    "build:source": "next build --webpack",
+    "build:assets": "node scripts/standalone-assets.cjs",
     "build:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs build",
     "prepare:plesk": "\"$npm_node_execpath\" scripts/plesk-node22.cjs prepare",
     "bootstrap:plesk": "\"$npm_node_execpath\" scripts/plesk-bootstrap.cjs",
@@ -40,15 +40,13 @@
     "mobile:web": "node tools/android/web.cjs",
     "mobile:sync": "node tools/android/web.cjs && cap sync android",
     "mobile:icons": "node tools/android/icon.cjs",
-    "store:capture": "node tools/store-kit/capture-nomreh.cjs",
+    "store:capture": "node tools/store-kit/capture.cjs",
     "store:build": "node tools/store-kit/build.cjs",
     "store:render": "node tools/store-kit/render-listing.cjs",
     "mobile:check": "node tools/android/check-xml.cjs && node tools/android/prove-page.cjs --from android/app/src/main/assets/public/index.html",
     "mobile:apk": "node tools/android/web.cjs && cap sync android && node tools/android/icon.cjs && cd android && ./gradlew assembleRelease",
     "measure:ink": "tsx tools/ink-vs-pixels.ts --dir ${NOMREH_INK_CORPUS:-/tmp/poh}",
-    "hwlab:pack": "node tools/handwriting-lab/build-exe.cjs --dir",
-    "store:capture": "node tools/store-kit/capture.cjs",
-    "store:build": "node tools/store-kit/build.cjs"
+    "hwlab:pack": "node tools/handwriting-lab/build-exe.cjs --dir"
   },
   "engines": {
     "node": ">=22.0.0"

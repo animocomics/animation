@@ -70,7 +70,7 @@ function syncNginxStatic() {
 
 function verifyFreshness() {
   const buildId = path.join(ROOT, ".next", "BUILD_ID");
-  if (!fs.existsSync(buildId)) throw new Error("no .next/BUILD_ID; run npm run build first");
+  if (!fs.existsSync(buildId)) throw new Error("no .next/BUILD_ID; run npm run build:source first (npm run build is a no-op for Plesk)");
   const built = fs.statSync(buildId).mtimeMs;
   const roots = ["app", "lib", "components", "instrumentation.ts", "next.config.ts", "next.config.mjs", "package.json", "server.js", "scripts/next-server.cjs"];
   const newer = [];
@@ -90,7 +90,7 @@ function verifyFreshness() {
   if (newer.length) {
     throw new Error(
       `the build is older than ${newer.length} source file(s), starting with ${newer.slice(0, 3).join(", ")}.\n`
-      + "Run npm run build again: the payload must contain the code that is about to be committed.",
+      + "Run npm run build:source again: the payload must contain the code that is about to be committed.",
     );
   }
 }
@@ -115,7 +115,7 @@ function verifyBuild() {
     path.join(ROOT, ".next", "BUILD_ID"),
   ];
   for (const file of required) {
-    if (!fs.existsSync(file)) throw new Error(`the build is missing ${path.relative(ROOT, file)}; run npm run build first`);
+    if (!fs.existsSync(file)) throw new Error(`the build is missing ${path.relative(ROOT, file)}; run npm run build:source first`);
   }
   const sharp = path.join(STANDALONE, "node_modules", "@img", "sharp-linux-x64", "lib", "sharp-linux-x64-0.35.5.node");
   if (!fs.existsSync(sharp)) console.warn("  note: sharp is not in this build; Next's image optimiser will be unavailable (the app does not use it).");
