@@ -55,8 +55,41 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # The Android command-line tools are downloaded from dl.google.com directly rather than through
+      # a marketplace action. Two reasons: an action is a third-party dependency in the one step that
+      # decides whether the build can start at all, and when it fails it fails with a single red line
+      # and no explanation. Here a failure names the URL, the file and the reason.
       - name: Set up the Android SDK
-        uses: android-actions/setup-android@v3
+        env:
+          CMDLINE_TOOLS: commandlinetools-linux-11076708_latest.zip
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          URL="https://dl.google.com/android/repository/$CMDLINE_TOOLS"
+          echo "Downloading $URL"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/tools.zip" "$URL" || {
+            echo "::error title=Android command-line tools unreachable::curl could not download $URL (HTTP error or network block)"
+            exit 1
+          }
+          unzip -q "$RUNNER_TEMP/tools.zip" -d "$RUNNER_TEMP/tools-unpacked"
+          mv "$RUNNER_TEMP/tools-unpacked/cmdline-tools" "$SDK/cmdline-tools/latest"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0" > "$RUNNER_TEMP/sdkmanager.log" 2>&1 || {
+            echo "==== sdkmanager.log (tail) ===="
+            tail -40 "$RUNNER_TEMP/sdkmanager.log"
+            echo "::error title=sdkmanager failed::the SDK packages could not be installed"
+            exit 1
+          }
+          {
+            echo "ANDROID_HOME=$SDK"
+            echo "ANDROID_SDK_ROOT=$SDK"
+          } >> "$GITHUB_ENV"
+          echo "Android SDK at $SDK"
+          ls "$SDK/build-tools"
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
