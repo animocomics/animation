@@ -214,6 +214,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Defined here, not next to its first use: the comparison below reads `$tag` before that
+          # point, and with `set -u` the unset variable killed only the subshell — `|| true` then turned
+          # the whole check into a no-op that still looked like it had run.
+          tag=nomreh-android
           APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
           version=$(grep -oP 'versionName "\K[^"]+' android/app/build.gradle)
           named="nomreh-${version}.apk"
@@ -271,7 +275,6 @@ jobs:
               echo '```'
             fi
           } > notes-android.md
-          tag=nomreh-android
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "نمره — اندروید (APK)" --notes "…"
           gh release upload "$tag" "$named" "$named.sha256" --clobber
           gh release edit "$tag" --notes-file notes-android.md
