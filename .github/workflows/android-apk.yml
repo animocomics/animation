@@ -187,6 +187,17 @@ jobs:
       - name: Prove the APK is installable and complete
         run: node tools/android/prove.cjs
 
+      # Even when the proof fails, the archive is kept: the next thing anyone does is ask what aapt2
+      # actually reported, and a build that throws its own output away forces a full re-run to find out.
+      - name: Keep the APK even if the proof failed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nomreh-android-apk-unproven
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Keep the APK as a build artefact
         uses: actions/upload-artifact@v4
         with:

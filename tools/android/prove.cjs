@@ -68,6 +68,12 @@ function listEntries(apk) {
   return run("unzip", ["-Z1", apk]).split("\n").map((line) => line.trim()).filter(Boolean);
 }
 
+/** One line for the summary heading, before the table. */
+function failedSummary(checks) {
+  const failed = checks.filter((check) => !check.ok).length;
+  return failed ? `${failed} of ${checks.length} APK checks failed — this file is not fit to publish` : `All ${checks.length} APK checks passed`;
+}
+
 function main() {
   const apk = findApk();
   if (!apk || !fs.existsSync(apk)) {
@@ -90,7 +96,16 @@ function main() {
   }
 
   const checks = [];
-  const fail = (name, detail) => checks.push({ name, ok: false, detail });
+  /*
+   * A failed check is also written as a GitHub workflow command, because the step's own log is not
+   * always reachable (this repository's logs redirect to a host a sandbox cannot fetch) while the
+   * annotation is. The message names the check and the measured value, so "exit code 1" is never the
+   * whole story.
+   */
+  const fail = (name, detail) => {
+    checks.push({ name, ok: false, detail });
+    console.log(`::error title=${name.replace(/[:]/g, "")}::${String(detail).replace(/[\r\n]+/g, " ").slice(0, 900)}`);
+  };
   const pass = (name, detail) => checks.push({ name, ok: true, detail });
 
   const size = fs.statSync(apk).size;
@@ -147,9 +162,19 @@ function main() {
     }
   }
 
-  console.log(`APK ${path.relative(ROOT, apk)} — ${(size / 1024 / 1024).toFixed(1)} MB`);
+  const report = [`APK ${path.relative(ROOT, apk)} — ${(size / 1024 / 1024).toFixed(1)} MB`];
   for (const check of checks) {
-    console.log(`  ${check.ok ? "PASS" : "FAIL"}  ${check.name}${check.detail ? ` — ${check.detail}` : ""}`);
+    report.push(`  ${check.ok ? "PASS" : "FAIL"}  ${check.name}${check.detail ? ` — ${check.detail}` : ""}`);
+  }
+  const text = report.join("\n");
+  console.log(text);
+  /* The same table on the run's summary page, where it survives the log. */
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const rows = checks.map((check) => `| ${check.ok ? "✅" : "❌"} | ${check.name} | ${String(check.detail || "").replace(/\|/g, "\\|")} |`);
+    fs.appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      [`## ${failedSummary(checks)}`, "", `\`${path.relative(ROOT, apk)}\` — ${(size / 1024 / 1024).toFixed(1)} MB`, "", "| | check | measured |", "|---|---|---|", ...rows, ""].join("\n"),
+    );
   }
   const failed = checks.filter((check) => !check.ok);
   if (failed.length) {
