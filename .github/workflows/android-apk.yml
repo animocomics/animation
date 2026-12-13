@@ -191,7 +191,7 @@ jobs:
       # actually reported, and a build that throws its own output away forces a full re-run to find out.
       - name: Keep the APK even if the proof failed
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: nomreh-android-apk-unproven
           path: android/app/build/outputs/apk/release/*.apk
@@ -199,7 +199,7 @@ jobs:
           retention-days: 7
 
       - name: Keep the APK as a build artefact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: nomreh-android-apk
           path: android/app/build/outputs/apk/release/*.apk
@@ -215,8 +215,13 @@ jobs:
         run: |
           set -euo pipefail
           APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
-          size=$(stat -c %s "$APK")
-          sha=$(sha256sum "$APK" | cut -d' ' -f1)
+          version=$(grep -oP 'versionName "\K[^"]+' android/app/build.gradle)
+          named="nomreh-${version}.apk"
+          cp "$APK" "$named"
+          size=$(stat -c %s "$named")
+          sha=$(sha256sum "$named" | cut -d' ' -f1)
+          # The checksum as a file too: a phone cannot compare two long strings, a computer can.
+          echo "$sha  $named" > "$named.sha256"
           badging=$(node tools/android/prove.cjs --print-badging 2>/dev/null | head -8 || true)
           cert=$(node tools/android/prove.cjs --print-cert 2>/dev/null | head -3 || true)
           {
@@ -249,6 +254,6 @@ jobs:
           } > notes-android.md
           tag=nomreh-android
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "نمره — اندروید (APK)" --notes "…"
-          gh release upload "$tag" "$APK" --clobber
+          gh release upload "$tag" "$named" "$named.sha256" --clobber
           gh release edit "$tag" --notes-file notes-android.md
           echo "released $size bytes, sha256 $sha"
