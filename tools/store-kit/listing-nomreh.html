@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>نمره — متن و توضیحات فروشگاه</title>
+<!--
+  The listing text itself: the source for `nomreh-store-listing.pdf`, written to be pasted into
+  Google Play, Bazaar or Myket field by field.
+
+  Two rules hold every sentence here:
+    1. It says what the product does, and the next screen shows it.
+    2. Nothing unverifiable — no superlatives, no invented percentages, no claims about results on
+       real students. This document is read by a store reviewer and by a teacher deciding whether to
+       install; a claim that turns out false is a rejection and a bad review.
+
+  Length is part of being professional: a store listing is a page, not a manual. The long version is
+  `docs/` and the README; this is the abstract.
+-->
+<style>
+  @font-face { font-family: "Vazirmatn"; src: url("fonts/Vazirmatn-Regular.ttf") format("truetype"); font-weight: 400; }
+  @font-face { font-family: "Vazirmatn"; src: url("fonts/Vazirmatn-Bold.ttf") format("truetype"); font-weight: 700; }
+  @font-face { font-family: "Vazirmatn"; src: url("fonts/Vazirmatn-Black.ttf") format("truetype"); font-weight: 900; }
+  :root {
+    --brand: #147d6f; --deep: #0d322d; --ink: #18332f; --muted: #5d6f6a;
+    --line: #dfe7e3; --soft: #f6f9f7;
+  }
+  * { box-sizing: border-box; }
+  @page { size: A4 portrait; margin: 0; }
+  body { margin: 0; font-family: "Vazirmatn", Tahoma, sans-serif; color: var(--ink); background: #fff; font-size: 9.4pt; line-height: 1.72; }
+
+  /* Every page is exactly one A4 sheet; the render step fails the build if anything overflows it. */
+  .page { width: 210mm; height: 297mm; padding: 12mm 13mm 9mm; position: relative; overflow: hidden; page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+
+  header.top { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid var(--brand); padding-bottom: 3.5mm; margin-bottom: 3mm; }
+  .brandline { display: flex; align-items: center; gap: 9px; }
+  .mark { width: 30px; height: 30px; border-radius: 10px; background: var(--brand); display: grid; place-items: center; }
+  .brandline strong { font-size: 13pt; font-weight: 900; line-height: 1.3; }
+  .brandline small { display: block; color: var(--muted); font-size: 7.8pt; line-height: 1.4; }
+  .doc-tag { font-size: 7.8pt; color: var(--muted); text-align: left; line-height: 1.5; }
+
+  h1 { font-size: 16.5pt; font-weight: 900; margin: 0 0 1.5mm; letter-spacing: -.2px; line-height: 1.45; }
+  h2 { font-size: 10.5pt; font-weight: 900; margin: 4.5mm 0 1.8mm; padding-right: 8px; border-right: 3.5px solid var(--brand); }
+  p { margin: 0 0 1.8mm; }
+  .lead { color: var(--muted); font-size: 9pt; line-height: 1.75; }
+  b { font-weight: 700; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; direction: ltr; display: inline-block; background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 8pt; }
+
+  .meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2.5mm; margin: 3mm 0 1mm; }
+  .meta div { background: var(--soft); border: 1px solid var(--line); border-radius: 7px; padding: 2.2mm 2.6mm; }
+  .meta span { display: block; font-size: 7.4pt; color: var(--muted); }
+  .meta strong { font-size: 9pt; }
+
+  /* The feature list in two columns: eight items that would fill a page in one column fit in two. */
+  ul { margin: 0; padding: 0; list-style: none; }
+  .cols { column-count: 2; column-gap: 6mm; }
+  .cols li { break-inside: avoid; margin-bottom: 1.5mm; padding-right: 11px; position: relative; }
+  .cols li::before { content: ""; position: absolute; right: 0; top: .62em; width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--brand); }
+  .quote { border: 1px solid var(--line); border-radius: 8px; background: var(--soft); padding: 2.6mm 3mm; }
+  .quote p { margin: 0; }
+
+  /* Three across, two down: six 9:16 screenshots per sheet is the most that stays legible at A4
+     without shrinking the phone UI into a thumbnail. */
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.6mm; }
+  .shot { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #fff; }
+  /* The picture is capped, not the text: at three across, an uncapped 9:16 image is what made the
+     grid 29 px taller than the sheet. The cap is in millimetres so it does not depend on the CSS px
+     width the renderer happens to use. */
+  .shot img { width: 100%; max-height: 96mm; object-fit: cover; object-position: top center; display: block; border-bottom: 1px solid var(--line); }
+  .shot div { padding: 1.8mm 2.2mm 2mm; }
+  .shot strong { display: block; font-size: 8.1pt; margin-bottom: .4mm; line-height: 1.5; }
+  .shot p { margin: 0; font-size: 7.3pt; color: var(--muted); line-height: 1.6; }
+  .shot .route { margin-top: .8mm; font-size: 6.6pt; color: #93a29d; direction: ltr; text-align: left; }
+  footer.foot { position: absolute; left: 14mm; right: 14mm; bottom: 6mm; display: flex; justify-content: space-between; font-size: 7.4pt; color: #8a9a95; border-top: 1px solid var(--line); padding-top: 1.8mm; }
+</style>
+</head>
+<body>
+
+<!-- صفحهٔ ۱ — متنی که در فروشگاه کپی می‌شود -->
+<section class="page">
+  <header class="top">
+    <div class="brandline">
+      <span class="mark"><svg width="19" height="19" viewBox="0 0 64 64" fill="none"><rect x="8" y="8" width="48" height="48" rx="14" fill="#147d6f"/><path d="M22 25h20M22 33h11" stroke="#04231f" stroke-width="4" stroke-linecap="round"/><path d="M30 43l5 5 9-11" stroke="#b7f2d8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <div><strong>نمره</strong><small>سامانهٔ تصحیح برگهٔ آزمون برای مدرسه</small></div>
+    </div>
+    <div class="doc-tag">متن پیشنهادی فروشگاه<br>Google Play · کافه‌بازار · مایکت</div>
+  </header>
+
+  <h1>نمره — تصحیح برگه‌های آزمون، با تأیید معلم</h1>
+  <p class="lead">برگه‌ها را عکس بگیرید یا اسکن کنید؛ برای هر سؤال یک نمرهٔ پیشنهادی با دلیل می‌آید، و تا وقتی معلم تأیید نکند نمره‌ای نهایی نمی‌شود.</p>
+
+  <div class="meta">
+    <div><span>نام برنامه</span><strong>نمره</strong></div>
+    <div><span>بستهٔ اندروید</span><strong dir="ltr">ir.nomreh.app</strong></div>
+    <div><span>نسخه</span><strong dir="ltr">1.0.0 (1)</strong></div>
+    <div><span>اندروید</span><strong>۷ و بالاتر</strong></div>
+  </div>
+
+  <h2>توضیح کوتاه</h2>
+  <div class="quote"><p>تصحیح برگهٔ آزمون با پیشنهاد مدل و تأیید معلم؛ برگه‌ها با عکس یا PDF وارد می‌شوند.</p></div>
+
+  <h2>توضیح کامل</h2>
+  <p>نمره برای معلمی ساخته شده که برگهٔ کاغذی دارد. آزمون در چهار گام تعریف می‌شود: مشخصات، بارم و کلید پاسخ هر سؤال، برگه‌ها، و اجرا. برگه‌ها با عکس گوشی یا فایل PDF وارد می‌شوند و هر برگه به دانش‌آموز خودش نسبت داده می‌شود؛ اگر نسبت‌دادن قطعی نباشد، با درجهٔ اطمینان نشان داده می‌شود و تا تأیید معلم نهایی نیست.</p>
+  <p>برنامه برای هر سؤال یک نمرهٔ پیشنهادی می‌دهد، پاسخ دانش‌آموز و بخش مربوط از برگهٔ اصلی را کنار آن می‌گذارد و می‌نویسد چقدر به آن عدد اطمینان دارد. هر سؤالی که مطمئن نباشد، به‌جای حدس‌زدن، برای معلم کنار گذاشته می‌شود. مسیر کار همیشه یکی است: پیشنهاد، بازبینی، تأیید. مقدار اولیهٔ مدل و اصلاح‌های معلم هر دو در تاریخچهٔ برگه می‌مانند.</p>
+  <p>خروجی کار عددی برای دفتر کلاس نیست: کارنامهٔ چاپی هر دانش‌آموز، خروجی CSV نمره‌ها، و گزارشی از کلاس که می‌گوید کدام سؤال‌ها بیشترین اشتباه را داشته‌اند.</p>
+
+  <h2>قابلیت‌ها</h2>
+  <ul class="cols">
+    <li><b>ساخت آزمون:</b> عنوان، درس، کلاس، تاریخ، مدت، حد قبولی، بارم و کلید پاسخ هر سؤال؛ پیش‌نویس خودکار.</li>
+    <li><b>ورود برگه‌ها:</b> عکس یا اسکن، یکی‌یکی یا دسته‌ای؛ فایل اصلی برای بازبینی نگه داشته می‌شود.</li>
+    <li><b>تصحیح سؤال‌به‌سؤال:</b> هر سؤال با بارم و معیار خودش، نه کل برگه با یک عدد.</li>
+    <li><b>ارجاع موارد مشکوک:</b> سؤال‌های کم‌اطمینان با علامت مشخص برای معلم کنار می‌روند.</li>
+    <li><b>بازبینی و تأیید:</b> نمرهٔ پیشنهادی، اعتماد مدل، پاسخ دانش‌آموز و پیوند به همان بخش برگه.</li>
+    <li><b>کارنامه و خروجی:</b> کارنامهٔ چاپی هر دانش‌آموز و خروجی CSV نمره‌های آزمون.</li>
+    <li><b>گزارش کلاس:</b> میانگین، توزیع نمره و سؤال‌هایی با بیشترین اشتباه.</li>
+    <li><b>کلاس‌ها و دانش‌آموزان:</b> فهرست کلاس، افزودن با فایل، سابقهٔ نمرهٔ هر دانش‌آموز.</li>
+    <li><b>راهنمای روش:</b> معیارهای تصحیح مدرسه و نمونه‌های تأییدشده، برای یکسان‌بودن نمره‌دهی.</li>
+    <li><b>مدیریت سامانه:</b> حساب‌ها، انتخاب سرویس مدل و مصرف در دسترس — فقط برای مدیر.</li>
+  </ul>
+
+  <h2>پیش از نصب بخوانید</h2>
+  <p>نمره یک برنامهٔ مستقل با دادهٔ روی گوشی نیست: <b>به سرور خودِ مدرسه وصل می‌شود.</b> خواندن PDF، تصحیح و نگهداری برگه‌ها روی همان سرور انجام می‌شود و برنامهٔ اندروید پنجرهٔ ورود به آن است. در اولین اجرا نشانی سرور را می‌پرسد — همان که مدیر سامانه به شما داده، مثل <code>https://nomreh.example.com</code> یا <code>192.168.1.20:3000</code>. اگر مدرسهٔ شما سرور نمره ندارد، این برنامه به‌تنهایی کاری نمی‌کند.</p>
+  <p>کلید سرویس هوش مصنوعی روی سرور و رمزنگاری‌شده نگه داشته می‌شود و به گوشی معلم فرستاده نمی‌شود. برگه‌ها و نمره‌ها روی سرور مدرسه می‌مانند؛ برنامه هیچ داده‌ای برای تبلیغات جمع نمی‌کند و ابزار تحلیلی شخص ثالث ندارد.</p>
+  <p><b>محدودیت‌ها:</b> کیفیت پیشنهاد نمره به خوانایی عکس و به مدلی بستگی دارد که مدیر انتخاب کرده است؛ برگهٔ تار یا ناخوانا نتیجهٔ ضعیف می‌دهد و همان‌جا ارجاع داده می‌شود. برنامه نمره را نهایی نمی‌کند و جای معلم را نمی‌گیرد؛ کارش کوتاه‌کردن بازبینی است، نه حذف آن.</p>
+
+  <footer class="foot"><span>نمره · متن فروشگاه</span><span>صفحهٔ ۱ از ۳</span></footer>
+</section>
+
+<!-- صفحهٔ ۲ -->
+<section class="page">
+  <header class="top">
+    <div class="brandline"><div><strong>تصاویر فروشگاه</strong><small>هر تصویر، عکس صفحهٔ واقعی برنامه است — همان فایلی که آپلود می‌شود</small></div></div>
+    <div class="doc-tag" dir="ltr">1080 × 1920</div>
+  </header>
+  <p class="lead" style="margin-bottom:2.5mm">عکسِ نسخهٔ در حال اجرای برنامه، با حساب معلم نمونه. تنها چیزی که به عکس اضافه شده، عنوان و توضیح زیر آن است.</p>
+
+  <div class="shots">
+    <div class="shot"><img src="store/google/01-google-1080x1920.png" alt=""><div><strong>۱. کل کار معلم در یک صفحه</strong><p>برگه‌های رسیده، تأییدشده و منتظر بازبینی، با میانگین واقعی کلاس.</p><div class="route">/</div></div></div>
+    <div class="shot"><img src="store/google/02-google-1080x1920.png" alt=""><div><strong>۲. آزمون تازه، در چهار گام</strong><p>مشخصات، بارم، برگه‌ها، اجرا — با ذخیرهٔ خودکار پیش‌نویس.</p><div class="route">/grading</div></div></div>
+    <div class="shot"><img src="store/google/03-google-1080x1920.png" alt=""><div><strong>۳. بارم و کلید پاسخ هر سؤال</strong><p>جمع بارم پیش از دیدن اولین برگه بسته می‌شود.</p><div class="route">/grading?step=2</div></div></div>
+    <div class="shot"><img src="store/google/04-google-1080x1920.png" alt=""><div><strong>۴. برگه‌ها با عکس یا PDF</strong><p>هر برگه به دانش‌آموز خودش نسبت داده می‌شود، دسته‌ای و بدون تغییر نام.</p><div class="route">/grading?step=3</div></div></div>
+    <div class="shot"><img src="store/google/05-google-1080x1920.png" alt=""><div><strong>۵. تصحیح، سؤال به سؤال</strong><p>هر سؤال با بارم و معیار خودش؛ موارد کم‌اطمینان برای معلم کنار می‌رود.</p><div class="route">/grading?step=4</div></div></div>
+    <div class="shot"><img src="store/google/06-google-1080x1920.png" alt=""><div><strong>۶. نمرهٔ پیشنهادی، کنار نام هر دانش‌آموز</strong><p>وضعیت هر برگه روشن است: تصحیح‌شده، تأییدشده یا نیازمند بازبینی.</p><div class="route">/review</div></div></div>
+  </div>
+  <footer class="foot"><span>نمره · تصاویر فروشگاه</span><span>صفحهٔ ۲ از ۳</span></footer>
+</section>
+
+<!-- صفحهٔ ۳ -->
+<section class="page">
+  <header class="top">
+    <div class="brandline"><div><strong>تصاویر فروشگاه (ادامه)</strong><small>گام بازبینی و آنچه پس از تأیید معلم ساخته می‌شود</small></div></div>
+    <div class="doc-tag" dir="ltr">1080 × 1920</div>
+  </header>
+  <p class="lead" style="margin-bottom:2.5mm">گام بازبینی و آنچه پس از تأیید معلم ساخته می‌شود.</p>
+
+  <div class="shots">
+    <div class="shot"><img src="store/google/07-google-1080x1920.png" alt=""><div><strong>۷. نمرهٔ هر سؤال، با دلیل و درجهٔ اطمینان</strong><p>پاسخ دانش‌آموز، نمرهٔ پیشنهادی، اعتماد مدل و پیوند به همان بخش برگه.</p><div class="route">/review?submission=…</div></div></div>
+    <div class="shot"><img src="store/google/08-google-1080x1920.png" alt=""><div><strong>۸. وضعیت هر آزمون</strong><p>چند برگه رسیده، چند برگه تأیید شده و چند برگه منتظر شماست.</p><div class="route">/exams/[id]</div></div></div>
+    <div class="shot"><img src="store/google/09-google-1080x1920.png" alt=""><div><strong>۹. گزارش کلاس</strong><p>میانگین، توزیع نمره و سؤال‌هایی که بیشترین اشتباه را داشته‌اند.</p><div class="route">/reports</div></div></div>
+    <div class="shot"><img src="store/google/10-google-1080x1920.png" alt=""><div><strong>۱۰. کلاس‌ها و دانش‌آموزان</strong><p>فهرست کلاس و سابقهٔ هر دانش‌آموز؛ نمره به نام او ثبت می‌شود.</p><div class="route">/classes</div></div></div>
+    <div class="shot"><img src="store/google/11-google-1080x1920.png" alt=""><div><strong>۱۱. راهنمای روش و پایگاه دانش</strong><p>معیارهای تصحیح مدرسه و نمونه‌های تأییدشده، برای یکسان‌بودن نمره‌دهی.</p><div class="route">/knowledge</div></div></div>
+    <div class="shot"><img src="store/google/12-google-1080x1920.png" alt=""><div><strong>۱۲. سیاست تصحیح، زیر نظر معلم</strong><p>آستانهٔ ارجاع، دقت در برابر سرعت و تأیید الزامی معلم.</p><div class="route">/settings</div></div></div>
+  </div>
+  <footer class="foot"><span>نمره · تصاویر فروشگاه</span><span>صفحهٔ ۳ از ۳</span></footer>
+</section>
+
+</body>
+</html>
