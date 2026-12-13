@@ -5,6 +5,10 @@ on:
       - "**"
     paths:
       - .github/workflows/plesk-deploy-bundle.yml
+      - scripts/build-deploy-zip.cjs
+      - scripts/build-release-bundle.cjs
+      - scripts/standalone-assets.cjs
+      - vendor/nomreh-app.tar.gz
   workflow_dispatch:
     inputs:
       tag: { description: "release tag", required: true, default: "nomreh-deploy" }
@@ -21,6 +25,9 @@ jobs:
         with: { node-version: "22" }
       - run: npm ci --include=dev --omit=optional --engine-strict=false --no-audit --no-fund
       - run: npm run build:plesk
+      # The zip carries vendor/nomreh-app.tar.gz, the tree Plesk unpacks on restart. Regenerate it
+      # from this build so the zip and its payload cannot describe two different builds.
+      - run: npm run build:bundle
       - run: node scripts/build-deploy-zip.cjs
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }
