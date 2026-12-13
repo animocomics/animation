@@ -84,7 +84,10 @@ function main() {
   const apksigner = sdkTool("apksigner") || path.join(path.dirname(aapt2 || ""), "apksigner");
 
   if (argv.includes("--print-badging")) {
-    if (!aapt2) process.exit(1);
+    if (!aapt2) {
+      console.error(`aapt2 not found under ${process.env.ANDROID_HOME || "(ANDROID_HOME unset)"}/build-tools`);
+      process.exit(1);
+    }
     process.stdout.write(run(aapt2, ["dump", "badging", apk]));
     return;
   }
@@ -96,6 +99,7 @@ function main() {
   }
 
   const checks = [];
+  let badgingText = "";
   /*
    * A failed check is also written as a GitHub workflow command, because the step's own log is not
    * always reachable (this repository's logs redirect to a host a sandbox cannot fetch) while the
@@ -121,14 +125,16 @@ function main() {
 
   /* The manifest, read the way the installer reads it. */
   if (!aapt2) {
-    fail("aapt2 is available", "the Android SDK's build-tools are not on ANDROID_HOME, so the manifest cannot be read here");
+    fail("aapt2 is available", `the Android SDK's build-tools are not on ANDROID_HOME (${process.env.ANDROID_HOME || "ANDROID_HOME is unset"}), so the manifest cannot be read here`);
   } else {
     const badging = run(aapt2, ["dump", "badging", apk]);
+    badgingText = badging;
     const packageName = /package: name='([^']+)'/.exec(badging)?.[1] || "";
     const versionName = /versionName='([^']+)'/.exec(badging)?.[1] || "";
     const hasLauncher = /launchable-activity: name='([^']+)'/.test(badging);
     const hasInternet = /uses-permission: name='android\.permission\.INTERNET'/.test(badging);
-    const minSdk = /sdkVersion:'(\d+)'/.exec(badging)?.[1] || "";
+    // aapt2 has used both spellings across build-tools versions; either is the same number.
+    const minSdk = /(?:min)?[sS]dkVersion:'(\d+)'/.exec(badging)?.[1] || "";
 
     if (packageName === "ir.nomreh.app") pass("package name", packageName);
     else fail("package name", `expected ir.nomreh.app, got '${packageName}'`);
@@ -147,6 +153,16 @@ function main() {
     } else {
       pass("permissions", "storage/camera permissions are declared (the file chooser path may need them)");
     }
+  }
+
+  /*
+   * When a manifest check fails, the raw badging is published as its own annotation. It is short (a
+   * few dozen lines) and it is the only way to see what aapt2 actually reported from a machine that
+   * cannot download the job log — which is how "API (blank) is below 24" was found and fixed.
+   */
+  if (!checks.every((check) => check.ok) && badgingText) {
+    const lines = badgingText.split("\n").filter((line) => /^(package|sdkVersion|minSdkVersion|targetSdkVersion|uses-permission|launchable-activity|application|application-label):/.test(line));
+    console.log(`::error title=aapt2 dump badging::${lines.join(" | ").slice(0, 900)}`);
   }
 
   /* The signature. An unsigned release APK does not install. */
