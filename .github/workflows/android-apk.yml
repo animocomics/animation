@@ -231,6 +231,9 @@ jobs:
           # than letting a teacher discover it as a dead-end error message.
           previous=$(gh release view "$tag" --json body --jq .body 2>/dev/null | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1 || true)
           current=$(echo "$cert" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1 || true)
+          # Both fingerprints, printed first: the comparison below silently does nothing when either
+          # is empty, and a check that cannot fail visibly is not a check. (Observed on the 1.0.0 run.)
+          echo "certificate previous=[$previous] current=[$current]"
           upgrade=""
           if [ -n "$previous" ] && [ -n "$current" ] && [ "$previous" != "$current" ]; then
             upgrade="**توجه: این بیلد با کلید تازه امضا شده است.** اندروید اجازه نمی‌دهد روی نسخهٔ قبلی نصب شود؛ باید نسخهٔ قبلی را حذف کنید و بعد نصب کنید. برای اینکه نسخه‌های بعدی روی همین نصب شوند، کلید را یک بار بسازید و در Secrets بگذارید (روش در \`tools/android/README-fa.md\`). گواهی قبلی: \`$previous\`"
