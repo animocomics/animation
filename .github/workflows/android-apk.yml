@@ -224,8 +224,24 @@ jobs:
           echo "$sha  $named" > "$named.sha256"
           badging=$(node tools/android/prove.cjs --print-badging 2>/dev/null | head -8 || true)
           cert=$(node tools/android/prove.cjs --print-cert 2>/dev/null | head -3 || true)
+          # A signing identity is what makes "update" possible: Android refuses to install a build
+          # signed by a different key over an installed one, with "App not installed" and nothing
+          # else. When no key is configured, each run makes a new one — so this compares the
+          # certificate with the one in the previous release notes and says so at the top, rather
+          # than letting a teacher discover it as a dead-end error message.
+          previous=$(gh release view "$tag" --json body --jq .body 2>/dev/null | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1 || true)
+          current=$(echo "$cert" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1 || true)
+          upgrade=""
+          if [ -n "$previous" ] && [ -n "$current" ] && [ "$previous" != "$current" ]; then
+            upgrade="**توجه: این بیلد با کلید تازه امضا شده است.** اندروید اجازه نمی‌دهد روی نسخهٔ قبلی نصب شود؛ باید نسخهٔ قبلی را حذف کنید و بعد نصب کنید. برای اینکه نسخه‌های بعدی روی همین نصب شوند، کلید را یک بار بسازید و در Secrets بگذارید (روش در \`tools/android/README-fa.md\`). گواهی قبلی: \`$previous\`"
+            echo "::warning title=new signing key::this APK will not install over the previous one (certificate $previous → $current). Add ANDROID_KEYSTORE_BASE64 to secrets to keep one identity."
+          fi
           {
             echo "نسخهٔ اندروید «نمره» — همان وب‌اپ، در یک قالب نازک اندرویدی."
+            if [ -n "$upgrade" ]; then
+              echo ""
+              echo "$upgrade"
+            fi
             echo ""
             echo "**نصب:** فایل را روی گوشی باز کنید. اندروید برای نصب از بیرون فروشگاه هشدار می‌دهد؛ اجازه دهید."
             echo ""
