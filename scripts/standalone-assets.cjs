@@ -134,6 +134,68 @@ console.log("    pdf.js in the standalone tree: text decoded, page rendered (" +
   }
 }
 
+
+/**
+ * Drop optional native packages this server can never load.
+ *
+ * `@img/sharp-*` is Next's image optimiser, and this app does not use it (no `next/image` anywhere).
+ * npm installs it for every platform anyway, and the standalone tracer copies whole package
+ * directories — measured on this build: 18 MB of linux-x64 libvips, 19 MB of the musl flavour, plus
+ * Windows, macOS, ARM and a 9 MB wasm fallback, 37 MB in total for a package nothing imports. On a
+ * host with a quota, a bundle that cannot be unpacked is the bug, and 37 MB of upload is what makes
+ * it fail.
+ *
+ * The rule is the host, not a list: a package whose name carries a platform token this machine is not
+ * is removed, and the one this build actually loads stays — so a Windows or musl build keeps its own.
+ */
+function trimForeignBinaries() {
+  const host = process.platform === "linux"
+    ? (isMusl() ? "linuxmusl" : "linux")
+    : process.platform === "win32" ? "win32" : process.platform;
+  const architecture = process.arch === "x64" ? "x64" : process.arch;
+  const scopes = ["@img", "@napi-rs", "@next"];
+  const platformToken = /(win32|darwin|linuxmusl|linux|freebsd|android|wasm32)/;
+  let removed = 0;
+  let bytes = 0;
+  for (const scope of scopes) {
+    const directory = path.join(standalone, "node_modules", scope);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(directory);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const token = platformToken.exec(name)?.[1];
+      if (!token) continue;
+      // Keep the host's own flavour: right OS, and the right architecture when the name says one.
+      const isHost = token === host && (!/(x64|arm64|ia32|armv7)/.test(name) || name.includes(architecture));
+      if (isHost) continue;
+      const target = path.join(directory, name);
+      bytes += sizeOf(target);
+      fs.rmSync(target, { recursive: true, force: true });
+      removed += 1;
+    }
+  }
+  if (removed) console.log(`    standalone tree: removed ${removed} package(s) for other platforms, ${(bytes / 1048576).toFixed(0)} MB`);
+}
+
+/** Is this host musl rather than glibc? The two need different native binaries. */
+function isMusl() {
+  try {
+    return fs.readFileSync("/usr/bin/ldd", "utf8").includes("musl");
+  } catch {
+    return false;
+  }
+}
+
+/** Bytes of a file or directory, for the one line the operator reads. */
+function sizeOf(target) {
+  const stat = fs.statSync(target);
+  if (!stat.isDirectory()) return stat.size;
+  return fs.readdirSync(target).reduce((sum, name) => sum + sizeOf(path.join(target, name)), 0);
+}
+
 function main() {
   if (!fs.existsSync(standalone)) {
     console.log("no .next/standalone in this build; nothing to complete.");
@@ -141,6 +203,7 @@ function main() {
   }
   for (const asset of RUNTIME_ASSETS) copyAsset(asset);
   copyStatic();
+  trimForeignBinaries();
   provePdfWorks();
   console.log("    standalone tree: static assets copied, pdf.js complete");
 }

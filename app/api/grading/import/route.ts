@@ -181,6 +181,10 @@ export async function POST(request: Request) {
      * one that uses each reader where it is exact.
      */
     const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
+    logImport(
+      `start: ${files.length} source(s) [${files.map((file) => `${file.type.replace("application/", "")} ${Math.round(file.data.length * 0.75 / 1024)}KB`).join(", ")}], `
+      + `text layer ${textPlan ? (textPlan.scanned ? "none (scan)" : `prose pages ${textPlan.prosePages.join("/")}`) : "not applicable"}, provider ${config.provider}`,
+    );
     /* Only the pages that need eyes are rendered; the rest of the file is already read. */
     const renderOnly = textPlan && !textPlan.scanned && textPlan.formulaPages.length ? textPlan.formulaPages : undefined;
 
@@ -346,6 +350,10 @@ export async function POST(request: Request) {
         } else {
           failImportJob(started.job.id, { status: 500, message: error instanceof Error ? error.message : "خواندن سؤال و کلید کامل نشد." });
         }
+        /* The panel only ever shows the job's status, so an import that failed inside the background
+         * task left nothing behind that an operator could read. Every branch above writes the same
+         * line here: what failed, and what it said. */
+        logImport(`job ${started.job.id} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     })();
 
