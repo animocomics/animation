@@ -1,0 +1,18 @@
+# Shell scripts and the Node entry points are executed on a Linux host: a CRLF checkout makes
+# them fail with "bad interpreter" or a syntax error at line 1. Pin LF for them.
+*.sh text eol=lf
+*.cjs text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary artifacts: never touch them.
+*.tar.gz binary
+*.tgz binary
+*.xz binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.apk binary
