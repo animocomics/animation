@@ -52,3 +52,8 @@ tools/platform-exe/dist/
 /android/local.properties
 /android/.idea/
 /android/capacitor-cordova-android-plugins/build/
+
+# The prebuilt application payload is committed because Plesk's Git deployment runs no build.
+# It is the single largest file in the repository (56 MB) and grows the clone for everyone.
+# The prepared release bundle (releases/tag/nomreh-deploy) carries the same payload and is the
+# recommended route: it uploads once and never enters anyone's clone.

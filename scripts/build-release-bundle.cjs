@@ -193,6 +193,16 @@ function main() {
   console.log("Packing the prebuilt application…");
   const appSize = packApp();
   console.log(`  vendor/nomreh-app.tar.gz      ${(appSize / 1048576).toFixed(1)} MB`);
+  /*
+   * Stamp the payload with the source it was packed from.
+   *
+   * Plesk deploys by copying files and runs no command, so a commit is not a deployment: without this
+   * stamp the host has no way to tell that the source it just received is newer than the build it is
+   * still serving, and `scripts/plesk-bootstrap.cjs` will happily keep the old application. The stamp
+   * turns that silent gap into one sentence in the log.
+   */
+  const stamped = require("./payload-manifest.cjs").writeManifest(ROOT);
+  console.log(`  vendor/nomreh-app.json        source ${stamped.sourceDigest.slice(0, 12)}… build ${stamped.buildId}`);
   console.log("");
   console.log("Deployable as-is: the host unpacks both on first run and serves. No build, no npm install.");
 }

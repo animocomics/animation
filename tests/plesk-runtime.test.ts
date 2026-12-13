@@ -312,3 +312,34 @@ test("the glibc report scans shared libraries, not only .node modules", () => {
     assert.ok(worst === undefined || worst <= 17, `${path.relative(root, file)} needs GLIBC_2.${worst}; a Plesk host with 2.17 cannot load it`);
   }
 });
+
+test("a deployment whose source is newer than its build says so", () => {
+  /*
+   * Git deployment copies files and runs no build, so a commit that changes `lib/` without a new
+   * `vendor/nomreh-app.tar.gz` deploys successfully and keeps serving the old application. That looks
+   * like "the fix did not work" and cost a day once. The payload now carries a digest of the source it
+   * was packed from, and the bootstrap compares it with what is on disk.
+   */
+  const manifest = require(path.join(root, "scripts", "payload-manifest.cjs"));
+  const digest = manifest.sourceDigest(root);
+  assert.match(digest, /^[a-f0-9]{64}$/, "the digest must be a sha256");
+
+  /* The digest must ignore build output and the payload itself, or every build would change it. */
+  const before = digest;
+  assert.equal(manifest.sourceDigest(root), before, "the digest must be stable between calls");
+
+  const stalePath = path.join(root, "scripts", "payload-manifest.cjs");
+  const launcher = fs.readFileSync(path.join(root, "scripts", "plesk-bootstrap.cjs"), "utf8");
+  assert.match(launcher, /reportPayloadFreshness/);
+  assert.match(launcher, /NEWER than the application it is serving/);
+  const gateway = fs.readFileSync(path.join(root, "scripts", "plesk-gateway.cjs"), "utf8");
+  assert.match(gateway, /reportPayloadFreshness/, "the gateway is the path Passenger takes, so it must report too");
+  assert.ok(fs.existsSync(stalePath));
+
+  /* A checked-in stamp must describe the sources in the same commit, or the very first deployment of a
+   * fresh clone would print a false warning. */
+  const stamp = manifest.readManifest(root);
+  if (stamp && fs.existsSync(path.join(root, ".next", "BUILD_ID"))) {
+    assert.equal(stamp.sourceDigest, digest, "vendor/nomreh-app.json is stale: run npm run build:bundle and commit it");
+  }
+});

@@ -97,6 +97,50 @@ Host memory: 3940 MB total, heap cap for this build: 1710 MB.
 
 ---
 
+## ۰٫۶) اگر با Git دیپلوی می‌کنید (Pull / Deploy now) — این را بخوانید
+
+Git فقط **فایل** را کپی می‌کند و **هیچ دستوری اجرا نمی‌کند**. پس «deploy موفق» با «کد جدید در حال اجرا»
+یکی نیست:
+
+| کاری که کردید | نتیجهٔ واقعی |
+|---|---|
+| کامیت فقط `lib/` یا `app/` را عوض کرده | Git آن را می‌آورد، ولی سرور همان build قبلی را سرو می‌کند |
+| `npm run build:plesk` و `npm run build:bundle` هم اجرا و **کامیت** شده | build و payload جدید می‌آید و بعد از Restart اجرا می‌شود |
+
+از v32 این حالت **در لاگ گفته می‌شود**، نه حدس زده:
+
+```text
+WARNING: this checkout is NEWER than the application it is serving.
+  source now      dcc8e7e77cec…
+  application     b789a37ee36b… (packed 2026-12-13T12:09:38.405Z)
+  The Git deployment copied source files but no new build, so the old server keeps running.
+```
+
+و وقتی همه‌چیز هم‌خوان باشد:
+
+```text
+The running application matches this source (build x6Ow7X6FY_IdtTjlydJ-K).
+```
+
+### اندازهٔ مخزن — چیزی که باید بدانید
+
+`vendor/nomreh-app.tar.gz` (۵۶ مگابایت) در گیت **کامیت شده** است، چون Git هیچ buildی اجرا نمی‌کند و بدون
+آن، دیپلوی از Git چیزی برای اجرا ندارد. پیامدها:
+
+- clone/`pull` هر بار این ۵۶ مگابایت را بررسی می‌کند (کامیت‌های بعدی که فقط `lib/` را عوض کنند سبک‌اند).
+- Git هر بستهٔ جدید را به‌صورت کامل در تاریخ نگه می‌دارد؛ مخزن با هر بار بازسازی payload سنگین‌تر می‌شود.
+- اگر فقط می‌خواهید برنامه را **بالا بیاورید**، بستهٔ آماده (بخش ۰٫۵) بهتر است: یک‌بار دانلود، بدون clone.
+
+اگر از Git دیپلوی می‌کنید، ترتیب درست همین است:
+
+```text
+git pull            →  npm run build:plesk  →  npm run build:bundle  →  git add -A  →  git commit  →  push
+```
+
+یا بدون هیچ build روی هاست: بستهٔ آماده را استخراج کنید و Restart بزنید.
+
+---
+
 ## ۱) زیردامنهٔ جدید را بساز
 
 در Plesk → **Websites & Domains** → **Add Subdomain** (یا Add Domain):

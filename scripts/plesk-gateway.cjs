@@ -99,6 +99,9 @@ async function start() {
   const bootstrap = require(BOOTSTRAP);
   bootstrap.removePlaceholderIndex();
   bootstrap.ensureApplication();
+  // The gateway is the path Passenger actually takes, so the freshness report belongs here too:
+  // otherwise a host that deploys through the panel never learns its build is older than its source.
+  if (typeof bootstrap.reportPayloadFreshness === "function") bootstrap.reportPayloadFreshness();
   const nodeBinary = bootstrap.ensureRuntime();
   const dataDirectory = bootstrap.refreshDataDirectory();
   log(`using ${nodeBinary}, data in ${dataDirectory}`);

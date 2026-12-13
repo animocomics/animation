@@ -245,6 +245,7 @@ function ensureApplication(options = {}) {
   const missing = essentials.filter((file) => !fs.existsSync(file));
   if (!force && stamp === fingerprint && !missing.length) {
     say("The prebuilt application is already unpacked.");
+    reportPayloadFreshness();
     return;
   }
   if (missing.length) say(`Re-unpacking: ${missing.map((file) => path.relative(APP_ROOT, file)).join(", ")} missing.`);
@@ -253,6 +254,40 @@ function ensureApplication(options = {}) {
   if (!fs.existsSync(APP_MARKER)) fatal("the application archive did not unpack into .next/ — the upload may be truncated.");
   fs.writeFileSync(STAMP, fingerprint, { mode: 0o600 });
   say("The prebuilt application is ready. Nothing was compiled.");
+}
+
+/**
+ * Is the running application older than the source that was just deployed?
+ *
+ * Plesk's Git deployment copies files and runs no commands, so "deployed" and "running" are two
+ * different facts, and the panel only shows the first one. A commit that changes `lib/` without a new
+ * `vendor/nomreh-app.tar.gz` produces a successful deployment of a server that kept the previous code —
+ * which looks like "the fix did not work", not like "the build was never shipped".
+ *
+ * The payload carries a digest of the source it was packed from (`vendor/nomreh-app.json`, written by
+ * `npm run build:bundle`). Comparing it with the source on disk is cheap (a few hundred files, no
+ * node_modules) and answers the question exactly. A mismatch is reported, never acted on: replacing a
+ * working server on the strength of a digest would be a worse failure than the one being reported.
+ */
+function reportPayloadFreshness() {
+  let manifest;
+  let current;
+  try {
+    manifest = require("./payload-manifest.cjs").readManifest(APP_ROOT);
+    current = require("./payload-manifest.cjs").sourceDigest(APP_ROOT);
+  } catch {
+    return; // no manifest, or a layout without the module: nothing trustworthy to say
+  }
+  if (manifest && manifest.sourceDigest === current) {
+    say(`The running application matches this source (build ${manifest.buildId || "unknown"}).`);
+    return;
+  }
+  say("WARNING: this checkout is NEWER than the application it is serving.");
+  say(`  source now      ${current.slice(0, 12)}…`);
+  say(`  application     ${manifest ? `${String(manifest.sourceDigest).slice(0, 12)}… (packed ${manifest.packedAt || "unknown"})` : "(no vendor/nomreh-app.json in this deployment)"}`);
+  say("  The Git deployment copied source files but no new build, so the old server keeps running.");
+  say("  Fix, on a machine that can build: npm run build:plesk && npm run build:bundle, commit both .next and");
+  say("  vendor/, then deploy again. The prepared release bundle needs no build at all.");
 }
 
 /**
@@ -402,4 +437,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { ensureApplication, ensureRuntime, passengerActive, refreshDataDirectory, removePlaceholderIndex, run };
+module.exports = { ensureApplication, ensureRuntime, reportPayloadFreshness, passengerActive, refreshDataDirectory, removePlaceholderIndex, run };
