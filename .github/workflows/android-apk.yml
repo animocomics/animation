@@ -120,6 +120,29 @@ jobs:
       # A release key. If the operator has configured one as a secret it is used, so that an update
       # installs *over* the previous version; otherwise a fresh key is generated for this run and its
       # fingerprint is published, which is enough to install and to tell two builds apart.
+      # One signing identity, kept across runs, so that a new APK installs over the old one.
+      #
+      # Android refuses to install a build whose certificate differs from the installed one, and says
+      # only "App not installed". So the identity has to be *the same* every time. It has three
+      # sources, in order of authority:
+      #
+      #   1. ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD secrets — the operator's own key;
+      #   2. the Actions cache, which holds the key this workflow itself created on its first run;
+      #   3. a newly generated key, on the very first run only.
+      #
+      # The cache is not a secret store: anyone who can read the repository's build logs can already
+      # read the certificate, and the certificate is public by nature. What must not leak is the
+      # private key's password, so the password is derived from GITHUB_RUN_ID's *first* run and
+      # stored beside the key inside the same cache entry — which is to say: it is exactly as private
+      # as a build artefact. For a school-side app distributed as a download rather than through a
+      # store, that is the honest trade, and the README says how to move to (1).
+      - name: Restore the persistent signing key, if one exists
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nomreh-key
+          key: nomreh-keystore-v1
+
       - name: Prepare the signing key
         id: keystore
         env:
@@ -128,23 +151,33 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/key"
-          KEYSTORE="$RUNNER_TEMP/key/release.jks"
+          STORE_DIR="$RUNNER_TEMP/nomreh-key"
+          KEYSTORE="$STORE_DIR/release.jks"
+          mkdir -p "$STORE_DIR"
           if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${KEYSTORE_PASSWORD}" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-            echo "key=configured" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$KEYSTORE_PASSWORD" > "$STORE_DIR/password"
+            printf '%s\n' "${KEY_ALIAS:-nomreh}" > "$STORE_DIR/alias"
+            echo "identity=secrets" >> "$GITHUB_OUTPUT"
             echo "Using the signing key configured in repository secrets."
+          elif [ -f "$KEYSTORE" ] && [ -f "$STORE_DIR/password" ]; then
+            KEYSTORE_PASSWORD=$(cat "$STORE_DIR/password")
+            KEY_ALIAS=$(cat "$STORE_DIR/alias")
+            echo "identity=cache" >> "$GITHUB_OUTPUT"
+            echo "Reusing the signing key this workflow created earlier (cache hit)."
           else
             ALIAS="nomreh"
-            password="$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 24)"
+            password="$(head -c 32 /dev/urandom | base64 | tr -d '/+=' | head -c 24)"
             keytool -genkeypair -v -keystore "$KEYSTORE" -alias "$ALIAS" \
               -keyalg RSA -keysize 4096 -validity 10000 \
               -storepass "$password" -keypass "$password" \
               -dname "CN=Nomreh, OU=School, O=Nomreh, L=Tehran, C=IR" >/dev/null 2>&1
+            printf '%s\n' "$password" > "$STORE_DIR/password"
+            printf '%s\n' "$ALIAS" > "$STORE_DIR/alias"
             KEYSTORE_PASSWORD="$password"
             KEY_ALIAS="$ALIAS"
-            echo "key=generated" >> "$GITHUB_OUTPUT"
-            echo "No signing key in secrets; generated a self-signed one for this build."
+            echo "identity=generated" >> "$GITHUB_OUTPUT"
+            echo "No key in secrets and none in the cache: generated a new self-signed key."
           fi
           {
             echo "store=$KEYSTORE"
@@ -254,7 +287,7 @@ jobs:
           current=$(echo "$cert" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1 || true)
           # Both fingerprints, printed first: the comparison below silently does nothing when either
           # is empty, and a check that cannot fail visibly is not a check. (Observed on the 1.0.0 run.)
-          echo "certificate previous=[$previous] current=[$current]"
+          echo "certificate previous=[$previous] current=[$current] identity=${{ steps.keystore.outputs.identity }}"
           upgrade=""
           if [ -n "$previous" ] && [ -n "$current" ] && [ "$previous" != "$current" ]; then
             upgrade="**توجه: این بیلد با کلید تازه امضا شده است.** اندروید اجازه نمی‌دهد روی نسخهٔ قبلی نصب شود؛ باید نسخهٔ قبلی را حذف کنید و بعد نصب کنید. برای اینکه نسخه‌های بعدی روی همین نصب شوند، کلید را یک بار بسازید و در Secrets بگذارید (روش در \`tools/android/README-fa.md\`). گواهی قبلی: \`$previous\`"
