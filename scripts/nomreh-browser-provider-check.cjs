@@ -71,7 +71,7 @@ async function run() {
   await page.goto(`${ORIGIN}/login`, { waitUntil: "domcontentloaded", timeout: 30000 });
   await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => undefined);
   await page.locator("#login-username").fill(process.env.NOMREH_ADMIN_USERNAME || "admin");
-  await page.locator("#login-password").fill(process.env.NOMREH_ADMIN_PASSWORD || "Admin@1405");
+  await page.locator("#login-password").fill(process.env.NOMREH_ADMIN_PASSWORD || "123456789");
   const loginResponsePromise = page.waitForResponse((response) => response.url() === `${ORIGIN}/api/auth/login` && response.request().method() === "POST", { timeout: 30000 });
   await page.getByRole("button", { name: "ورود به فضای کاری", exact: true }).click();
   const loginResponse = await loginResponsePromise;

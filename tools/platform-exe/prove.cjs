@@ -124,7 +124,7 @@ async function main() {
     const examNew = await request(`${base}/exams/new`, { headers: { cookie: teacher.cookie } });
     check("new exam page renders", examNew.status === 200, `HTTP ${examNew.status}`);
 
-    const admin = await login("admin", "Admin@1405");
+    const admin = await login("admin", "123456789");
     const adminPage = await request(`${base}/admin`, { headers: { cookie: admin.cookie } });
     check("admin logs in and opens /admin", admin.res.status === 200 && adminPage.status === 200, `HTTP ${admin.res.status}/${adminPage.status}`);
 

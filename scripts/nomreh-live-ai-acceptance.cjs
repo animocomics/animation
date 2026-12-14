@@ -166,9 +166,9 @@ async function run() {
   admin = await request.newContext({ extraHTTPHeaders: browserHeaders });
   teacher = await request.newContext({ extraHTTPHeaders: browserHeaders });
   const adminUsername = process.env.NOMREH_ADMIN_USERNAME || "admin";
-  const adminPassword = process.env.NOMREH_ADMIN_PASSWORD || "Admin@1405";
+  const adminPassword = process.env.NOMREH_ADMIN_PASSWORD || "123456789";
   const teacherUsername = process.env.NOMREH_TEACHER_USERNAME || "teacher";
-  const teacherPassword = process.env.NOMREH_TEACHER_PASSWORD || "Teacher@1405";
+  const teacherPassword = process.env.NOMREH_TEACHER_PASSWORD || "123456789";
   await login(admin, adminUsername, adminPassword);
 
   const providerResult = await api(admin, "GET", "/api/provider");

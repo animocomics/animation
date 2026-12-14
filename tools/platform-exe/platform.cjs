@@ -25,7 +25,7 @@ const http = require("http");
 const zlib = require("zlib");
 const { spawn } = require("child_process");
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const PORT = Number(process.env.NOMREH_PORT || process.env.PORT || 4860);
 
 /** Where the platform's own files live. Kept out of the data directory when asked. */
@@ -123,14 +123,17 @@ function main() {
   process.env.NOMREH_DATA_DIR = dataDir;
   // The seeded accounts, stated here so the first run has a way in. An operator who wants
   // different ones sets these before starting the file.
-  process.env.NOMREH_ADMIN_PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "Admin@1405";
+  process.env.NOMREH_ADMIN_PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "123456789";
+  // Upgrade users of the first published EXE from its old built-in default, but preserve
+  // passwords they chose themselves. The migration runs once when the database is opened.
+  process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD = process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD || "Admin@1405";
   process.env.NOMREH_TEACHER_USERNAME = process.env.NOMREH_TEACHER_USERNAME || "knowledge";
   process.env.NOMREH_TEACHER_PASSWORD = process.env.NOMREH_TEACHER_PASSWORD || "123456789";
 
   waitForServer(`http://127.0.0.1:${port}/login`, (up) => {
     if (up) {
       console.log(`\n  آماده است: http://127.0.0.1:${port}`);
-      console.log("  ورود مدیر: admin / Admin@1405");
+      console.log("  ورود مدیر: admin / 123456789");
       console.log("  ورود معلم: knowledge / 123456789\n");
       if (process.env.NOMREH_NO_BROWSER !== "1") openBrowser(`http://127.0.0.1:${port}/login`);
     } else {

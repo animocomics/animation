@@ -3,6 +3,7 @@ import { mkdirSync } from "fs";
 import path from "path";
 import { Database, type DatabaseConnection } from "./sqlite";
 import { hashPassword } from "./password";
+import { migrateLegacyAdminPassword } from "./admin-password-migration";
 
 /**
  * The starting passwords, in one place, because three things must agree about them: the seed below,
@@ -162,6 +163,19 @@ function createDatabase(): DatabaseConnection {
     }
   });
   seed();
+  const legacyAdminPassword = process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD || "";
+  if (legacyAdminPassword) {
+    const adminUsername = process.env.NOMREH_ADMIN_USERNAME || "admin";
+    if (migrateLegacyAdminPassword(database, {
+      username: adminUsername,
+      fromPassword: legacyAdminPassword,
+      toPassword: DEFAULT_PASSWORDS.admin,
+    })) {
+      console.info("Nomreh: migrated the legacy default administrator password; saved data and provider settings were kept.");
+    }
+    // This is an opt-in, one-time launcher migration, not a standing password reset policy.
+    delete process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD;
+  }
   return database;
 }
 

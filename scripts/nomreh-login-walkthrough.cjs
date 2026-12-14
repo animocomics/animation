@@ -38,7 +38,7 @@ const ORIGIN = (() => {
 })();
 
 const USERNAME = process.env.NOMREH_ADMIN_USERNAME || "admin";
-const PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "Admin@1405";
+const PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "123456789";
 
 const lines = [];
 function say(label, value) {
