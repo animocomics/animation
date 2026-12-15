@@ -22,10 +22,9 @@
  *   NOMREH_CALL_OUTPUT_TOKENS   output budget per call     (0/unset = NOMREH_MAX_OUTPUT_TOKENS, else 32768)
  *   NOMREH_IMAGE_TOKENS         what one page image costs  (default 1200)
  *   NOMREH_QUESTION_TOKENS      what one graded question costs in the answer (default 260)
- *   NOMREH_MAX_CALLS            refuse instead of planning more calls than this (default 12)
+ *   NOMREH_MAX_CALLS            refuse instead of planning more calls than this (default/max 120, the host's outbound safety window)
  *   NOMREH_MAX_PAGES_PER_CALL   images in one request      (0/unset = the provider's own limit)
  *   NOMREH_CALL_INTERVAL_MS     pause between calls        (default 0)
- *   NOMREH_GRADING_BUDGET_MS    stop planning past this    (default 0 = no deadline)
  */
 
 /** Context windows, when the vendor is not configured explicitly. Assumed low, never high. */
@@ -54,16 +53,12 @@ export interface CallBudget {
   maxFilesPerCall: number;
   /** Pause between calls, so a rate-limited free tier is not asked twelve times in one second. */
   intervalMs: number;
-  /** Wall-clock limit for the whole planned run. Calls are dropped from the plan past it. */
-  deadlineMs: number;
 }
 
 export interface GradingCallPlan {
   /** One entry per model call: which page files go in, which questions are answered. */
   groups: Array<{ files: number[]; questionIds: string[] }>;
-  /** Questions no call covers, because the deadline or the cap dropped them. Never silently graded. */
-  uncovered: string[];
-  /** True when the plan exceeds the call cap; the caller should refuse with an explanation. */
+  /** True when the plan exceeds a real provider/host limit; the caller must refuse the whole job. */
   oversize: boolean;
   /** Human-readable reasons, in Persian, for the step log and the error message. */
   notes: string[];
@@ -96,24 +91,18 @@ export function callBudget(env: NodeJS.ProcessEnv = process.env, provider = ""):
     imageTokens: numberSetting(env.NOMREH_IMAGE_TOKENS, 1200, 100, 20000),
     questionTokens: numberSetting(env.NOMREH_QUESTION_TOKENS, 260, 40, 4000),
     /*
-     * 12 was enough while a PDF could not exceed 20 pages, and it is not enough now.
-     *
-     * A call carries one page group and one question group; a 40-page scanned sheet at 5 images per
-     * call is 8 calls before any question grouping is considered. Leaving the cap at 12 would refuse
-     * exactly the sheets the higher page limit was raised to accept — and refuse them with "too many
-     * calls" instead of "too many pages", which is a worse sentence for the same wall.
-     *
-     * The ceiling is 60 because the host's egress allowance is the real limit (120 requests per 20
-     * minutes, see provider-rate-limit.ts): a plan above 60 calls cannot finish inside one window
-     * even when nothing else is running. Operators with a larger allowance raise both numbers.
+     * There is no PDF page-count ceiling. The only planning ceiling is the host's actual shared
+     * outbound safety window: 120 provider requests per 20 minutes (provider-rate-limit.ts). Keep
+     * this aligned with that guard so a long PDF is split and processed in order, not rejected by an
+     * arbitrary smaller application cap. If other site traffic consumes the shared window first, the
+     * provider guard returns its explicit rate-limit error instead of a partial grade.
      */
-    maxCalls: numberSetting(env.NOMREH_MAX_CALLS, 40, 1, 60),
+    maxCalls: numberSetting(env.NOMREH_MAX_CALLS, 120, 1, 120),
     /* The vendor's own limit, unless the operator has measured a different one. */
     maxFilesPerCall: provider
       ? providerMaxFiles(provider as ProviderId, env.NOMREH_MAX_PAGES_PER_CALL)
       : numberSetting(env.NOMREH_MAX_PAGES_PER_CALL, 0, 0, 30),
     intervalMs: numberSetting(env.NOMREH_CALL_INTERVAL_MS, 0, 0, 60_000),
-    deadlineMs: numberSetting(env.NOMREH_GRADING_BUDGET_MS, 0, 0, 3_600_000),
   };
 }
 
@@ -153,24 +142,38 @@ function slice<T>(items: T[], size: number): T[][] {
  * each one told what has already been answered, so the answer stays short enough to finish. That is
  * a saving in output tokens, not in calls.
  *
- * `deadlineMs` is the operator's wall clock, not ours. Past it, the remaining calls are kept out of
- * the plan and their questions are reported as uncovered, so the run ends with a result that names
- * what it did not reach instead of being killed by a proxy with no result at all.
+ * There is no whole-job wall-clock cutoff. Each provider call has its own timeout; once a plan is
+ * accepted, every planned page/question combination runs in order or the job fails explicitly.
  */
 export function planGradingCalls(input: {
   promptTokens: number;
   fileTokens: number[];
   questions: Array<{ id: string }>;
   budget: CallBudget;
-  /** Estimated seconds one call takes, for the deadline arithmetic. 0 = unknown, do not predict. */
-  callSeconds?: number;
+  /** Raw per-file bytes, when the provider has an outbound body-size limit. */
+  fileBytes?: number[];
+  /** Provider's maximum aggregate attachment bytes for one request; 0/unset means unknown. */
+  maxBytesPerCall?: number;
 }): GradingCallPlan {
-  const { promptTokens, fileTokens, questions, budget } = input;
+  const { promptTokens, fileTokens, fileBytes, maxBytesPerCall, questions, budget } = input;
   const notes: string[] = [];
   const fileIndexes = fileTokens.map((_, index) => index);
   const allQuestions = questions.map((question) => question.id);
 
-  if (!allQuestions.length) return { groups: [], uncovered: [], oversize: false, notes: ["هیچ سؤالی برای تصحیح وجود ندارد."] };
+  if (!allQuestions.length) return { groups: [], oversize: false, notes: ["هیچ سؤالی برای تصحیح وجود ندارد."] };
+  if (fileBytes && fileBytes.length !== fileTokens.length) {
+    return { groups: [], oversize: true, notes: ["اندازهٔ پیوست‌های آماده‌شده با صفحه‌های برنامه‌ریزی‌شده هماهنگ نیست؛ هیچ صفحه‌ای ارسال نشد."] };
+  }
+  if (fileBytes && maxBytesPerCall && maxBytesPerCall > 0) {
+    const oversizedIndex = fileBytes.findIndex((bytes) => bytes > maxBytesPerCall);
+    if (oversizedIndex >= 0) {
+      return {
+        groups: [],
+        oversize: true,
+        notes: [`تصویر/فایل شمارهٔ ${oversizedIndex + 1} به‌تنهایی ${fileBytes[oversizedIndex]} بایت است و از سقف ${maxBytesPerCall} بایت هر درخواست بیشتر است؛ هیچ صفحه‌ای ارسال نشد. حجم یا وضوح همین فایل را کاهش دهید.`],
+      };
+    }
+  }
 
   /* Which page groups fit the context — and the provider's own image count, when that is lower. */
   let fileGroups: number[][] = [fileIndexes];
@@ -203,6 +206,29 @@ export function planGradingCalls(input: {
     }
     fileGroups = capped;
   }
+  if (fileBytes && maxBytesPerCall && maxBytesPerCall > 0) {
+    const before = fileGroups.length;
+    const byteCapped: number[][] = [];
+    for (const group of fileGroups) {
+      let current: number[] = [];
+      let usedBytes = 0;
+      for (const index of group) {
+        const bytes = Math.max(0, fileBytes[index] || 0);
+        if (current.length && usedBytes + bytes > maxBytesPerCall) {
+          byteCapped.push(current);
+          current = [];
+          usedBytes = 0;
+        }
+        current.push(index);
+        usedBytes += bytes;
+      }
+      if (current.length) byteCapped.push(current);
+    }
+    if (byteCapped.length > before) {
+      notes.push(`حجم پیوست‌ها نیز رعایت شد: صفحه‌ها به ${byteCapped.length} دستهٔ زیر سقف ${maxBytesPerCall} بایت هر درخواست تقسیم شدند.`);
+    }
+    fileGroups = byteCapped;
+  }
 
   /* Which question groups fit the answer budget. */
   let questionGroups: string[][] = [allQuestions];
@@ -224,36 +250,16 @@ export function planGradingCalls(input: {
     notes.push(`در مجموع ${groups.length} تماس لازم است: ${fileGroups.length} دستهٔ صفحه × ${questionGroups.length} دستهٔ سؤال. هر تماس پشت سر هم و با پاسخ‌های قبلی اجرا می‌شود تا هم مدل کوچک کم نیاورد و هم نرخ درخواست سرویس‌دهنده پر نشود.`);
   }
 
-  /* The cap. Past it the plan is refused, because a half-graded sheet presented as a score is worse
-   * than a clear refusal. */
-  let oversize = groups.length > budget.maxCalls;
-  /* A refused plan keeps its calls: the caller refuses with the count and the notes, and the operator
-   * needs both to decide what to change. Only `oversize` decides whether they run. */
-  let kept = groups;
-  const uncovered: string[] = [];
+  /* Every planned page/question call is retained. If the plan exceeds the host's real request
+   * window, refuse the whole job before sending anything rather than trimming a long PDF. */
+  const oversize = groups.length > budget.maxCalls;
   if (oversize) {
     notes.push(
       `این برگه ${groups.length} تماس با مدل لازم دارد و سقف ${budget.maxCalls} است. ` +
-        "سقف را با NOMREH_MAX_CALLS بالا ببرید، یا برگه را به چند فایل کوچک‌تر تقسیم کنید، یا مدلی با پنجرهٔ بزرگ‌تر انتخاب کنید.",
+        "برای رعایت پنجرهٔ مشترک خروجی، کل کار پیش از ارسال رد شد؛ هیچ صفحه‌ای حذف یا نیمه‌کاره تصحیح نشد. اگر NOMREH_MAX_CALLS کمتر از حداکثر ۱۲۰ است آن را تا ۱۲۰ بالا ببرید؛ طرح بزرگ‌تر را به چند کار جدا تقسیم کنید و با رعایت پنجرهٔ خروجی اجرا کنید یا از مدلی با پنجرهٔ بزرگ‌تر استفاده کنید.",
     );
-  } else if (budget.deadlineMs > 0 && input.callSeconds && input.callSeconds > 0) {
-    /* The deadline trims the tail of the plan instead of letting a proxy kill the whole run. */
-    const fits = Math.max(1, Math.floor(budget.deadlineMs / (input.callSeconds * 1000)));
-    if (fits < kept.length) {
-      const dropped = kept.slice(fits);
-      kept = kept.slice(0, fits);
-      const answered = new Set(kept.flatMap((group) => group.questionIds));
-      const missed = allQuestions.filter((id) => !answered.has(id));
-      uncovered.push(...missed);
-      notes.push(
-        `زمان در نظر گرفته‌شده برای مرحلهٔ خواندن حدود ${Math.round(budget.deadlineMs / 1000)} ثانیه است؛ ${kept.length} تماس از ${groups.length} تماس انجام می‌شود و ${missed.length} سؤال بی‌نتیجه می‌ماند. ` +
-          "همان سؤال‌ها در گزارش به‌عنوان «تصحیح نشده» علامت می‌خورند تا با نمرهٔ صفر اشتباه نشوند. " +
-          "بازبینی دوم و پرسیدن دوبارهٔ پاسخ‌های ناقص، اگر لازم شوند، جدا از این زمان‌اند.",
-      );
-      oversize = false;
-    }
   }
-  return { groups: kept, uncovered, oversize, notes };
+  return { groups, oversize, notes };
 }
 
 /**

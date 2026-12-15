@@ -52,9 +52,8 @@ export type ImportJob = {
 const jobs = new Map<string, ImportJob>();
 let counter = 0;
 
-/** A finished job is kept long enough to be collected twice; a stuck one is reaped. */
+/** Finished jobs remain pollable long enough for a slow client to collect the result. */
 const KEEP_FINISHED_MS = 30 * 60 * 1000;
-const STALE_RUNNING_MS = 60 * 60 * 1000;
 
 function newId(now: number): string {
   counter = (counter + 1) % 1_000_000;
@@ -167,6 +166,5 @@ function prune(now: number): void {
   for (const [id, job] of jobs) {
     const age = now - (job.finishedAt ?? job.startedAt);
     if (job.status !== "working" && age > KEEP_FINISHED_MS) jobs.delete(id);
-    else if (job.status === "working" && age > STALE_RUNNING_MS) jobs.delete(id);
   }
 }

@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { verifyPassword } from "./password";
 import { sessionCookieOptions } from "./session-cookie";
 import type { AuthUser, UserRole } from "@/lib/types";
+import { canUseKnowledge, canUseWorkspace } from "./role-access";
 
 export const SESSION_COOKIE = "nomreh_session";
 const SESSION_DAYS = 7;
@@ -104,11 +105,20 @@ export async function requireAdmin(): Promise<AuthUser> {
   return user;
 }
 
-/** Teacher and reviewer content is never exposed to management accounts. */
+/** Only teachers may enter classrooms, exams and grading workspaces. */
 export async function requireWorkspaceUser(): Promise<AuthUser> {
   const user = await requireUser();
-  if (user.role === "admin") {
-    throw new AuthError("حساب مدیریت فقط به کاربران، مصرف و تنظیمات اتصال دسترسی دارد.", 403);
+  if (!canUseWorkspace(user.role)) {
+    throw new AuthError("این حساب به فضای کاری معلم دسترسی ندارد.", 403);
+  }
+  return user;
+}
+
+/** The knowledge-only account and the administrator can open the shared handwriting knowledge base. */
+export async function requireKnowledgeUser(): Promise<AuthUser> {
+  const user = await requireUser();
+  if (!canUseKnowledge(user.role)) {
+    throw new AuthError("پایگاه دانش فقط برای حساب مدیر و حساب پایگاه دانش در دسترس است.", 403);
   }
   return user;
 }

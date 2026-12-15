@@ -3,6 +3,10 @@
 import { type FormEvent, useState } from "react";
 import { ArrowLeft, Check, CheckCheck, Eye, EyeOff, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
 
+function safeNextPath(value: string): string {
+  return value.startsWith("/") && !value.startsWith("//") ? value : "/";
+}
+
 export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: { showDemoAccounts: boolean; initialError?: string; next?: string }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -25,10 +29,10 @@ export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: {
       });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error || "ورود انجام نشد؛ لطفاً دوباره تلاش کنید");
-      // Admin goes to the panel, everyone else to the workspace — the same
-      // destinations the server-side form uses, so both paths behave alike.
+      // Each role goes to its own permitted landing page; the form-post route
+      // applies the same destinations when JavaScript has not loaded.
       const role = (payload as { user?: { role?: string } }).user?.role;
-      window.location.assign(role === "admin" ? "/admin" : next || "/");
+      window.location.assign(role === "admin" ? "/admin" : role === "knowledge" ? "/knowledge" : safeNextPath(next));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ورود انجام نشد؛ لطفاً دوباره تلاش کنید");
       setBusy(false);

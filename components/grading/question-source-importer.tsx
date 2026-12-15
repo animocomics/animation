@@ -31,17 +31,20 @@ type ImportJobSnapshot = {
 };
 
 const POLL_INTERVAL_MS = 1_500;
-// A reading that has not answered in this long is not going to: the provider timeout
-// is 120 s by default, and the server fails the job itself at that point, so this is
-// only a backstop for a lost network. Asking forever would look like a hang.
-const POLL_GIVE_UP_MS = 15 * 60 * 1000;
+
+function pollDelayMs(startedAt: number): number {
+  // Long PDFs can require many sequential provider calls. Ease back to one status poll
+  // every ten seconds instead of declaring a still-working server job abandoned.
+  const stage = Math.floor(Math.max(0, Date.now() - startedAt) / 30_000);
+  return Math.min(10_000, POLL_INTERVAL_MS * 2 ** stage);
+}
 
 /**
  * Waits for a server-side reading job and reports the step it is on.
  *
  * Each request here is tiny and completes in milliseconds, which is the whole point:
- * the host's proxy has nothing to time out, so a two-minute model call no longer
- * arrives as a 504 with no draft.
+ * the host's proxy has nothing to time out, so a model call of up to ten minutes no
+ * longer arrives as a 504 with no draft.
  */
 async function pollImportJob(
   jobId: string,
@@ -50,10 +53,7 @@ async function pollImportJob(
   const startedAt = Date.now();
   let transientFailures = 0;
   for (;;) {
-    await new Promise((resolve) => window.setTimeout(resolve, POLL_INTERVAL_MS));
-    if (Date.now() - startedAt > POLL_GIVE_UP_MS) {
-      return { status: "failed", error: "خواندن برگه بیش از حد طول کشید و رها شد. یک بار با برگه‌های کمتر بفرستید؛ اگر تکرار شد، زمان انتظار سرویس مدل را در تنظیمات ادمین ببینید." };
-    }
+    await new Promise((resolve) => window.setTimeout(resolve, pollDelayMs(startedAt)));
     let snapshot: ImportJobSnapshot | null = null;
     try {
       const response = await fetch(`/api/grading/import/${encodeURIComponent(jobId)}`, { cache: "no-store" });
@@ -110,7 +110,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
   const controllerRef = useRef<AbortController | null>(null);
   const answerKeyOnly = sources.length > 0 && sources.every((source) => source.kind === "answers");
 
-  // A reload during a two-minute read used to lose the work that had already been paid
+  // A reload during a long read used to lose the work that had already been paid
   // for, and the only visible option was to send it again. On mount, ask the server
   // whether a read for this exam is still running and, if so, pick the polling back up.
   useEffect(() => {
@@ -360,7 +360,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => chooseFiles("combined")}><UploadCloud size={16} />سؤال و کلید در یک فایل</button>
         </div>
       </div>
-      <p className="question-source-limit">پسوندهای مجاز: {ACCEPTED_FILE_LABEL}؛ حداکثر ۳۰ فایل و ۲۰ صفحه برای هر PDF. فایل رها شده در کادر، نقش «سؤال و کلید با هم» می‌گیرد و بعداً قابل تغییر است.</p>
+      <p className="question-source-limit">پسوندهای مجاز: {ACCEPTED_FILE_LABEL}؛ حداکثر ۳۰ فایل و بدون سقف شمار صفحهٔ PDF. حجم هر فایل و محدودیت فنی سرویس‌دهنده برقرار است؛ اگر خواندن کامل ممکن نباشد، خطا گزارش می‌شود و پیش‌نویس ناقص ذخیره نمی‌شود. فایل رهاشده در کادر نقش «سؤال و کلید با هم» می‌گیرد و بعداً قابل تغییر است.</p>
 
       {sources.length ? <div className="question-source-list">
         {sources.map((source, index) => <article className="question-source-file" key={source.id}>
@@ -372,7 +372,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       </div> : <p className="question-source-empty">می‌توانید سؤال‌ها را دستی وارد کنید و بعد فقط عکس کلید را اضافه کنید؛ لازم نیست همه‌چیز را از نو بسازید.</p>}
 
       {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>فقط پاسخ‌های سؤال‌های موجود خوانده می‌شود؛ صورت سؤال، گزینه‌ها، نمره و بارم دست نمی‌خورد. در تستی‌ها گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه پذیرفته نمی‌شود.</p></div></div> : null}
-      {busy && jobProgress ? <div className="notice notice-info question-source-progress"><LoaderCircle className="spin-icon" size={16} /><div><strong>{jobProgress.step}…</strong><p>خواندن برگه ممکن است تا دو دقیقه طول بکشد. کار در سرور ادامه دارد، پس بستن این صفحه آن را متوقف نمی‌کند؛ ولی نتیجه فقط همین‌جا نشان داده می‌شود. تا وقتی همین پیام را می‌بینید، دوباره نفرستید.</p><small>{faNumber(jobProgress.seconds)} ثانیه گذشته</small></div></div> : null}
+      {busy && jobProgress ? <div className="notice notice-info question-source-progress"><LoaderCircle className="spin-icon" size={16} /><div><strong>{jobProgress.step}…</strong><p>هر تماس مدل تا ۱۰ دقیقه فرصت دارد؛ PDF بزرگ در چند دستهٔ پشت‌سرهم خوانده می‌شود و ممکن است بیشتر طول بکشد. تا وقتی این وضعیت فعال است دوباره نفرستید. بستن صفحه کار سرور را متوقف نمی‌کند و با بازگشت به همین آزمون می‌توانید وضعیت را بازیابی کنید.</p><small>{faNumber(jobProgress.seconds)} ثانیه گذشته</small></div></div> : null}
       {lastSentAt && !busy ? <div className="notice notice-info question-source-cost"><Info size={16} /><div><strong>این برگه‌ها همین حالا خوانده شدند</strong><p>اگر نتیجه نیامد، پیام خطای بالا را بخوانید؛ بعضی خطاها (مدل بدون پشتیبانی تصویر، کشور مبدأ، کلید) با فرستادن دوباره درست نمی‌شوند.</p></div></div> : null}
       {errorDetails.length ? <div className="notice notice-warning question-source-errors"><AlertTriangle size={18} /><div><strong>موارد نیازمند اصلاح در خواندن</strong><ul>{errorDetails.map((detail, index) => <li key={`${index}-${detail}`}>{detail}</li>)}</ul></div></div> : null}
       {warnings?.length ? <div className="notice notice-warning question-source-warnings"><AlertTriangle size={18} /><div><strong>هشدارهای پیش‌نویس</strong><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></div></div> : null}

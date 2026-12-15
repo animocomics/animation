@@ -77,16 +77,13 @@ function resultNeedsReview(result: GradingResult): boolean {
 type GradingJobSnapshot = { status: "working" | "done" | "failed"; step?: string; result?: GradingResult; error?: string; elapsedSeconds?: number };
 
 const GRADE_POLL_MS = 2_000;
-/**
- * When the browser stops waiting for an answer.
- *
- * It used to be twenty minutes flat, and a long sheet on a small model can honestly take longer than
- * that: the plan splits it into several calls, a free tier spaces them out, and twenty minutes of
- * polling then reported "this took too long and was abandoned" about a job that was still working.
- * The ceiling is now generous, and the browser says how long it has been waiting, so a slow run looks
- * slow instead of broken.
- */
-const GRADE_GIVE_UP_MS = 45 * 60 * 1000;
+
+function gradingPollDelayMs(startedAt: number): number {
+  // One provider call may wait up to ten minutes and large sheets use ordered batches.
+  // Back off to a ten-second status poll without falsely abandoning an active job.
+  const stage = Math.floor(Math.max(0, Date.now() - startedAt) / 30_000);
+  return Math.min(10_000, GRADE_POLL_MS * 2 ** stage);
+}
 
 /**
  * The short version of a long line from the server.
@@ -112,10 +109,7 @@ async function pollGradingJob(jobId: string, onProgress?: (snapshot: GradingJobS
   let failures = 0;
   let lastSeen = 0;
   for (;;) {
-    await new Promise((resolve) => window.setTimeout(resolve, GRADE_POLL_MS));
-    if (Date.now() - startedAt > GRADE_GIVE_UP_MS) {
-      return { status: "failed", error: "تصحیح بیش از حد طول کشید و رها شد؛ دوباره و با برگه‌های کمتر بفرستید." };
-    }
+    await new Promise((resolve) => window.setTimeout(resolve, gradingPollDelayMs(startedAt)));
     try {
       const response = await fetch(`/api/grading/import/${encodeURIComponent(jobId)}`, { cache: "no-store" });
       if (!response.ok) {
@@ -395,8 +389,8 @@ export function GradingWizard() {
             }),
           });
           // The POST starts the grading job and returns at once; the score arrives on a
-          // poll. Waiting on the POST itself was what let a one-minute proxy limit turn
-          // a two-minute grading run into "504" with no result at all.
+          // poll. Waiting on the POST itself was what let a proxy limit turn a slow
+          // grading run into "504" with no result at all.
           const started = await response.json() as { jobId?: string; error?: string };
           if (!response.ok || !started.jobId) throw new Error(started.error || "نتیجهٔ معتبر از سرور دریافت نشد.");
           const finished = await pollGradingJob(started.jobId, (snapshot) => {

@@ -49,6 +49,11 @@ test("repair writes the settings the Next.js server reads, not only the ones Pas
   const source = read("scripts/plesk-repair.cjs");
   assert.match(source, /\.env\.local/);
   assert.ok(source.includes("NOMREH_DATA_DIR=${merged.NOMREH_DATA_DIR}"), "the data directory must be written to .env.local");
+  assert.match(source, /NOMREH_KNOWLEDGE_USERNAME: process\.env\.NOMREH_KNOWLEDGE_USERNAME/);
+  assert.match(source, /NOMREH_KNOWLEDGE_PASSWORD: process\.env\.NOMREH_KNOWLEDGE_PASSWORD/);
+  assert.match(source, /NOMREH_KNOWLEDGE_PASSWORD=\$\{merged\.NOMREH_KNOWLEDGE_PASSWORD\}/);
+  assert.match(source, /process\.env\.NOMREH_ADMIN_USERNAME \|\| env\.NOMREH_ADMIN_USERNAME/);
+  assert.match(source, /fs\.chmodSync\(ENV_FILE, 0o600\)/);
   // One default, shared with the bootstrap: an earlier repair invented a second directory and the
   // host ended up with two 30 MB runtimes and two databases.
   assert.match(source, /path\.resolve\(ROOT, "\.\.", "nomreh-data"\)/);

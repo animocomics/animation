@@ -123,9 +123,12 @@ async function main() {
   const merged = {
     NOMREH_DATA_DIR: dataDir,
     NOMREH_SECRET_KEY: process.env.NOMREH_SECRET_KEY || env.NOMREH_SECRET_KEY || crypto.randomBytes(48).toString("base64"),
-    NOMREH_ADMIN_USERNAME: env.NOMREH_ADMIN_USERNAME || process.env.NOMREH_ADMIN_USERNAME || "admin",
-    NOMREH_TEACHER_USERNAME: env.NOMREH_TEACHER_USERNAME || process.env.NOMREH_TEACHER_USERNAME || "teacher",
-    NOMREH_REVIEWER_USERNAME: env.NOMREH_REVIEWER_USERNAME || process.env.NOMREH_REVIEWER_USERNAME || "knowledge",
+    NOMREH_ADMIN_USERNAME: process.env.NOMREH_ADMIN_USERNAME || env.NOMREH_ADMIN_USERNAME || "admin",
+    NOMREH_ADMIN_PASSWORD: process.env.NOMREH_ADMIN_PASSWORD || env.NOMREH_ADMIN_PASSWORD || "",
+    NOMREH_TEACHER_USERNAME: process.env.NOMREH_TEACHER_USERNAME || env.NOMREH_TEACHER_USERNAME || "teacher",
+    NOMREH_TEACHER_PASSWORD: process.env.NOMREH_TEACHER_PASSWORD || env.NOMREH_TEACHER_PASSWORD || "",
+    NOMREH_KNOWLEDGE_USERNAME: process.env.NOMREH_KNOWLEDGE_USERNAME || env.NOMREH_KNOWLEDGE_USERNAME || process.env.NOMREH_REVIEWER_USERNAME || env.NOMREH_REVIEWER_USERNAME || "knowledge",
+    NOMREH_KNOWLEDGE_PASSWORD: process.env.NOMREH_KNOWLEDGE_PASSWORD || env.NOMREH_KNOWLEDGE_PASSWORD || process.env.NOMREH_REVIEWER_PASSWORD || env.NOMREH_REVIEWER_PASSWORD || "",
   };
   /*
    * Writing .env.local is not cosmetic: the startup file runs under Passenger with the environment
@@ -138,10 +141,14 @@ async function main() {
     `NOMREH_SECRET_KEY=${merged.NOMREH_SECRET_KEY}`,
     `NOMREH_ADMIN_USERNAME=${merged.NOMREH_ADMIN_USERNAME}`,
     `NOMREH_TEACHER_USERNAME=${merged.NOMREH_TEACHER_USERNAME}`,
-    `NOMREH_REVIEWER_USERNAME=${merged.NOMREH_REVIEWER_USERNAME}`,
+    `NOMREH_KNOWLEDGE_USERNAME=${merged.NOMREH_KNOWLEDGE_USERNAME}`,
+    ...(merged.NOMREH_ADMIN_PASSWORD ? [`NOMREH_ADMIN_PASSWORD=${merged.NOMREH_ADMIN_PASSWORD}`] : []),
+    ...(merged.NOMREH_TEACHER_PASSWORD ? [`NOMREH_TEACHER_PASSWORD=${merged.NOMREH_TEACHER_PASSWORD}`] : []),
+    ...(merged.NOMREH_KNOWLEDGE_PASSWORD ? [`NOMREH_KNOWLEDGE_PASSWORD=${merged.NOMREH_KNOWLEDGE_PASSWORD}`] : []),
     "",
   ].join("\n");
   fs.writeFileSync(ENV_FILE, body, { mode: 0o600 });
+  try { fs.chmodSync(ENV_FILE, 0o600); } catch { /* report below; the host may not support POSIX modes */ }
   step(".env.local", "written (secrets are not printed here)");
 
   // --- 7: start it and ask it. A repair that cannot prove the server answers is a guess.

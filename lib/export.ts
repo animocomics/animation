@@ -6,7 +6,7 @@ import { downloadBlob, faNumber, getSubmissionStatusLabel, round } from "./utils
 
 export function exportExamCsv(exam: Exam): void {
   const headers = [
-    "کد آزمون", "نام آزمون", "کلاس", "نام دانش‌آموز", "کد دانش‌آموزی", "وضعیت تطبیق هویت", "نمره", "نمره کل", "درصد", "وضعیت",
+    "کد آزمون", "نام آزمون", "کلاس", "مدرسهٔ روی برگه", "دبیر روی برگه", "عنوان آزمون روی برگه", "درس روی برگه", "تاریخ روی برگه", "نام دانش‌آموز", "کد دانش‌آموزی", "وضعیت تطبیق هویت", "نمره", "نمره کل", "درصد", "وضعیت",
     "اعتماد مدل", "تعداد هشدار", "بازبینی دوم", ...exam.questions.map((question) => `سؤال ${question.number}`),
     "خلاصه", "هشدارها",
   ];
@@ -16,6 +16,11 @@ export function exportExamCsv(exam: Exam): void {
       exam.code || "",
       exam.title,
       exam.className,
+      result?.detectedSchoolName ?? "",
+      result?.detectedTeacherName ?? "",
+      result?.detectedExamTitle ?? "",
+      result?.detectedSubject ?? "",
+      result?.detectedExamDate ?? "",
       submission.studentName,
       submission.studentCode,
       submission.identityStatus ?? "manual",
@@ -46,7 +51,7 @@ export function exportStudentJson(exam: Exam, submission: Submission): void {
       date: exam.date,
       questions: exam.questions,
     },
-    student: { id: submission.studentId, name: submission.studentName, code: submission.studentCode, identityStatus: submission.identityStatus, identityMessage: submission.identityMessage, detectedName: submission.result?.detectedStudentName ?? "", detectedCode: submission.result?.detectedStudentCode ?? "", detectedClassName: submission.detectedClassName },
+    student: { id: submission.studentId, name: submission.studentName, code: submission.studentCode, identityStatus: submission.identityStatus, identityMessage: submission.identityMessage, detectedName: submission.result?.detectedStudentName ?? "", detectedCode: submission.result?.detectedStudentCode ?? "", detectedClassName: submission.result?.detectedClassName ?? submission.detectedClassName ?? "", detectedSchoolName: submission.result?.detectedSchoolName ?? "", detectedTeacherName: submission.result?.detectedTeacherName ?? "", detectedExamTitle: submission.result?.detectedExamTitle ?? "", detectedSubject: submission.result?.detectedSubject ?? "", detectedExamDate: submission.result?.detectedExamDate ?? "" },
     status: getSubmissionStatusLabel(submission.status),
     result: submission.result,
     audit: submission.audit,

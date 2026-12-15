@@ -2,19 +2,19 @@ import { randomUUID } from "crypto";
 import { mkdirSync } from "fs";
 import path from "path";
 import { Database, type DatabaseConnection } from "./sqlite";
-import { hashPassword } from "./password";
 import { migrateLegacyAdminPassword } from "./admin-password-migration";
+import { seedDefaultAccounts } from "./default-accounts";
+import { migrateLegacyReviewerRole } from "./user-role-migration";
 
 /**
- * The starting passwords, in one place, because three things must agree about them: the seed below,
- * the login form's one-click demo buttons, and the install guide. `123456789` is what the operator
- * asked for on a fresh installation — it is not a secret, it is a first-run convenience, and the
- * panel shows the accounts openly so nobody has to guess.
+ * The starting passwords, in one place, so both the server and local executable seed the same
+ * accounts and every installation guide describes the same first-run credentials. `123456789` is
+ * a fresh-install convenience, not a production secret; change it before exposing an installation.
  */
 export const DEFAULT_PASSWORDS = {
   admin: process.env.NOMREH_ADMIN_PASSWORD || "123456789",
   teacher: process.env.NOMREH_TEACHER_PASSWORD || "123456789",
-  reviewer: process.env.NOMREH_REVIEWER_PASSWORD || "123456789",
+  knowledge: process.env.NOMREH_KNOWLEDGE_PASSWORD || process.env.NOMREH_REVIEWER_PASSWORD || "123456789",
 } as const;
 
 const dataDirectory = () => process.env.NOMREH_DATA_DIR || path.join(process.cwd(), "data");
@@ -47,7 +47,7 @@ function createDatabase(): DatabaseConnection {
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'teacher', 'reviewer')),
+      role TEXT NOT NULL CHECK(role IN ('admin', 'teacher', 'knowledge')),
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       last_login_at TEXT
@@ -132,37 +132,24 @@ function createDatabase(): DatabaseConnection {
 
   database.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(new Date().toISOString());
 
-  /*
-   * The three accounts an installation starts with.
-   *
-   * The operator asked for `admin`, `teacher` and `knowledge` with one password, so that a teacher
-   * who has never seen the panel can log in. Every value is read from the environment first: a
-   * deployment that sets NOMREH_*_PASSWORD gets its own password, and the documented defaults apply
-   * only where nothing was set.
-   *
-   * The third one is the `reviewer` role, not a second teacher. Reviewers read the handwriting
-   * knowledge base and the grading queue but cannot add samples (app/api/kb/crawl) or open the
-   * management pages. If all three accounts were teachers, `knowledge` would be a duplicate.
-   *
-   * Existing accounts are never overwritten: the loop only creates what is missing, which is also
-   * how an installation upgraded from the two-account build gains `knowledge` without anyone
-   * editing SQLite by hand.
-   */
+  // Upgrade the old reviewer CHECK constraint before any seed inserts the new `knowledge` role.
+  if (migrateLegacyReviewerRole(database)) {
+    console.info("Nomreh: migrated legacy reviewer accounts to the knowledge-only role; linked data was kept.");
+  }
+
+  // One shared seed implementation keeps server and EXE usernames, roles, hashes and upgrades alike.
   const accounts = [
-    { username: process.env.NOMREH_ADMIN_USERNAME || "admin", displayName: "مدیر سامانه", password: process.env.NOMREH_ADMIN_PASSWORD || DEFAULT_PASSWORDS.admin, role: "admin" },
-    { username: process.env.NOMREH_TEACHER_USERNAME || "teacher", displayName: "معلم نمونه", password: process.env.NOMREH_TEACHER_PASSWORD || DEFAULT_PASSWORDS.teacher, role: "teacher" },
-    { username: process.env.NOMREH_REVIEWER_USERNAME || "knowledge", displayName: "کارشناس پایگاه دانش", password: process.env.NOMREH_REVIEWER_PASSWORD || DEFAULT_PASSWORDS.reviewer, role: "reviewer" },
+    { username: process.env.NOMREH_ADMIN_USERNAME || "admin", displayName: "مدیر سامانه", password: DEFAULT_PASSWORDS.admin, role: "admin" as const },
+    { username: process.env.NOMREH_TEACHER_USERNAME || "teacher", displayName: "معلم نمونه", password: DEFAULT_PASSWORDS.teacher, role: "teacher" as const },
+    { username: process.env.NOMREH_KNOWLEDGE_USERNAME || process.env.NOMREH_REVIEWER_USERNAME || "knowledge", displayName: "پایگاه دانش", password: DEFAULT_PASSWORDS.knowledge, role: "knowledge" as const },
   ];
-  const exists = database.prepare("SELECT id FROM users WHERE username = ?");
-  const insert = database.prepare(`INSERT INTO users (id, username, display_name, password_hash, role, active, created_at)
-    VALUES (?, ?, ?, ?, ?, 1, ?)`);
-  const seed = database.transaction(() => {
-    for (const account of accounts) {
-      if (exists.get(account.username)) continue;
-      insert.run(randomUUID(), account.username, account.displayName, hashPassword(account.password), account.role, new Date().toISOString());
-    }
-  });
-  seed();
+  const legacyAccountMigration = process.env.NOMREH_MIGRATE_LEGACY_KNOWLEDGE_TEACHER === "1";
+  const seedResult = seedDefaultAccounts(database, accounts, { migrateLegacyKnowledgeTeacher: legacyAccountMigration });
+  if (seedResult.migratedLegacyTeacher) {
+    const preserved = seedResult.preservedLegacyTeacherAs ? `; old teacher login preserved as ${seedResult.preservedLegacyTeacherAs}` : "";
+    console.info(`Nomreh: renamed the legacy EXE teacher from knowledge to teacher${preserved}; user data and account id were kept.`);
+  }
+  if (legacyAccountMigration) delete process.env.NOMREH_MIGRATE_LEGACY_KNOWLEDGE_TEACHER;
   const legacyAdminPassword = process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD || "";
   if (legacyAdminPassword) {
     const adminUsername = process.env.NOMREH_ADMIN_USERNAME || "admin";

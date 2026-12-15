@@ -1,6 +1,13 @@
 import path from "path";
 import { assessTextLayer, type PdfTextAssessment } from "./pdf-text";
 
+export class PdfTextReadError extends Error {
+  constructor(readonly fileName: string, detail: string) {
+    super(`استخراج متن از PDF «${fileName}» کامل نشد. ${detail}`);
+    this.name = "PdfTextReadError";
+  }
+}
+
 /**
  * Reads a PDF's own text layer, per page, in the order the PDF lays it out.
  *
@@ -8,10 +15,12 @@ import { assessTextLayer, type PdfTextAssessment } from "./pdf-text";
  * PDF needs its character maps, and without them the extraction returns the glyph ids instead of the
  * letters. Nothing here decodes an image or calls a model.
  *
- * A PDF that cannot be parsed is not an error for the caller: it simply has no text layer, which is the
- * same answer as a scan.
+ * A scan is a successful read with no usable text layer. A parser or worker failure is reported
+ * separately; it must not be mistaken for a successful scan and hidden behind a fallback.
  */
-export async function readPdfTextPages(file: { name: string; type: string; data: string }): Promise<PdfTextAssessment> {
+export async function readPdfTextPages(
+  file: { name: string; type: string; data: string },
+): Promise<PdfTextAssessment> {
   if (file.type !== "application/pdf") {
     return { pages: [], averageChars: 0, usable: false, prose: false, prosePages: [], formulaPages: [], reason: "این فایل PDF نیست." };
   }
@@ -49,9 +58,12 @@ export async function readPdfTextPages(file: { name: string; type: string; data:
     await loadingTask.destroy().catch(() => undefined);
     loadingTask = undefined;
     return assessTextLayer(pages);
-  } catch {
+  } catch (error) {
     if (loadingTask) await loadingTask.destroy().catch(() => undefined);
-    return { pages: [], averageChars: 0, usable: false, prose: false, prosePages: [], formulaPages: [], reason: "لایهٔ متنی این PDF خوانده نشد؛ مثل یک اسکن با آن رفتار می‌شود." };
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    // A scan is a successful extraction with no useful characters. A parser/worker failure is
+    // different: treating it as a scan could turn an internal read failure into a false success.
+    throw new PdfTextReadError(file.name, detail);
   }
 }
 

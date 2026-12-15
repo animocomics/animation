@@ -6,7 +6,7 @@ import { readUserFile } from "@/lib/server/file-storage";
 import { gradeRequestSchema } from "@/lib/server/grading-schema";
 import { MAX_FILE_SIZE_BYTES } from "@/lib/file-constraints";
 import { failImportJob, finishImportJob, setImportStep, startImportJob } from "@/lib/server/import-jobs";
-import { mergeVerifiedResult, normalizeGradingResult } from "@/lib/server/normalize";
+import { mergeIdentityObservations, mergeVerifiedResult, normalizeGradingResult } from "@/lib/server/normalize";
 import { prepareProviderFiles } from "@/lib/server/pdf-vision";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { providerByteLimit as providerSizeLimit } from "@/lib/server/provider-traits";
@@ -86,7 +86,7 @@ async function reviewConfig(base: { provider: ProviderId; model: string; apiKey:
   return { provider: base.provider, model: reviewModel, apiKey: base.apiKey };
 }
 
-export const maxDuration = 300;
+export const maxDuration = 600;
 
 // One grading job per submission at a time. A double-click used to start a second
 // full run: another PDF conversion plus another provider call for every page.
@@ -170,29 +170,10 @@ async function callStandin(
   };
 }
 
-/**
- * How long the last grading call took, in seconds.
- *
- * Kept on the process, not in the request, because it is a measurement of *this host talking to this
- * vendor* and it stays true across sheets. It is only used to predict whether a planned run fits the
- * operator's wall clock; with no measurement yet the plan does not trim anything, which is the safe
- * direction — a run that has never happened cannot be known to be too slow.
- */
-const timingGlobal = globalThis as typeof globalThis & { __nomrehCallSeconds?: number };
-function lastCallSeconds(): number {
-  return timingGlobal.__nomrehCallSeconds && timingGlobal.__nomrehCallSeconds > 0 ? timingGlobal.__nomrehCallSeconds : 0;
-}
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let at = 0; at < Math.max(1, size) && at < items.length; at += Math.max(1, size)) out.push(items.slice(at, at + Math.max(1, size)));
   return out;
-}
-
-function noteCallSeconds(seconds: number): void {
-  if (!Number.isFinite(seconds) || seconds <= 0) return;
-  /* A slow average would trim every future run; recent behaviour is the better predictor. */
-  const previous = lastCallSeconds();
-  timingGlobal.__nomrehCallSeconds = previous ? Math.round((previous * 0.6 + seconds * 0.4) * 10) / 10 : seconds;
 }
 
 export async function POST(request: Request) {
@@ -251,12 +232,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
-  const approximateFileBytes = input.files.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
+  const approximateFileBytes = input.files.reduce((sum, file) => sum + Buffer.byteLength(file.data, "base64"), 0);
   const providerByteLimit = providerSizeLimit(config.provider);
-  const hasPdf = input.files.some((file) => file.type === "application/pdf");
-  if (approximateFileBytes > providerByteLimit && !hasPdf) {
-    return NextResponse.json({ error: "حجم کل فایل‌های این دانش‌آموز برای یک درخواست زیاد است؛ فایل را فشرده یا برگه را به دسته‌های کوچک‌تر تقسیم کنید." }, { status: 413 });
-  }
   // Grading is the longest call in the app: page preparation, one model call, and in
   // "precise" mode a second one. Holding the browser's POST open for all of that is
   // what made the host's proxy answer 504 before the model did. So the POST now starts
@@ -277,10 +254,8 @@ export async function POST(request: Request) {
   void (async () => {
   try {
     const providerFiles = await prepareProviderFiles(input.files, config.provider, { convertAllPdfs: approximateFileBytes > providerByteLimit });
-    const preparedBytes = providerFiles.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
-    if (preparedBytes > providerByteLimit) {
-      throw new ProviderError("حجم تصاویر صفحات پس از آماده‌سازی برای مدل زیاد است؛ تعداد صفحات را کمتر یا PDF را به دسته‌های کوچک‌تر تقسیم کنید.", 413);
-    }
+    if (!providerFiles.length) throw new ProviderError("از فایل‌های ارسالی هیچ صفحه‌ای برای تصحیح آماده نشد؛ هیچ تماس مدلی انجام نشد و نمره‌ای ذخیره نمی‌شود.", 422);
+    const preparedFileBytes = providerFiles.map((file) => Buffer.byteLength(file.data, "base64"));
     /*
      * Before a single token is spent: can this photograph be read at all?
      *
@@ -333,15 +308,13 @@ export async function POST(request: Request) {
     const budget = callBudget(process.env, config.provider);
     const basePrompt = buildGradingPrompt(input);
     const promptTokens = estimateTextTokens(basePrompt);
-    /* How long one call has taken so far, for the deadline arithmetic: an unknown duration must not
-     * be guessed, so the first run simply has no prediction and the plan does not trim. */
-    const callSeconds = lastCallSeconds();
     const plan = planGradingCalls({
       promptTokens,
       fileTokens: providerFiles.map(() => budget.imageTokens),
+      fileBytes: preparedFileBytes,
+      maxBytesPerCall: providerByteLimit,
       questions: input.exam.questions,
       budget,
-      callSeconds,
     });
     if (plan.oversize) throw new ProviderError(plan.notes[plan.notes.length - 1], 413);
     for (const note of plan.notes) console.log(`grade plan: ${note}`);
@@ -361,8 +334,8 @@ export async function POST(request: Request) {
      *    again for all of them is how a small model is asked to fail twice. `truncated` says so, and
      *    the missing questions are asked for once more, with the answers so far attached;
      *  - a free tier answers 429 to a burst, so the calls are spaced by `intervalMs`;
-     *  - the run is timed, so the operator's own wall clock can shape the plan instead of a proxy
-     *    killing the request in the middle of it.
+     *  - every call has its own ten-minute timeout; there is no whole-job deadline that can discard
+     *    the remaining pages while the server is still working.
      */
     const ask = async (
       group: { files: number[]; questionIds: string[] },
@@ -376,11 +349,9 @@ export async function POST(request: Request) {
         : previous
           ? buildGradingPrompt(input, previous as Parameters<typeof buildGradingPrompt>[1], group.questionIds, options.mode ?? "audit", options.settled)
           : buildGradingPrompt(input, undefined, group.questionIds);
-      const startedAt = Date.now();
       const call = GRADING_STANDIN
         ? await callStandin(GRADING_STANDIN, prompt, files)
         : await callProvider({ ...config, prompt, files });
-      noteCallSeconds((Date.now() - startedAt) / 1000);
       usage.inputTokens += call.usage.inputTokens;
       usage.outputTokens += call.usage.outputTokens;
       return call;
@@ -479,9 +450,24 @@ export async function POST(request: Request) {
       return normalizeGradingResult(call.result, narrowed, config.provider, config.model, call.usage);
     });
     const mergeNotes: string[] = [];
-    let normalized = mergeGradingResults(normalised, (questionId, kept, dropped) => {
-      mergeNotes.push(`در دو تماس، نمرهٔ سؤال ${questionId} یکسان نبود (${kept} و ${dropped}) و ثابت نگه داشته شد؛ نیازمند بررسی معلم است.`);
-    });
+    const mergedIdentity = mergeIdentityObservations(rawResults);
+    let normalized = {
+      ...mergeGradingResults(normalised, (questionId, kept, dropped) => {
+        mergeNotes.push(`در دو تماس، نمرهٔ سؤال ${questionId} یکسان نبود (${kept} و ${dropped}) و ثابت نگه داشته شد؛ نیازمند بررسی معلم است.`);
+      }),
+      ...mergedIdentity.fields,
+    };
+    if (mergedIdentity.conflicts.length) {
+      normalized = {
+        ...normalized,
+        flags: [{
+          id: `flag_${randomUUID()}`,
+          type: "ambiguous",
+          severity: "warning",
+          message: `خوانش‌های بخش‌های مختلف در سربرگ اختلاف داشتند؛ ${mergedIdentity.conflicts.join("، ")} خالی گذاشته شد تا حدس زده نشود.`,
+        }, ...normalized.flags],
+      };
+    }
     /* The merged result is about the whole sheet again: the parts were narrowed to each call's own
      * questions, so the total has to be stated over the exam's own maximum. */
     {
@@ -537,31 +523,6 @@ export async function POST(request: Request) {
             severity: "warning" as const,
             message,
           })),
-        ],
-      };
-    }
-    /*
-     * Questions the plan could not reach, said out loud.
-     *
-     * A deadline can end the run before every group is done, and the normaliser gives an unanswered
-     * question a zero. Left alone that is a wrong mark presented as a mark: a student who wrote a
-     * correct answer to question nine gets zero for it because the operator's time ran out. The flag
-     * makes it the teacher's job to finish it, and the zero is never final.
-     */
-    if (plan.uncovered.length) {
-      const numbers = plan.uncovered
-        .map((id) => input!.exam.questions.find((question) => question.id === id)?.number)
-        .filter((number): number is number => typeof number === "number");
-      normalized = {
-        ...normalized,
-        flags: [
-          {
-            id: `flag_${randomUUID()}`,
-            type: "other" as const,
-            severity: "critical" as const,
-            message: `${plan.uncovered.length} سؤال در این اجرا تصحیح نشد (${numbers.slice(0, 8).join("، ")}${numbers.length > 8 ? " و بقیه" : ""}) چون اجرا به سقف زمانی رسید. نمرهٔ آن‌ها صفر ثبت شده ولی صفر واقعی نیست؛ همان برگه را با مدلی با پنجرهٔ بزرگ‌تر یا دستهٔ کوچک‌تر دوباره بفرستید یا همان سؤال‌ها را دستی بررسی کنید.`,
-          },
-          ...normalized.flags,
         ],
       };
     }
@@ -655,11 +616,22 @@ export async function POST(request: Request) {
           }
         }
         const dedupedFlags = [...rawResults.flatMap((result) => result.flags), ...auditResults.flatMap((result) => result.flags)]
-          .filter((flag, index, all) => all.findIndex((candidate) => candidate.type === flag.type && candidate.questionId === flag.questionId && candidate.page === flag.page) === index);
+          .filter((flag, index, all) => all.findIndex((candidate) => candidate.type === flag.type && candidate.message === flag.message && candidate.questionId === flag.questionId && candidate.page === flag.page) === index);
+        const auditedIdentity = mergeIdentityObservations([...rawResults, ...auditResults]);
+        const identityFlags = auditedIdentity.conflicts.length
+          ? [{
+            type: "ambiguous" as const,
+            severity: "warning" as const,
+            message: `خوانش‌های بخش‌های مختلف در سربرگ اختلاف داشتند؛ ${auditedIdentity.conflicts.join("، ")} خالی گذاشته شد تا حدس زده نشود.`,
+            questionId: undefined,
+            page: undefined,
+          }]
+          : [];
         const merged: Parameters<typeof mergeVerifiedResult>[0] = {
           ...rawResults[0],
+          ...auditedIdentity.fields,
           questions: [...baseById.values()],
-          flags: dedupedFlags,
+          flags: [...dedupedFlags, ...identityFlags],
         };
         const verified = normalizeGradingResult(merged, input, config.provider, config.model, usage, "verified");
         const changed = verified.totalScore !== normalized.totalScore || verified.questions.some((question, index) => question.score !== normalized.questions[index]?.score);

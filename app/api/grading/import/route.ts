@@ -13,22 +13,22 @@ import { readUserFile } from "@/lib/server/file-storage";
 import { preparePageImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { providerByteLimit } from "@/lib/server/provider-traits";
+import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses } from "@/lib/server/provider-import-batches";
+import { runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "@/lib/server/providers";
-import { readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
+import { PdfTextReadError, readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
 import {
   buildQuestionImportPrompt,
   importNotesOf,
   normalizeImportedQuestions,
   QuestionImportValidationError,
-  type QuestionImportResult,
 } from "@/lib/server/question-import-schema";
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import { providerErrorHttpStatus } from "@/lib/error-message";
 import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 600;
 
 /**
  * The pages of the single PDF that can be read exactly — and the pages that cannot.
@@ -74,15 +74,24 @@ function logImport(event: string): void {
 
 async function pdfTextPlan(sources: Array<{ name: string; type: string; data: string }>): Promise<TextLayerPlan | null> {
   if (sources.length !== 1 || sources[0].type !== "application/pdf") return null;
-  const assessment = await readPdfTextPages(sources[0]);
-  if (!assessment.pages.length) {
-    if (assessment.reason) console.log(`pdf text layer: none (${assessment.reason})`);
-    return null;
+  let assessment: Awaited<ReturnType<typeof readPdfTextPages>>;
+  try {
+    assessment = await readPdfTextPages(sources[0]);
+  } catch (error) {
+    if (error instanceof PdfTextReadError) {
+      throw new ProviderError(
+        `خواندن لایهٔ متنی PDF «${error.fileName}» کامل نشد؛ هیچ پیش‌نویسی ذخیره نشد. ${error.message}`,
+        422,
+      );
+    }
+    throw error;
   }
-  if (!assessment.usable) {
-    // No trustworthy characters anywhere; the images are the only reading, and the callers' existing
-    // conversion path already handles that.
-    console.log(`pdf text layer: unusable (${assessment.reason})`);
+  if (!assessment.pages.length || !assessment.usable) {
+    // This is a normal scan path, not a fatal error. PDF pages are still rendered locally and
+    // submitted to the configured vision model; terminal output should say that plainly.
+    const reason = assessment.reason || "متن قابل اتکایی از صفحه‌ها استخراج نشد.";
+    console.info(`pdf scan detected: ${reason} صفحه‌ها به‌صورت محلی تصویرسازی و از مسیر بینایی خوانده می‌شوند.`);
+    logImport(`pdf scan detected; local rasterization and vision path selected: ${reason}`);
     return null;
   }
   logImport(
@@ -106,7 +115,7 @@ const requestSchema = z.object({
 });
 
 type ImportInput = z.infer<typeof requestSchema>;
-type ImportManifest = Array<{ file: number; sourceFile: number; name: string; role: string }>;
+type ImportManifest = ProviderFileManifestEntry[];
 type PreparedImport = { providerFiles: GradeApiRequest["files"]; manifest: ImportManifest; textPlan: TextLayerPlan | null };
 
 const ROLE_LABELS = { questions: "فقط سؤال", answers: "فقط کلید/پاسخ معلم", combined: "سؤال و کلید با هم" } as const;
@@ -122,7 +131,6 @@ async function prepareImportSources(
   files: GradeApiRequest["files"],
   input: ImportInput,
   provider: ProviderId,
-  byteLimit: number,
   onStep?: (step: string) => void,
 ): Promise<PreparedImport> {
   const hasPdf = files.some((file) => file.type === "application/pdf");
@@ -131,13 +139,12 @@ async function prepareImportSources(
   );
   onStep?.(hasPdf ? "در حال بررسی متن و صفحه‌های PDF" : "در حال آماده‌سازی تصویرهای سؤال و کلید");
   const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
-  logImport(`text layer ${textPlan ? (textPlan.scanned ? "none (scan)" : `prose pages ${textPlan.prosePages.join("/")}`) : "not applicable"}`);
+  logImport(`text layer ${input.mode === "answer-key-only" ? "not assessed (answer-key-only vision mode)" : !hasPdf ? "not applicable" : textPlan ? (textPlan.scanned ? "scan document" : `prose pages ${textPlan.prosePages.join("/")}`) : "unavailable; local raster + vision fallback"}`);
   /* Only the pages that need eyes are rendered; the rest of the file is already read. */
-  const renderOnly = textPlan && !textPlan.scanned && textPlan.formulaPages.length ? textPlan.formulaPages : undefined;
+  const renderOnly = textPlan && !textPlan.scanned ? textPlan.formulaPages : undefined;
 
-  // Keep a per-source budget, but share it over that source's PDF pages. Before this, a
-  // five-page scan could claim 24 line parts *per page* and exceed the 40-attachment request
-  // ceiling even though all of its source pages fit comfortably within the import budget.
+  // Limit only page subdivision, never the document itself. Every source page receives at least
+  // one image; the request runner below sends the complete ordered manifest in provider-sized jobs.
   const partBudgetPerSource = Math.max(1, Math.floor(36 / Math.max(1, files.length)));
   const maxPartsPerSource = Math.max(1, Math.min(6, partBudgetPerSource));
   const linePartsPerSource = Math.max(1, Math.min(24, partBudgetPerSource));
@@ -151,6 +158,7 @@ async function prepareImportSources(
       maxParts: maxPartsPerSource,
       lineParts: linePartsPerSource,
       maxTotalParts: partBudgetPerSource,
+      onPdfPageCount: (pageCount) => logImport(`source ${sourceIndex + 1}: ${pageCount} PDF page(s) detected; no page-count cap applied`),
     });
     for (const providerFile of converted) {
       providerFiles.push(providerFile);
@@ -158,22 +166,35 @@ async function prepareImportSources(
     }
   }
 
-  // Refuse transparently if preserving every page still exceeds the one-request ceiling. Never
-  // slice this array: the page manifest and the images must describe the same complete reading.
-  if (providerFiles.length > 40) {
-    throw new ProviderError("آماده‌سازی PDF به بیش از ۴۰ تصویر منجر شد؛ برای جلوگیری از حذف صفحه، این خواندن بدون ارسال متوقف شد.", 413);
+  // No document-wide image cap: the provider batcher enforces only per-request file/byte limits.
+  // Page count and order remain in the manifest even when the prepared set is much larger than 40.
+  if (!providerFiles.length && !textPlan) {
+    throw new ProviderError("از PDF هیچ تصویر صفحه‌ای ساخته نشد؛ هیچ درخواستی به مدل ارسال نشد. فایل را دوباره بارگذاری کنید یا از هر صفحه عکس بگیرید.", 422);
   }
-  const preparedBytes = providerFiles.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
-  if (preparedBytes > byteLimit) {
-    throw new ProviderError("حجم تصاویر صفحات پس از آماده‌سازی برای مدل زیاد است؛ هیچ صفحه‌ای حذف نشد و این خواندن بدون ارسال متوقف شد.", 413);
+  if (textPlan?.formulaPages.length && !providerFiles.length) {
+    throw new ProviderError("صفحه‌های فرمولی PDF به تصویر تبدیل نشدند؛ هیچ صفحه‌ای برای مدل حذف‌شده فرض نشد و خواندن متوقف شد.", 422);
   }
   return { providerFiles, manifest, textPlan };
 }
 
 /**
+ * A provider batch is only a transport slice; it must never be described as the whole PDF.
+ * The model is told exactly what is and is not present so an absent page becomes an honest
+ * incomplete item, not an invented answer or an apparently successful blank reading.
+ */
+function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, batchCount: number, hasTextLayer: boolean): string {
+  if (batchCount <= 1) return "";
+  const label = `دستهٔ ${batchIndex + 1} از ${batchCount}`;
+  if (mode === "answer-key-only") {
+    return `\n\nاین فقط ${label} از تصاویر کلید است؛ همهٔ شماره‌های آزمون در نقشه آمده‌اند، اما فقط تصاویر همین دسته را می‌بینی. اگر مدرک پاسخ یک شماره در تصاویر همین دسته نیست، آن را complete=false و در issues «در این دسته دیده نشد» ثبت کن؛ پاسخ یا علامت را حدس نزن. دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
+  }
+  return `\n\nاین فقط ${label} از تصاویر فایل است؛ همهٔ تصویرهای PDF در این تماس حاضر نیستند. فقط از تصویرهای همین دسته و${hasTextLayer ? " متن دقیق استخراج‌شده‌ای که در همین پیام آمده" : " شواهدی که واقعاً در همین پیام دیده می‌شود"} استفاده کن. دربارهٔ تصویر یا صفحهٔ غایب حدس نزن؛ اگر سؤال ناقص است complete=false و علت را در issues بنویس. expectedQuestionCount را حذف کن، چون این دسته تعداد کل سؤال‌های کل فایل را نشان نمی‌دهد. خروجی دسته‌ها بعداً با هم ادغام می‌شود.`;
+}
+
+/**
  * "Did my reading survive?"
  *
- * A reload during a two-minute read used to leave the teacher with no way back to the
+ * A reload during a long model read used to leave the teacher with no way back to the
  * work already paid for. This answers with the running job for a given exam, so the
  * panel can resume polling instead of buying the same read twice.
  */
@@ -229,26 +250,13 @@ export async function POST(request: Request) {
       files.push({ name: stored.name, type: stored.type as "image/jpeg" | "image/png" | "image/webp" | "application/pdf", data: stored.data.toString("base64") });
     }
 
-    const byteLimit = providerByteLimit(config.provider);
-    const sourceBytes = files.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
-    if (sourceBytes > byteLimit && !files.some((file) => file.type === "application/pdf")) {
-      return NextResponse.json({ error: "حجم تصاویر برای یک درخواست مدل زیاد است؛ تصاویر را فشرده یا به چند بخش تقسیم کنید. محدودیت ۱۰۰ مگابایت فقط مربوط به ذخیرهٔ فایل است." }, { status: 413 });
-    }
-
-    // This short path remains synchronous because the answer-key-only panel expects its
-    // finished patch in the POST response. The combined question/key read below is a job.
-    if (input.mode === "answer-key-only") {
-      const prepared = await prepareImportSources(files, input, config.provider, byteLimit);
-      const prompt = buildAnswerKeyImportPrompt(JSON.stringify(prepared.manifest), exam.questions);
-      const response = await callProvider({ ...config, task: "answer-key-import", prompt, files: prepared.providerFiles });
-      const draft = applyImportedAnswerKey(response.result, exam.questions);
-      return NextResponse.json({ questions: draft.questions, warnings: draft.warnings, usage: response.usage });
-    }
+    // Source totals may exceed one provider request. The background job rasterizes locally,
+    // then partitions images by the configured provider's file and byte limits.
 
     // Create the job before reading PDF text, rasterising pages, or splitting images. Those
     // local steps used to run inside this POST; a five-page scan could be fully converted and
     // then refused before a job id existed, which looked like the app never started.
-    const jobKey = `questions-import:${user.id}:${input.examId}:${duplicateKey([config.provider, config.model, ...input.sources.map((source) => source.storedId).sort()])}`;
+    const jobKey = `questions-import:${user.id}:${input.examId}:${input.mode}:${duplicateKey([input.mode, config.provider, config.model, ...input.sources.map((source) => source.storedId).sort()])}`;
     const started = startImportJob(jobKey);
     if (!started.created) {
       // Same exam, same pages, same model, still running: hand back the job in flight
@@ -261,80 +269,106 @@ export async function POST(request: Request) {
         status: 429,
         message: "همین برگه چند لحظه پیش خوانده شد و همان درخواست دوباره ارسال نشد تا دوبار هزینه نشود. نتیجهٔ همان خواندن را ببینید؛ اگر خطا داد، حدود یک دقیقه بعد دوباره بخوانید.",
       });
-      return NextResponse.json({ jobId: started.job.id, status: "failed" }, { status: 429 });
+      return NextResponse.json({
+        jobId: started.job.id,
+        status: "failed",
+        error: "همین برگه چند لحظه پیش خوانده شد و دوباره ارسال نشد تا دوبار هزینه نشود. نتیجهٔ همان خواندن را ببینید؛ اگر خطا داده، حدود یک دقیقه بعد دوباره تلاش کنید.",
+      }, { status: 429 });
     }
 
-    // Deliberately not awaited: the answer to this POST is the job id, not the draft.
+    // Deliberately not awaited: the POST returns a pollable job, even when several provider
+    // requests are needed. This also keeps the separate-key path away from reverse-proxy timeouts.
     void (async () => {
       let providerCallStarted = false;
+      let providerCallsSucceeded = 0;
       try {
         const { providerFiles, manifest, textPlan } = await prepareImportSources(
           files,
           input,
           config.provider,
-          byteLimit,
           (step) => setImportStep(started.job.id, step),
         );
-        const prompt = buildQuestionImportPrompt(JSON.stringify(manifest));
-        // Say the size of the bill before it is paid. On a free tier the number that hurts is
-        // input tokens: every line part is a separate image the model tokenises, so a single
-        // handwritten sheet is on the order of 19,000 tokens. The operator spent 300,000
-        // "tokens" without ever seeing that figure, and found out only when they ran out.
+
+        if (input.mode === "answer-key-only") {
+          const batchRun = await runProviderFileBatches({
+            provider: config.provider,
+            files: providerFiles,
+            manifest,
+            buildPrompt: (batchManifest, batchIndex, batchCount) =>
+              `${buildAnswerKeyImportPrompt(JSON.stringify(batchManifest), exam.questions)}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, false)}`,
+            onStep: ({ batchIndex, batchCount, fileCount }) => {
+              const step = batchCount > 1
+                ? `در حال خواندن کلید، دستهٔ ${batchIndex + 1} از ${batchCount} (${fileCount} تصویر)`
+                : "در حال خواندن کلید جدا";
+              setImportStep(started.job.id, step);
+              logImport(`answer-key batch ${batchIndex + 1}/${batchCount}: ${fileCount} image(s)`);
+            },
+            onCallStart: () => { providerCallStarted = true; },
+            onCallSuccess: () => { providerCallsSucceeded += 1; },
+            call: ({ files: batchFiles, prompt }) => callProvider({
+              ...config,
+              task: "answer-key-import",
+              prompt,
+              files: batchFiles,
+            }),
+          });
+          setImportStep(started.job.id, "در حال ادغام کلیدهای خوانده‌شده");
+          const merged = mergeAnswerKeyProviderResponses(batchRun.responses, providerFiles.length);
+          const draft = applyImportedAnswerKey(merged.result, exam.questions);
+          finishImportJob(started.job.id, { questions: draft.questions, warnings: draft.warnings, usage: merged.usage });
+          return;
+        }
+
         /*
-         * The exam's own characters, when the file has them.
-         *
-         * A digital PDF — exported by a word processor, which is what a school's exam paper is — carries
-         * every character in the file. Sending its pages to a vision model asks the model to guess at
-         * pixels when the exact text was shipped alongside them: slower, billed, and strictly less
-         * accurate than the text itself.
-         *
-         * The reading is offered only when the layer is unambiguously prose on every page. A scanned
-         * sheet, a photographed one, and a mixed document whose key is full of formulas all fall back to
-         * the eyes — a half-read formula is worse than an expensive correct look, and the platform has
-         * no way to tell a misread `0.25` from a correct one after the fact.
-         *
-         * The text goes to the *same* prompt as the images, through the same schema and the same
-         * normaliser: this changes what the model is looking at, not what it is asked or how its answer
-         * is checked.
+         * The exam's own characters, when the file has them. A digital PDF can be read as text;
+         * a scan has no selectable text and follows the local raster + vision route instead.
+         * In a mixed document the extracted prose accompanies each image batch, while formula
+         * pages are rendered only once and attached only to the batch that contains them.
          */
         const textLayer = textPlan && !textPlan.scanned ? textPlan : null;
-        /* Both branches produce a question-import result; naming it here keeps each branch's own
-         * overload intact instead of widening to the grading shape. */
-        let response: { result: QuestionImportResult; usage: { inputTokens: number; outputTokens: number } };
+        let textSupplement = "";
         if (textLayer) {
           const proseCount = textLayer.prosePages.length;
-          const imageCount = textLayer.formulaPages.length;
+          const formulaCount = textLayer.formulaPages.length;
           setImportStep(
             started.job.id,
-            imageCount
-              ? `در حال خواندن PDF: متن دقیق ${proseCount} صفحه و تصویر ${imageCount} صفحهٔ فرمولی`
-              : `در حال خواندن متن خودِ PDF (${proseCount} صفحه، بدون فرستادن تصویر به مدل)`,
+            formulaCount
+              ? `در حال خواندن PDF: متن دقیق ${proseCount} صفحه و تصویر ${formulaCount} صفحهٔ فرمولی`
+              : `در حال خواندن متن خود PDF (${proseCount} صفحه، بدون تصویرسازی غیرضروری)`,
           );
-          /* One prompt, both readings, each page labelled with which it is: the model is never asked
-           * to reconcile two documents, and a question on a formula page is answered from the image
-           * while the same question's wording comes from the characters. */
-          const hybrid = imageCount
-            ? `\n\nاین فایل دو بخش دارد و هر دو در ادامه آمده است:\n- صفحه‌های ${textLayer.prosePages.join("، ")} متن دقیق خودِ PDF هستند؛ همین نویسه‌ها مرجع صورت سؤال‌اند.\n- صفحه‌های ${textLayer.formulaPages.join("، ")} فقط به‌صورت تصویر آمده‌اند، چون فرمول‌هایشان در استخراج نویسه به‌هم می‌ریزد؛ صورت سؤال و بارم آن‌ها را از تصویر بخوان.\nهر جا تصویر و متن با هم اختلاف داشتند، برای همان صفحه تصویر مرجع است. اگر چیزی خوانده نشد، همان سؤال را complete=false بگذار.`
-            : `\n\nاین فایل لایهٔ متنی دارد و متن زیر همان محتوای صفحه‌هاست، با نشانهٔ شمارهٔ هر صفحه. آن را مبنا بگیر؛ تصویری ارسال نشده است. هر جا فرمول یا شکلی در متن نیامده، همان سؤال را complete=false بگذار و در issues بنویس که تصویر لازم است.`;
-          logImport(`reading: ${proseCount} page(s) as text, ${imageCount} page(s) as image, ${providerFiles.length} image part(s) attached`);
-          providerCallStarted = true;
-          response = await callProvider({
+          const hybrid = formulaCount
+            ? `\n\nاین فایل دو بخش دارد و هر دو در ادامه آمده است:\n- صفحه‌های ${textLayer.prosePages.join("، ")} متن دقیق خود PDF هستند؛ همین نویسه‌ها مرجع صورت سؤال‌اند.\n- صفحه‌های ${textLayer.formulaPages.join("، ")} به‌صورت تصویر در دسته‌های مربوط آمده‌اند، چون فرمول‌هایشان در استخراج نویسه به‌هم می‌ریزد؛ جزئیات آن‌ها را فقط از تصویر همان دسته بخوان.\nهر جا تصویر و متن با هم اختلاف داشتند، برای همان صفحه تصویر مرجع است. اگر چیزی خوانده نشد، همان سؤال را complete=false بگذار.`
+            : `\n\nاین PDF لایهٔ متنی قابل‌اعتماد دارد؛ متن زیر محتوای صفحه‌ها با شمارهٔ هر صفحه است. آن را مبنا بگیر و فرمول یا شکلی را که در متن نیامده حدس نزن؛ در آن حالت complete=false بگذار.`;
+          textSupplement = `${hybrid}\n\n${textLayer.document}`;
+          logImport(`reading: prose=[${textLayer.prosePages.join("/")}] formula=[${textLayer.formulaPages.join("/")}], ${providerFiles.length} image part(s)`);
+        }
+
+        const batchRun = await runProviderFileBatches({
+          provider: config.provider,
+          files: providerFiles,
+          manifest,
+          buildPrompt: (batchManifest, batchIndex, batchCount) =>
+            `${buildQuestionImportPrompt(JSON.stringify(batchManifest))}${textSupplement}${importBatchScopeNote("questions-and-key", batchIndex, batchCount, Boolean(textLayer))}`,
+          onStep: ({ batchIndex, batchCount, fileCount }) => {
+            const prefix = batchCount > 1 ? `در حال خواندن دستهٔ ${batchIndex + 1} از ${batchCount}` : "در حال خواندن برگه‌ها با مدل";
+            const estimate = config.provider === "gemini" && fileCount > 0 ? geminiSheetTokenEstimate(fileCount) : 0;
+            const step = estimate
+              ? `${prefix} (${fileCount} تصویر، حدود ${estimate.toLocaleString("fa-IR")} توکن ورودی)`
+              : batchCount > 1 ? `${prefix} (${fileCount} تصویر)` : textLayer ? "در حال خواندن متن PDF با مدل" : prefix;
+            setImportStep(started.job.id, step);
+            logImport(`question batch ${batchIndex + 1}/${batchCount}: ${fileCount} image(s)`);
+          },
+          onCallStart: () => { providerCallStarted = true; },
+          onCallSuccess: () => { providerCallsSucceeded += 1; },
+          call: ({ files: batchFiles, prompt }) => callProvider({
             ...config,
             task: "question-import",
-            prompt: `${prompt}${hybrid}\n\n${textLayer.document}`,
-            files: providerFiles,
-          });
-        } else {
-          if (config.provider === "gemini") {
-            const estimate = geminiSheetTokenEstimate(providerFiles.length);
-            setImportStep(started.job.id, `در حال خواندن برگه‌ها با مدل (${providerFiles.length} تصویر، حدود ${estimate.toLocaleString("fa-IR")} توکن ورودی)`);
-          } else {
-            setImportStep(started.job.id, "در حال خواندن برگه‌ها با مدل");
-          }
-          providerCallStarted = true;
-          response = await callProvider({ ...config, task: "question-import", prompt, files: providerFiles });
-        }
-        setImportStep(started.job.id, "در حال ساخت پیش‌نویس");
+            prompt,
+            files: batchFiles,
+          }),
+        });
+        setImportStep(started.job.id, "در حال ادغام پاسخ‌های همهٔ دسته‌ها و ساخت پیش‌نویس");
+        const response = mergeQuestionProviderResponses(batchRun.responses, providerFiles.length);
         const draft = normalizeImportedQuestions(response.result);
         // A question that was read but needs a human eye carries its own note. It is shown
         // as a warning beside that question, and stripped from the payload so the saved
@@ -349,10 +383,12 @@ export async function POST(request: Request) {
         });
         finishImportJob(started.job.id, { questions, warnings: [...draft.warnings, ...questionNotes].slice(0, 40), usage: response.usage });
       } catch (error) {
-        // PDF parsing/rasterisation and validation happen before the provider call; a failure
-        // there is free and must not hold the duplicate guard. Provider 400/402 refusals also
-        // prove the request was not billed by the model.
-        if (!providerCallStarted || (error instanceof ProviderError && [400, 402].includes(error.status))) releasePaidRequest(jobKey);
+        // Local parsing and batch planning are free. A refusal before the first successful
+        // batch releases the claim; after any successful batch we keep it to prevent paying
+        // twice for the same already-read pages.
+        if (!providerCallStarted || (providerCallsSucceeded === 0 && error instanceof ProviderError && [400, 402].includes(error.status))) {
+          releasePaidRequest(jobKey);
+        }
         const admin = await requireWorkspaceUser().then((current) => isAdminRole(current.role)).catch(() => false);
         if (error instanceof ProviderError) {
           const safe = teacherSafeError(error);
@@ -362,10 +398,7 @@ export async function POST(request: Request) {
         } else {
           failImportJob(started.job.id, { status: 500, message: error instanceof Error ? error.message : "خواندن سؤال و کلید کامل نشد." });
         }
-        /* The panel only ever shows the job's status, so an import that failed inside the background
-         * task left nothing behind that an operator could read. Every branch above writes the same
-         * line here: what failed, and what it said. */
-        logImport(`job ${started.job.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+        logImport(`job ${started.job.id} failed after ${providerCallsSucceeded} successful provider call(s): ${error instanceof Error ? error.message : String(error)}`);
       }
     })();
 

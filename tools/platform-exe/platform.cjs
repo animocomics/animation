@@ -25,7 +25,7 @@ const http = require("http");
 const zlib = require("zlib");
 const { spawn } = require("child_process");
 
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 const PORT = Number(process.env.NOMREH_PORT || process.env.PORT || 4860);
 
 /** Where the platform's own files live. Kept out of the data directory when asked. */
@@ -123,18 +123,26 @@ function main() {
   process.env.NOMREH_DATA_DIR = dataDir;
   // The seeded accounts, stated here so the first run has a way in. An operator who wants
   // different ones sets these before starting the file.
+  process.env.NOMREH_ADMIN_USERNAME = process.env.NOMREH_ADMIN_USERNAME || "admin";
   process.env.NOMREH_ADMIN_PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "123456789";
-  // Upgrade users of the first published EXE from its old built-in default, but preserve
+  process.env.NOMREH_TEACHER_USERNAME = process.env.NOMREH_TEACHER_USERNAME || "teacher";
+  process.env.NOMREH_TEACHER_PASSWORD = process.env.NOMREH_TEACHER_PASSWORD || "123456789";
+  process.env.NOMREH_KNOWLEDGE_USERNAME = process.env.NOMREH_KNOWLEDGE_USERNAME || process.env.NOMREH_REVIEWER_USERNAME || "knowledge";
+  process.env.NOMREH_KNOWLEDGE_PASSWORD = process.env.NOMREH_KNOWLEDGE_PASSWORD || process.env.NOMREH_REVIEWER_PASSWORD || "123456789";
+  // The first published EXE accidentally used `knowledge` as the teacher login. Rename that
+  // teacher once, keeping its user id/workspace, then seed the knowledge-only account.
+  process.env.NOMREH_MIGRATE_LEGACY_KNOWLEDGE_TEACHER = "1";
+  // Upgrade users of the first published EXE from its old built-in admin default, but preserve
   // passwords they chose themselves. The migration runs once when the database is opened.
   process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD = process.env.NOMREH_ADMIN_MIGRATE_FROM_PASSWORD || "Admin@1405";
-  process.env.NOMREH_TEACHER_USERNAME = process.env.NOMREH_TEACHER_USERNAME || "knowledge";
-  process.env.NOMREH_TEACHER_PASSWORD = process.env.NOMREH_TEACHER_PASSWORD || "123456789";
 
   waitForServer(`http://127.0.0.1:${port}/login`, (up) => {
     if (up) {
       console.log(`\n  آماده است: http://127.0.0.1:${port}`);
-      console.log("  ورود مدیر: admin / 123456789");
-      console.log("  ورود معلم: knowledge / 123456789\n");
+      const credentialHint = (password) => password === "123456789" ? "123456789" : "(رمز تنظیم‌شده)";
+      console.log(`  ورود مدیر: ${process.env.NOMREH_ADMIN_USERNAME} / ${credentialHint(process.env.NOMREH_ADMIN_PASSWORD)}`);
+      console.log(`  ورود معلم: ${process.env.NOMREH_TEACHER_USERNAME} / ${credentialHint(process.env.NOMREH_TEACHER_PASSWORD)}`);
+      console.log(`  ورود پایگاه دانش: ${process.env.NOMREH_KNOWLEDGE_USERNAME} / ${credentialHint(process.env.NOMREH_KNOWLEDGE_PASSWORD)}\n`);
       if (process.env.NOMREH_NO_BROWSER !== "1") openBrowser(`http://127.0.0.1:${port}/login`);
     } else {
       console.log("\n  سرور بالا نیامد؛ خروجی بالا را ببینید.");

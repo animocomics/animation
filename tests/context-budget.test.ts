@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import fs from "node:fs";
-import path from "node:path";
-const root = path.resolve(__dirname, "..");
 import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls, vendorContextWindow, type CallBudget } from "../lib/server/context-budget";
 
 /*
@@ -22,7 +19,6 @@ const budget = (overrides: Partial<CallBudget>) => ({
   maxCalls: 12,
   maxFilesPerCall: 0,
   intervalMs: 0,
-  deadlineMs: 0,
   ...overrides,
 });
 
@@ -83,6 +79,33 @@ test("both limits together multiply, and the plan refuses before it runs past th
   assert.match(plan.notes.join(" "), /NOMREH_MAX_CALLS/);
   /* The point of the cap: it refuses with the count, instead of quietly buying eighteen calls. */
   assert.match(plan.notes.join(" "), /۱۸|18/);
+});
+
+test("per-request byte limits batch all pages in order instead of rejecting their combined size", () => {
+  const plan = planGradingCalls({
+    promptTokens: 100,
+    fileTokens: [1200, 1200, 1200, 1200],
+    fileBytes: [6, 4, 7, 3],
+    maxBytesPerCall: 10,
+    questions: questions(1),
+    budget: budget({ maxCalls: 120, maxFilesPerCall: 5 }),
+  });
+  assert.equal(plan.oversize, false);
+  assert.deepEqual(plan.groups.map((group) => group.files), [[0, 1], [2, 3]]);
+  assert.deepEqual(plan.groups.flatMap((group) => group.files), [0, 1, 2, 3]);
+  assert.match(plan.notes.join(" "), /بایت هر درخواست/);
+
+  const oneTooLarge = planGradingCalls({
+    promptTokens: 100,
+    fileTokens: [1200],
+    fileBytes: [11],
+    maxBytesPerCall: 10,
+    questions: questions(1),
+    budget: budget({ maxCalls: 120, maxFilesPerCall: 5 }),
+  });
+  assert.equal(oneTooLarge.oversize, true);
+  assert.deepEqual(oneTooLarge.groups, []);
+  assert.match(oneTooLarge.notes.join(" "), /هیچ صفحه‌ای ارسال نشد/);
 });
 
 test("a page bigger than the whole window is still sent, alone, with a note", () => {
@@ -164,65 +187,31 @@ test("the budget reads its numbers from the environment and clamps them", () => 
   assert.equal(clamped.inputTokens, 4_000_000);
 });
 
-test("a long scanned sheet is planned, not refused", () => {
-  /*
-   * The page ceiling and the call cap have to agree, or raising one only changes which refusal the
-   * teacher reads. A 40-page scan at 5 images per call is 8 page groups; with a single question group
-   * that is 8 calls, and the old default cap of 12 would have allowed it — but the old *page* limit
-   * (20) refused the file before planning ever ran. Now the page limit is 50 and the cap is 40, so a
-   * booklet this size is planned and graded. The numbers here are the defaults, not overrides.
-   */
+test("PDF pages are not capped by count; planning follows only the real shared request budget", () => {
   const budget = callBudget({} as NodeJS.ProcessEnv, "kaya");
-  assert.equal(budget.maxCalls, 40);
+  assert.equal(budget.maxCalls, 120, "the call plan is aligned with the host's 120-request safety window");
   assert.equal(budget.maxFilesPerCall, 5);
 
-  const pages = Array.from({ length: 40 }, () => 1200);
+  const pages = Array.from({ length: 600 }, () => 1200);
   const plan = planGradingCalls({
     promptTokens: 1500,
     fileTokens: pages,
-    questions: Array.from({ length: 8 }, (_, index) => ({ id: `q-${index}` })),
+    questions: [{ id: "q-1" }],
     budget,
   });
-  assert.equal(plan.oversize, false, `a 40-page sheet must be planned: ${plan.notes.join(" ")}`);
-  assert.equal(plan.groups.length, 8, "40 pages at 5 per call is 8 calls");
-  /* Every page is in exactly one group: nothing is dropped between planning and sending. */
+  assert.equal(plan.oversize, false, `all 600 pages fit the shared outbound call budget: ${plan.notes.join(" ")}`);
+  assert.equal(plan.groups.length, 120);
   const covered = plan.groups.flatMap((group) => group.files).sort((a, b) => a - b);
-  assert.deepEqual(covered, Array.from({ length: 40 }, (_, index) => index));
-});
+  assert.deepEqual(covered, Array.from({ length: 600 }, (_, index) => index));
 
-test("the page limits are settings, and their defaults are stated", async () => {
-  /*
-   * `MAX_PDF_PAGES` used to be a constant 20 that no operator could change without editing code —
-   * and it was read once at import, so even an environment variable would have needed a restart.
-   * Both numbers are settings now, because the right value depends on the host's egress allowance,
-   * which only the operator knows.
-   *
-   * This is checked by behaviour, not by grepping the source: a test that matches a string passes
-   * when the code is renamed and fails when it is merely reformatted, which is exactly backwards.
-   */
-  const vision = await import("../lib/server/pdf-vision");
-  const saved = { pages: process.env.NOMREH_MAX_PDF_PAGES, files: process.env.NOMREH_MAX_VISION_FILES };
-  try {
-    delete process.env.NOMREH_MAX_PDF_PAGES;
-    delete process.env.NOMREH_MAX_VISION_FILES;
-    assert.equal(vision.maxPdfPages(), 50, "the default must cover a full booklet, not 20 pages");
-    assert.equal(vision.maxVisionFiles(), 60);
-
-    process.env.NOMREH_MAX_PDF_PAGES = "80";
-    assert.equal(vision.maxPdfPages(), 80, "a setting must take effect without a restart");
-
-    process.env.NOMREH_MAX_PDF_PAGES = "0";
-    assert.equal(vision.maxPdfPages(), 50, "zero is a typo, not a request to refuse every file");
-    process.env.NOMREH_MAX_PDF_PAGES = "garbage";
-    assert.equal(vision.maxPdfPages(), 50);
-    process.env.NOMREH_MAX_PDF_PAGES = "100000";
-    assert.equal(vision.maxPdfPages(), 200, "the ceiling still protects memory");
-  } finally {
-    if (saved.pages === undefined) delete process.env.NOMREH_MAX_PDF_PAGES;
-    else process.env.NOMREH_MAX_PDF_PAGES = saved.pages;
-    if (saved.files === undefined) delete process.env.NOMREH_MAX_VISION_FILES;
-    else process.env.NOMREH_MAX_VISION_FILES = saved.files;
-  }
+  const beyondWindow = planGradingCalls({
+    promptTokens: 1500,
+    fileTokens: Array.from({ length: 605 }, () => 1200),
+    questions: [{ id: "q-1" }],
+    budget,
+  });
+  assert.equal(beyondWindow.oversize, true, "a plan over 120 calls is refused for the actual shared egress limit, not a PDF page-count rule");
+  assert.match(beyondWindow.notes.join(" "), /۱۲۰|120/);
 });
 
 test("the token estimate leans high, which is the safe direction", () => {
@@ -254,33 +243,18 @@ test("a provider that accepts few images per request splits the pages even with 
   assert.match(plan.notes.join(" "), /حداکثر 2 تصویر/);
 });
 
-test("a deadline keeps the calls that fit and names the questions left unanswered", () => {
-  /* Six questions at two per call is three calls; at 100 s each that is five minutes, and the
-   * operator allowed four. The result must say which questions it never reached instead of
-   * returning a score that silently omits them. */
+test("the planner retains every page/question combination in a long multi-call job", () => {
   const plan = planGradingCalls({
     promptTokens: 2000,
-    fileTokens: [1200, 1200],
+    fileTokens: [1200, 1200, 1200, 1200],
     questions: questions(6),
-    budget: budget({ outputTokens: 520, deadlineMs: 240_000 }),
-    callSeconds: 100,
+    budget: budget({ inputTokens: 3000, outputTokens: 520, maxFilesPerCall: 1, maxCalls: 120 }),
   });
-  assert.equal(plan.groups.length, 2);
-  assert.deepEqual(plan.uncovered, ["q5", "q6"]);
+  assert.equal(plan.groups.length, 12);
+  assert.deepEqual([...new Set(plan.groups.flatMap((group) => group.files))], [0, 1, 2, 3]);
+  for (const fileIndex of [0, 1, 2, 3]) {
+    const asked = plan.groups.filter((group) => group.files.includes(fileIndex)).flatMap((group) => group.questionIds);
+    assert.deepEqual(asked, questions(6).map((question) => question.id), `all questions must be asked for every page group, including page group ${fileIndex}`);
+  }
   assert.equal(plan.oversize, false);
-  assert.match(plan.notes.join(" "), /بی‌نتیجه/);
-});
-
-test("the deadline never trims the plan to nothing", () => {
-  /* A run too slow for its own deadline still makes one call: a result about part of the sheet is
-   * worth more than a timeout, as long as the rest is reported. */
-  const plan = planGradingCalls({
-    promptTokens: 2000,
-    fileTokens: [1200, 1200],
-    questions: questions(8),
-    budget: budget({ outputTokens: 520, deadlineMs: 30_000 }),
-    callSeconds: 100,
-  });
-  assert.equal(plan.groups.length, 1);
-  assert.equal(plan.uncovered.length, 6);
 });

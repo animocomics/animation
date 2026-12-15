@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ACCEPTED_FILE_LABEL } from "@/lib/file-constraints";
 import { AuthError, requireAdmin } from "@/lib/server/auth";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { providerByteLimit } from "@/lib/server/provider-traits";
+import { providerByteLimit, providerMaxFiles } from "@/lib/server/provider-traits";
 import { regionBlockWarning } from "@/lib/server/region-block";
 import { pageRenderSettings } from "@/lib/server/pdf-vision";
 import { textOnlyReason, visionVerdict } from "@/lib/server/vision-capability";
@@ -36,7 +36,7 @@ export async function GET() {
     }
 
     const configuredTimeout = Number(process.env.NOMREH_PROVIDER_TIMEOUT_MS || "");
-    const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 15_000 ? Math.min(configuredTimeout, 600_000) : 120_000;
+    const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 15_000 ? Math.min(configuredTimeout, 600_000) : 600_000;
     // One page's real cost, from the same function that renders it: the operator
     // asked for 3000 px, and the advice about how many pages fit in one request has
     // to follow that number instead of a constant captured at an older resolution.
@@ -51,12 +51,13 @@ export async function GET() {
         acceptedFiles: ACCEPTED_FILE_LABEL,
         requestBytes: providerByteLimit(provider?.provider ?? "gemini"),
         timeoutMs,
-        // Above this, the page is likely to run past the proxy's patience.
-        // Capped by the app's own page limits, not just by bytes: 25 MB of budget
-        // divided by a 147 KB page suggests 167 pages, while the pipeline refuses
-        // anything past 20 per PDF and 30 per request. Advice that contradicts the
-        // refusal it is meant to prevent is worse than no advice.
-        pagesPerRequestAdvice: Math.max(1, Math.min(20, Math.floor(providerByteLimit(provider?.provider ?? "gemini") / singlePageBudget))),
+        // Advice follows the provider's actual per-request attachment and byte limits. There is no
+        // document-wide page-count ceiling; larger PDFs are split into sequential batches.
+        pagesPerRequestAdvice: Math.max(1, Math.min(
+          providerMaxFiles(provider?.provider ?? "gemini"),
+          Math.floor(providerByteLimit(provider?.provider ?? "gemini") / singlePageBudget),
+        )),
+        maxFilesPerProviderCall: providerMaxFiles(provider?.provider ?? "gemini"),
         // Reading detail: how big each page image is now, and how much of it the
         // model actually gets to see. Lower this if requests time out; raise it if
         // handwriting or fractions are still being misread.

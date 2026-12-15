@@ -106,7 +106,7 @@ instead of a request that was too big: an 8k window refuses a seven-page PDF, an
 truncates the answer at question five — or the gateway refuses six images in one request and the run
 dies with a 400 that says nothing about size.
 
-The grading path now plans its calls (`lib/server/context-budget.ts`):
+The grading path now plans its calls (`lib/server/context-budget.ts`). There is no PDF page-count ceiling or whole-job wall-clock cutoff: pages are kept in order and grouped to the provider's per-request file/byte limits. Each model call has a 10-minute default timeout; the complete outbound job is planned against the server-wide 120-call/20-minute safety window and is refused before sending if it cannot fit.
 
 | Setting | What it means | Default |
 | --- | --- | --- |
@@ -114,10 +114,9 @@ The grading path now plans its calls (`lib/server/context-budget.ts`):
 | `NOMREH_CALL_OUTPUT_TOKENS` | answer budget per call; questions are grouped to fit it | `NOMREH_MAX_OUTPUT_TOKENS`, else 32768 |
 | `NOMREH_MAX_PAGES_PER_CALL` | images per request; overrides the vendor table | the vendor's limit |
 | `NOMREH_CALL_INTERVAL_MS` | pause between calls, for a rate-limited free tier | 0 |
-| `NOMREH_GRADING_BUDGET_MS` | wall clock for the reading stage; past it the tail is dropped and named | 0 (no limit) |
 | `NOMREH_IMAGE_TOKENS` | what one page image costs | 1200 |
 | `NOMREH_QUESTION_TOKENS` | what one graded question costs in the answer | 260 |
-| `NOMREH_MAX_CALLS` | refuse, with the count, rather than buy more calls than this | 12 |
+| `NOMREH_MAX_CALLS` | refuse before sending if the complete job exceeds the shared outbound safety window | 120 |
 
 `NOMREH_CALL_INPUT_TOKENS` defaults to a **vendor window table** (`vendorContextWindow`), not to zero:
 zero used to mean "one call", which quietly made the default the one shape a small model cannot
@@ -131,7 +130,7 @@ serve. A vendor whose window is unknown is assumed to be 16k.
 | the answer does not fit the output budget | groups the questions; each answer is short enough to finish |
 | the answer is still cut | keeps the questions that arrived whole, then asks only for the missing ones, one budget-sized group at a time |
 | the provider accepts fewer images than the window allows | `NOMREH_MAX_PAGES_PER_CALL` / the vendor table splits the pages anyway |
-| the run is slower than the operator's wall clock | `NOMREH_GRADING_BUDGET_MS` trims the plan and marks the untouched questions **critical, not zero** |
+| one provider call is slow | it may run for up to 10 minutes; polling continues without an overall job deadline |
 
 Nothing unanswered is ever presented as a score. Every question a call did not reach stays `0` with a
 critical flag that says it was not corrected and must be re-sent or checked by hand.
@@ -169,13 +168,10 @@ mistakes, both in this repository, not in any vendor:
    group's questions. Fixed by starting from the whole first pass, deduplicating by question id, and
    laying each audit answer over it — a blank audit answer never replaces a real one.
 
-Both are pinned by tests (`tests/grading-truncation.test.ts`, `tests/context-budget.test.ts`). They
-are also the reason the stand-in gained `STANDIN_DELAY_MS`: without a slow model, the deadline path
-is never exercised, and both bugs only appear when it is.
-
-The last line is the honest half of the promise: a slow model inside a short wall clock cannot grade
-everything, so it grades what it can and **says so**, instead of returning a score for the sheet that
-silently omits half the questions.
+Both are pinned by tests (`tests/grading-truncation.test.ts`, `tests/context-budget.test.ts`). The
+stand-in's `STANDIN_DELAY_MS` can still exercise slow polling, but there is no whole-job deadline that
+trims later page groups. The server keeps working until every planned call finishes or a provider
+call fails; that failure is reported on the job, and no partial grade is returned as complete.
 
 The cut-answer run has its own switch, so the recovery path can be tested without a vendor:
 

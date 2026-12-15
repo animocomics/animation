@@ -4,8 +4,8 @@
  *
  * A .exe that merely starts proves nothing: the failure this guards against is a file that
  * launches, shows a page, and has no grading, no knowledge base, no styles. So it logs in as
- * the seeded teacher *and* the admin, opens the pages behind the login, reads the knowledge
- * base API, and checks the stylesheet the page asks for actually exists.
+ * each of the three seeded roles, opens only its permitted pages/APIs, verifies the no-JavaScript
+ * form redirects, and checks that the stylesheet the knowledge page asks for actually exists.
  *
  * Usage: node prove.cjs [path-to-exe]
  */
@@ -64,7 +64,17 @@ async function login(username, password) {
     body: JSON.stringify({ username, password }),
   });
   const cookie = (res.headers["set-cookie"] || []).map((entry) => entry.split(";")[0]).join("; ");
-  return { res, cookie };
+  let user = null;
+  try { user = JSON.parse(res.body).user || null; } catch { /* reported by the role check */ }
+  return { res, cookie, user };
+}
+
+async function loginForm(username, password) {
+  return request(`${base}/api/auth/login/form`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ username, password, next: "/classes" }).toString(),
+  });
 }
 
 async function main() {
@@ -81,27 +91,55 @@ async function main() {
   try {
     check("starts and answers", await waitUntilUp(180000), `port ${port}`);
 
-    const teacher = await login("knowledge", "123456789");
-    check("teacher logs in", teacher.res.status === 200, `HTTP ${teacher.res.status}`);
-
+    const teacher = await login("teacher", "123456789");
+    check("teacher has an independent teacher-role login", teacher.res.status === 200 && teacher.user?.role === "teacher", `HTTP ${teacher.res.status}, role=${teacher.user?.role}`);
+    const teacherForm = await loginForm("teacher", "123456789");
+    check("teacher can log in without JavaScript", teacherForm.status === 303 && teacherForm.headers.location === "/classes", `HTTP ${teacherForm.status}, ${teacherForm.headers.location}`);
     const home_ = await request(`${base}/`, { headers: { cookie: teacher.cookie } });
-    check("dashboard renders", home_.status === 200 && home_.body.includes("نمره"), `HTTP ${home_.status}, ${home_.body.length} bytes`);
+    check("teacher dashboard renders", home_.status === 200 && home_.body.includes("نمره"), `HTTP ${home_.status}, ${home_.body.length} bytes`);
+    check("teacher navigation stays in the workspace", home_.body.includes('href="/classes"') && !home_.body.includes('href="/knowledge"'));
+    const teacherKnowledgePage = await request(`${base}/knowledge`, { headers: { cookie: teacher.cookie } });
+    check("teacher cannot open the knowledge-only page", teacherKnowledgePage.status === 307, `HTTP ${teacherKnowledgePage.status}`);
+    const teacherAdminPage = await request(`${base}/admin`, { headers: { cookie: teacher.cookie } });
+    check("teacher cannot open the administrator page", teacherAdminPage.status === 307, `HTTP ${teacherAdminPage.status}`);
+    const teacherWorkspace = await request(`${base}/api/workspace`, { headers: { cookie: teacher.cookie } });
+    check("teacher can open only their own workspace API", teacherWorkspace.status === 200, `HTTP ${teacherWorkspace.status}`);
+    const teacherKb = await request(`${base}/api/kb/status`, { headers: { cookie: teacher.cookie } });
+    check("teacher is denied the knowledge-base API", teacherKb.status === 403, `HTTP ${teacherKb.status}`);
+    const teacherAdminApi = await request(`${base}/api/admin/users`, { headers: { cookie: teacher.cookie } });
+    check("teacher is denied administrator APIs", teacherAdminApi.status === 403, `HTTP ${teacherAdminApi.status}`);
+    const examNew = await request(`${base}/exams/new`, { headers: { cookie: teacher.cookie } });
+    check("teacher can open a new exam", examNew.status === 200, `HTTP ${examNew.status}`);
 
-    const knowledge = await request(`${base}/knowledge`, { headers: { cookie: teacher.cookie } });
-    check("knowledge page renders", knowledge.status === 200 && knowledge.body.includes("پایگاه دانش دستخط"), `HTTP ${knowledge.status}`);
+    const knowledgeAccount = await login("knowledge", "123456789");
+    check("knowledge has an independent knowledge-role login", knowledgeAccount.res.status === 200 && knowledgeAccount.user?.role === "knowledge", `HTTP ${knowledgeAccount.res.status}, role=${knowledgeAccount.user?.role}`);
+    const knowledgeForm = await loginForm("knowledge", "123456789");
+    check("knowledge can log in without JavaScript", knowledgeForm.status === 303 && knowledgeForm.headers.location === "/knowledge", `HTTP ${knowledgeForm.status}, ${knowledgeForm.headers.location}`);
+    check("teacher and knowledge are separate users", Boolean(teacher.user?.id && knowledgeAccount.user?.id && teacher.user.id !== knowledgeAccount.user.id));
+    const knowledgeWorkspace = await request(`${base}/api/workspace`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge account cannot enter teacher workspaces", knowledgeWorkspace.status === 403, `HTTP ${knowledgeWorkspace.status}`);
+    const knowledgeWorkspacePage = await request(`${base}/`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge account is redirected away from the teacher workspace", knowledgeWorkspacePage.status === 307, `HTTP ${knowledgeWorkspacePage.status}`);
+    const knowledgeAdminPage = await request(`${base}/admin`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge account cannot open administrator page", knowledgeAdminPage.status === 307, `HTTP ${knowledgeAdminPage.status}`);
+    const knowledgeAdminApi = await request(`${base}/api/admin/users`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge account cannot call administrator APIs", knowledgeAdminApi.status === 403, `HTTP ${knowledgeAdminApi.status}`);
+    const knowledgePage = await request(`${base}/knowledge`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge-only account opens its dedicated page", knowledgePage.status === 200 && knowledgePage.body.includes("پایگاه دانش دستخط"), `HTTP ${knowledgePage.status}`);
+    check("knowledge navigation exposes no teacher or admin destinations", knowledgePage.body.includes('href="/knowledge"') && !knowledgePage.body.includes('href="/classes"') && !knowledgePage.body.includes('href="/admin"'));
 
-    const css = (knowledge.body.match(/\/_next\/static\/css\/[a-z0-9]+\.css/) || [])[0];
+    const css = (knowledgePage.body.match(/\/_next\/static\/css\/[a-z0-9]+\.css/) || [])[0];
     const asset = css ? await request(`${base}${css}`) : { status: 0, body: "" };
     check("stylesheets shipped", asset.status === 200 && asset.body.length > 1000, `${css} → HTTP ${asset.status}, ${asset.body.length} bytes`);
 
-    const status = await request(`${base}/api/kb/status`, { headers: { cookie: teacher.cookie } });
+    const status = await request(`${base}/api/kb/status`, { headers: { cookie: knowledgeAccount.cookie } });
     let parsed = null;
     try { parsed = JSON.parse(status.body); } catch { /* reported below */ }
-    check("knowledge base API answers", status.status === 200 && parsed && typeof parsed.stats === "object", `HTTP ${status.status}`);
+    check("knowledge account can read the handwriting knowledge base", status.status === 200 && parsed && typeof parsed.stats === "object", `HTTP ${status.status}`);
 
     // The vocabulary travels inside the file; if it did not, every reading would be reported
-    // as unknown. «ضمان» is the operator's own ground-truth word, so it is the word asked for.
-    const evidence = await request(`${base}/api/kb/evidence?word=${encodeURIComponent("ضمان")}`, { headers: { cookie: teacher.cookie } });
+    // as unknown. «ضمان» is the operator's own ground-truth word, so the word is checked here.
+    const evidence = await request(`${base}/api/kb/evidence?word=${encodeURIComponent("ضمان")}`, { headers: { cookie: knowledgeAccount.cookie } });
     let evidenceJson = null;
     try { evidenceJson = JSON.parse(evidence.body); } catch { /* reported below */ }
     check(
@@ -110,23 +148,56 @@ async function main() {
       `inLexicon=${evidenceJson?.inLexicon}, lexiconSize=${evidenceJson?.lexiconSize}`,
     );
 
-    // The review pass is the point of this release: prove the running file has it, not a build
-    // that predates it.
     check(
-      "the base's learned vocabulary is present",
+      "the knowledge base's learned vocabulary is present",
       status.status === 200 && parsed?.vocabulary !== undefined && typeof parsed.vocabulary.sheetsNeeded === "number",
       `vocabulary=${JSON.stringify(parsed?.vocabulary ?? null).slice(0, 80)}`,
     );
-
-    const agent = await request(`${base}/api/kb/agent`, { headers: { cookie: teacher.cookie } });
-    check("research agent is present", agent.status === 200 && agent.body.includes("rounds"), `HTTP ${agent.status}`);
-
-    const examNew = await request(`${base}/exams/new`, { headers: { cookie: teacher.cookie } });
-    check("new exam page renders", examNew.status === 200, `HTTP ${examNew.status}`);
+    const agent = await request(`${base}/api/kb/agent`, { headers: { cookie: knowledgeAccount.cookie } });
+    check("knowledge account can read the research-agent state", agent.status === 200 && agent.body.includes("rounds"), `HTTP ${agent.status}`);
+    const stopAgent = await request(`${base}/api/kb/agent`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: knowledgeAccount.cookie }, body: JSON.stringify({ action: "stop-loop" }),
+    });
+    check("knowledge account can manage its knowledge-base agent", stopAgent.status === 200, `HTTP ${stopAgent.status}`);
+    const knowledgeMatch = await request(`${base}/api/kb/match`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: knowledgeAccount.cookie }, body: JSON.stringify({}),
+    });
+    check("knowledge account can call the knowledge-base matcher", knowledgeMatch.status === 400, `HTTP ${knowledgeMatch.status} after authorization`);
+    const stopCrawl = await request(`${base}/api/kb/crawl`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: knowledgeAccount.cookie },
+      body: JSON.stringify({ action: "stop" }),
+    });
+    check("knowledge account can manage only its knowledge-base crawler", stopCrawl.status === 200, `HTTP ${stopCrawl.status}`);
 
     const admin = await login("admin", "123456789");
+    check("admin has its independent administrator-role login", admin.res.status === 200 && admin.user?.role === "admin", `HTTP ${admin.res.status}, role=${admin.user?.role}`);
+    const adminForm = await loginForm("admin", "123456789");
+    check("admin can log in without JavaScript", adminForm.status === 303 && adminForm.headers.location === "/admin", `HTTP ${adminForm.status}, ${adminForm.headers.location}`);
+    check("all three seeded users have different ids", new Set([teacher.user?.id, knowledgeAccount.user?.id, admin.user?.id]).size === 3);
     const adminPage = await request(`${base}/admin`, { headers: { cookie: admin.cookie } });
-    check("admin logs in and opens /admin", admin.res.status === 200 && adminPage.status === 200, `HTTP ${admin.res.status}/${adminPage.status}`);
+    check("admin opens /admin", adminPage.status === 200, `HTTP ${adminPage.status}`);
+    const adminUsers = await request(`${base}/api/admin/users`, { headers: { cookie: admin.cookie } });
+    check("admin retains access to administrator APIs", adminUsers.status === 200, `HTTP ${adminUsers.status}`);
+    const adminKnowledgePage = await request(`${base}/knowledge`, { headers: { cookie: admin.cookie } });
+    check("admin can open the same knowledge base", adminKnowledgePage.status === 200 && adminKnowledgePage.body.includes("پایگاه دانش دستخط"), `HTTP ${adminKnowledgePage.status}`);
+    check("admin navigation links to the knowledge base", adminKnowledgePage.body.includes('href="/knowledge"') && adminKnowledgePage.body.includes('href="/admin"'));
+    const adminKnowledgeApi = await request(`${base}/api/kb/status`, { headers: { cookie: admin.cookie } });
+    check("admin can read the knowledge-base API", adminKnowledgeApi.status === 200, `HTTP ${adminKnowledgeApi.status}`);
+    const adminAgent = await request(`${base}/api/kb/agent`, { headers: { cookie: admin.cookie } });
+    check("admin can read the knowledge-base agent API", adminAgent.status === 200, `HTTP ${adminAgent.status}`);
+    const adminEvidence = await request(`${base}/api/kb/evidence?word=${encodeURIComponent("ضمان")}`, { headers: { cookie: admin.cookie } });
+    check("admin can read the knowledge-base evidence API", adminEvidence.status === 200, `HTTP ${adminEvidence.status}`);
+    const adminMatch = await request(`${base}/api/kb/match`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: admin.cookie }, body: JSON.stringify({}),
+    });
+    check("admin can call the knowledge-base match API", adminMatch.status === 400, `HTTP ${adminMatch.status} after authorization`);
+    const adminCrawl = await request(`${base}/api/kb/crawl`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: admin.cookie }, body: JSON.stringify({ action: "stop" }),
+    });
+    check("admin can manage the knowledge-base crawler API", adminCrawl.status === 200, `HTTP ${adminCrawl.status}`);
+    const adminWorkspace = await request(`${base}/api/workspace`, { headers: { cookie: admin.cookie } });
+    check("admin cannot enter a teacher workspace", adminWorkspace.status === 403, `HTTP ${adminWorkspace.status}`);
 
     const upload = await request(`${base}/api/grade`, {
       method: "POST",

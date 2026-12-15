@@ -97,7 +97,7 @@ export function AppProvider({ children, initialUser, initialProvider }: { childr
    * the symptom and hid the cause.
    */
   const persist = useCallback((data: WorkspaceData, expectedRevision?: number): Promise<{ ok: boolean; error?: string }> => {
-    if (initialUser.role === "admin") return Promise.resolve({ ok: true });
+    if (initialUser.role !== "teacher") return Promise.resolve({ ok: true });
     let outcome: { ok: boolean; error?: string } = { ok: false, error: "ذخیرهٔ فضای کاری انجام نشد." };
     saveChain.current = saveChain.current.then(async () => {
       setSaveState("saving");
@@ -131,7 +131,7 @@ export function AppProvider({ children, initialUser, initialProvider }: { childr
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (initialUser.role === "admin") {
+      if (initialUser.role !== "teacher") {
         loaded.current = false;
         setStorageReady(true);
         setSaveState("saved");

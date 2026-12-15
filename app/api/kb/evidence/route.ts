@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
+import { AuthError, requireKnowledgeUser } from "@/lib/server/auth";
 import { wordEvidence } from "@/lib/server/handwriting-kb";
 import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
 import { isLearned } from "@/lib/server/vocabulary";
@@ -15,7 +15,7 @@ export const runtime = "nodejs";
  */
 export async function GET(request: Request) {
   try {
-    await requireWorkspaceUser();
+    await requireKnowledgeUser();
     const raw = new URL(request.url).searchParams.get("word")?.trim() || "";
     if (!raw) return NextResponse.json({ error: "واژه را وارد کنید." }, { status: 400 });
     const word = normaliseWord(raw);

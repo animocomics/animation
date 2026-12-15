@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
+import { AuthError, requireKnowledgeUser } from "@/lib/server/auth";
 import { startCrawl, stopCrawl } from "@/lib/server/handwriting-kb";
 
 export const runtime = "nodejs";
@@ -18,8 +18,7 @@ const schema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const user = await requireWorkspaceUser();
-    if (user.role === "reviewer") return NextResponse.json({ error: "افزودن نمونه فقط از حساب معلم انجام می‌شود." }, { status: 403 });
+    await requireKnowledgeUser();
     const input = schema.parse(await request.json());
     if (input.action === "stop") {
       stopCrawl();

@@ -6,43 +6,11 @@ import { ProviderError } from "./providers";
 import { providerNeedsPdfRaster } from "./provider-traits";
 
 /*
- * How many pages one file may have, and how many page images one grading run may carry.
- *
- * Twenty was a guess, and it was the wrong kind: a real paper — a multi-page exam booklet, a
- * worksheet with an answer sheet stapled to it — routinely has more, and refusing it tells the
- * teacher to split a file that is perfectly readable. Nothing in the pipeline actually needs that
- * low a ceiling now that pages are grouped, so the default is raised to what the *outbound budget*
- * can pay for, and both numbers are operator settings for the hosts that can afford more:
- *
- *   NOMREH_MAX_PDF_PAGES          pages in one file           (default 50)
- *   NOMREH_MAX_VISION_FILES       page images in one run      (default 60)
- *
- * They must be raised together, and the reason is arithmetic, not caution: one provider call costs
- * one request against the host's egress allowance (120 per 20 minutes here), and a page group is
- * `NOMREH_MAX_PAGES_PER_CALL` images wide. Raising the page count without raising the call budget
- * just moves the refusal from "too many pages" to "too many calls", which is the same wall with a
- * less useful sentence in front of it. `providerBudgetAll()` in the panel shows the spend.
+ * No application-level page-count ceiling is enforced. All PDF pages are processed in order.
+ * Per-request provider limits, the 100 MB upload limit, server memory and the shared outbound
+ * safety window still apply; when one prevents completion, the job fails explicitly rather than
+ * returning a partial read or grade.
  */
-function pageLimitSetting(name: string, fallback: number, floor: number, ceiling: number): number {
-  const raw = Number(String(process.env[name] ?? "").trim());
-  if (!Number.isFinite(raw) || raw <= 0) return fallback;
-  return Math.min(ceiling, Math.max(floor, Math.round(raw)));
-}
-/*
- * Read at use, not at import. A `const` captured the value when the module was first loaded, so an
- * operator who changed the setting saw no change until the process restarted — and a test could not
- * exercise the setting at all without a separate process. The functions are the settings.
- */
-export function maxPdfPages(): number {
-  return pageLimitSetting("NOMREH_MAX_PDF_PAGES", 50, 1, 200);
-}
-export function maxVisionFiles(): number {
-  return pageLimitSetting("NOMREH_MAX_VISION_FILES", 60, 1, 200);
-}
-/* The numbers at module load, for documentation strings that quote them. Enforcing uses the
- * functions above, so a changed setting applies to the next upload without a restart. */
-export const MAX_PDF_PAGES = maxPdfPages();
-export const MAX_TOTAL_VISION_FILES = maxVisionFiles();
 
 /**
  * How large a page is rendered before it is sent to the model.
@@ -112,8 +80,13 @@ function jpegQuality(): number {
 type VisionFile = GradeApiRequest["files"][number];
 
 /** Convert PDF pages locally; no OCR or external conversion service is involved. */
-export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: number, onlyPage?: number | number[]): Promise<VisionFile[]> {
-  if (availableSlots < 1) throw new ProviderError("تعداد صفحات و فایل‌های این دانش‌آموز بیش از حد مجاز است؛ برگه را به دسته‌های کوچک‌تر تقسیم کنید.", 413);
+export async function renderPdfToVisionFiles(
+  file: VisionFile,
+  /** Kept for source compatibility; PDF page counts are no longer capped. */
+  _availableSlots = Number.POSITIVE_INFINITY,
+  onlyPage?: number | number[],
+  options: { onPdfPageCount?: (pageCount: number) => void } = {},
+): Promise<VisionFile[]> {
   if (file.type !== "application/pdf") return [file];
   const data = Buffer.from(file.data, "base64");
   if (data.length < 10 || !data.subarray(0, 5).toString("ascii").startsWith("%PDF-")) {
@@ -162,19 +135,13 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;
+    // Count pages for observability, but never use the count to refuse or truncate a PDF.
+    options.onPdfPageCount?.(document.numPages);
     /* One page, or a chosen list of pages. The list is what lets a file be read half as text and
      * half as image: the pages whose characters survive extraction are read exactly, and only the
      * formula pages are rendered, so a marking key costs three images instead of seven. */
     const onlyPages = Array.isArray(onlyPage) ? [...new Set(onlyPage)].sort((a, b) => a - b) : undefined;
     if (onlyPages && !onlyPages.length) return [];
-    if (onlyPages && onlyPages.length > availableSlots) {
-      throw new ProviderError(`این PDF ${onlyPages.length} صفحهٔ تصویری دارد و تنها ${availableSlots} جای خالی باقی است؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
-    }
-    const pageCeiling = maxPdfPages();
-    const fileCeiling = maxVisionFiles();
-    if (onlyPage === undefined && (document.numPages > pageCeiling || document.numPages > availableSlots)) {
-      throw new ProviderError(`PDF «${file.name}» ${document.numPages} صفحه دارد. حداکثر ${pageCeiling} صفحه برای هر PDF و ${fileCeiling} صفحه/فایل در هر تصحیح پشتیبانی می‌شود؛ آن را به دسته‌های کوچک‌تر تقسیم کنید.`, 413);
-    }
     if (typeof onlyPage === "number" && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > document.numPages)) {
       throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
     }
@@ -183,8 +150,10 @@ export async function renderPdfToVisionFiles(file: VisionFile, availableSlots: n
     }
     const baseName = file.name.replace(/\.pdf$/i, "").slice(0, 220) || "برگه";
     const output: VisionFile[] = [];
-    const pageNumbers = onlyPages ?? (typeof onlyPage === "number" ? [onlyPage] : Array.from({ length: document.numPages }, (_, index) => index + 1));
-    for (const pageNumber of pageNumbers) {
+    const pageNumbers = onlyPages ?? (typeof onlyPage === "number" ? [onlyPage] : undefined);
+    const pageCount = pageNumbers?.length ?? document.numPages;
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      const pageNumber = pageNumbers ? pageNumbers[pageIndex] : pageIndex + 1;
       const page = await document.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
       const maxPx = pageMaxPx();
@@ -545,9 +514,20 @@ export async function splitLargeImages(files: VisionFile[], budgetPx?: number, m
  */
 export async function preparePageImages(
   file: VisionFile,
-  options: { provider: ProviderId; onlyPages?: number[]; maxParts: number; lineParts: number; maxTotalParts?: number },
+  options: {
+    provider: ProviderId;
+    onlyPages?: number[];
+    maxParts: number;
+    lineParts: number;
+    maxTotalParts?: number;
+    onPdfPageCount?: (pageCount: number) => void;
+  },
 ): Promise<VisionFile[]> {
-  const pages = await prepareProviderFiles([file], options.provider, { convertAllPdfs: true, onlyPages: options.onlyPages });
+  const pages = await prepareProviderFiles([file], options.provider, {
+    convertAllPdfs: true,
+    onlyPages: options.onlyPages,
+    onPdfPageCount: options.onPdfPageCount,
+  });
   const output: VisionFile[] = [];
   let remainingPartBudget = options.maxTotalParts;
   for (const [index, page] of pages.entries()) {
@@ -575,7 +555,11 @@ export async function preparePageImages(
 export async function prepareProviderFiles(
   files: GradeApiRequest["files"],
   provider: ProviderId,
-  options: { convertAllPdfs?: boolean; onlyPages?: number[] } = {},
+  options: {
+    convertAllPdfs?: boolean;
+    onlyPages?: number[];
+    onPdfPageCount?: (pageCount: number) => void;
+  } = {},
 ): Promise<GradeApiRequest["files"]> {
   const shouldConvertPdfs = options.convertAllPdfs || providerNeedsPdfRaster(provider);
   if (!shouldConvertPdfs || !files.some((file) => file.type === "application/pdf")) return files;
@@ -583,7 +567,9 @@ export async function prepareProviderFiles(
   for (const file of files) {
     // `onlyPages` renders just those pages: the pages whose text was already read exactly are not
     // worth a single token of image, and on a seven-page paper that is four pages of the bill.
-    const converted = await renderPdfToVisionFiles(file, maxVisionFiles() - output.length, options.onlyPages);
+    const converted = await renderPdfToVisionFiles(file, Number.POSITIVE_INFINITY, options.onlyPages, {
+      onPdfPageCount: options.onPdfPageCount,
+    });
     output.push(...converted);
   }
   return output;

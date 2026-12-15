@@ -309,9 +309,14 @@ export function normalizeGradingResult(
     maxScore,
     percentage: maxScore ? round((totalScore / maxScore) * 100, 1) : 0,
     overallConfidence: round(clamp(modelResult.overallConfidence, 0, 1), 2),
-    detectedStudentName: modelResult.detectedStudentName.trim(),
-    detectedStudentCode: modelResult.detectedStudentCode.trim(),
-    detectedClassName: modelResult.detectedClassName.trim(),
+    detectedStudentName: String(modelResult.detectedStudentName ?? "").trim(),
+    detectedStudentCode: String(modelResult.detectedStudentCode ?? "").trim(),
+    detectedClassName: String(modelResult.detectedClassName ?? "").trim(),
+    detectedSchoolName: String(modelResult.detectedSchoolName ?? "").trim(),
+    detectedTeacherName: String(modelResult.detectedTeacherName ?? "").trim(),
+    detectedExamTitle: String(modelResult.detectedExamTitle ?? "").trim(),
+    detectedSubject: String(modelResult.detectedSubject ?? "").trim(),
+    detectedExamDate: String(modelResult.detectedExamDate ?? "").trim(),
     identityConfidence: round(clamp(modelResult.identityConfidence, 0, 1), 2),
     summary: modelResult.summary,
     strengths: modelResult.strengths.filter(Boolean).slice(0, 8),
@@ -329,15 +334,100 @@ export function normalizeGradingResult(
   };
 }
 
+type IdentityFields = Pick<
+  ModelResult,
+  | "detectedStudentName"
+  | "detectedStudentCode"
+  | "detectedClassName"
+  | "detectedSchoolName"
+  | "detectedTeacherName"
+  | "detectedExamTitle"
+  | "detectedSubject"
+  | "detectedExamDate"
+  | "identityConfidence"
+>;
+
+const IDENTITY_FIELD_SPECS = [
+  { key: "detectedStudentName", label: "نام دانش‌آموز", studentIdentity: true },
+  { key: "detectedStudentCode", label: "کد دانش‌آموزی", studentIdentity: true },
+  { key: "detectedClassName", label: "کلاس", studentIdentity: true },
+  { key: "detectedSchoolName", label: "نام مدرسه", studentIdentity: false },
+  { key: "detectedTeacherName", label: "نام دبیر", studentIdentity: false },
+  { key: "detectedExamTitle", label: "عنوان آزمون", studentIdentity: false },
+  { key: "detectedSubject", label: "درس", studentIdentity: false },
+  { key: "detectedExamDate", label: "تاریخ آزمون", studentIdentity: false },
+] as const;
+
+/**
+ * Merge what each page-group could actually see in the header. Empty observations never erase a
+ * value from the first page. Conflicting visible values are left blank, named for the teacher, and
+ * lower identity confidence when the conflict concerns student name/code/class; no winner is guessed.
+ */
+export function mergeIdentityObservations(parts: IdentityFields[]): { fields: IdentityFields; conflicts: string[] } {
+  const fields: IdentityFields = {
+    detectedStudentName: "",
+    detectedStudentCode: "",
+    detectedClassName: "",
+    detectedSchoolName: "",
+    detectedTeacherName: "",
+    detectedExamTitle: "",
+    detectedSubject: "",
+    detectedExamDate: "",
+    identityConfidence: 0,
+  };
+  const conflicts: string[] = [];
+  let studentIdentityConflict = false;
+  let hasObservation = false;
+
+  for (const spec of IDENTITY_FIELD_SPECS) {
+    const candidates = new Map<string, { value: string; confidence: number }>();
+    for (const part of parts) {
+      const value = String(part[spec.key] ?? "").trim();
+      if (!value) continue;
+      hasObservation = true;
+      const normalized = normalizeAnswer(value) || value.toLocaleLowerCase();
+      const existing = candidates.get(normalized);
+      const confidence = Number.isFinite(part.identityConfidence) ? clamp(part.identityConfidence, 0, 1) : 0;
+      if (!existing || confidence > existing.confidence) {
+        candidates.set(normalized, { value, confidence });
+      }
+    }
+    if (candidates.size > 1) {
+      conflicts.push(spec.label);
+      if (spec.studentIdentity) studentIdentityConflict = true;
+      continue;
+    }
+    const observation = candidates.values().next().value as { value: string; confidence: number } | undefined;
+    if (observation) fields[spec.key] = observation.value;
+  }
+
+  fields.identityConfidence = !hasObservation || studentIdentityConflict
+    ? 0
+    : Math.max(0, ...parts
+      .filter((part) => IDENTITY_FIELD_SPECS.some((spec) => String(part[spec.key] ?? "").trim()))
+      .map((part) => Number.isFinite(part.identityConfidence) ? clamp(part.identityConfidence, 0, 1) : 0));
+  return { fields, conflicts };
+}
+
 export function mergeVerifiedResult(initial: ModelResult, verified: ModelResult): ModelResult {
   const verifiedQuestions = new Map(verified.questions.map((question) => [question.questionId, question]));
   const questionIds = new Set([...initial.questions.map((question) => question.questionId), ...verifiedQuestions.keys()]);
-  const flags = [...initial.flags, ...verified.flags].filter((flag, index, all) =>
-    all.findIndex((candidate) => candidate.type === flag.type && candidate.questionId === flag.questionId && candidate.page === flag.page) === index,
+  const identity = mergeIdentityObservations([initial, verified]);
+  const identityFlags = identity.conflicts.length
+    ? [{
+      type: "ambiguous" as const,
+      severity: "warning" as const,
+      message: `دو خوانش از سربرگ آزمون در ${identity.conflicts.join("، ")} اختلاف داشتند؛ این فیلدها خالی گذاشته شدند تا هویت حدس زده نشود.`,
+      questionId: undefined,
+      page: undefined,
+    }]
+    : [];
+  const flags = [...initial.flags, ...verified.flags, ...identityFlags].filter((flag, index, all) =>
+    all.findIndex((candidate) => candidate.type === flag.type && candidate.message === flag.message && candidate.questionId === flag.questionId && candidate.page === flag.page) === index,
   );
   return {
     ...verified,
-    detectedStudentCode: verified.detectedStudentCode || initial.detectedStudentCode,
+    ...identity.fields,
     questions: [...questionIds].map((id) => verifiedQuestions.get(id) ?? initial.questions.find((question) => question.questionId === id)!).filter(Boolean),
     flags,
   };

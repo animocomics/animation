@@ -77,8 +77,8 @@ test("the packer refuses to ship a build older than its source", () => {
 
 test("the starting accounts are seeded, and the login hint matches the seeded password", () => {
   const db = read("lib/server/db.ts");
-  assert.match(db, /NOMREH_REVIEWER_USERNAME \|\| "knowledge"/);
-  assert.match(db, /role: "reviewer"/);
+  assert.match(db, /NOMREH_KNOWLEDGE_USERNAME.*"knowledge"/);
+  assert.match(db, /role: "knowledge"/);
   assert.match(db, /123456789/);
   const form = read("components/login-form.tsx");
   // One hint only — the sample teacher. `admin` and `knowledge` are seeded but never advertised on

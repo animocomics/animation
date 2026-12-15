@@ -3,6 +3,8 @@ import test from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { preparePageImages, prepareProviderFiles, renderPdfToVisionFiles } from "../lib/server/pdf-vision";
+import { PdfTextReadError, readPdfTextPages } from "../lib/server/pdf-text-reader";
+import { planProviderFileBatches, runProviderFileBatches } from "../lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "../lib/server/providers";
 import type { GradeApiRequest } from "../lib/types";
 
@@ -99,6 +101,19 @@ test("DeepSeek PDF preprocessing renders scanned/image and vector pages to reada
   }
 });
 
+test("an image-only PDF has no usable text, but its pages still render locally for vision", async () => {
+  const source = await makeDenseScanPdf(2);
+  const assessment = await readPdfTextPages(source);
+  assert.equal(assessment.usable, false);
+  assert.deepEqual(assessment.prosePages, []);
+  assert.match(assessment.reason, /لایهٔ متنی ندارد/);
+
+  const prepared = await preparePageImages(source, { provider: "deepseek", maxParts: 1, lineParts: 1, maxTotalParts: 2 });
+  assert.equal(prepared.length, 2);
+  assert.deepEqual(prepared.map((file) => Number(/صفحه (\d+)/.exec(file.name)?.[1])), [1, 2]);
+  assert.ok(prepared.every((file) => file.type === "image/jpeg"));
+});
+
 test("authenticated page preview can render one requested page without converting the whole PDF", async () => {
   const output = await renderPdfToVisionFiles(await makePdf(2), 1, 2);
   assert.equal(output.length, 1);
@@ -132,6 +147,68 @@ test("every page of a PDF reaches the model, not only the first", async () => {
   assert.deepEqual(order, [...order].sort((a, b) => Number(a) - Number(b)));
 });
 
+test("question-import jobs render PDFs above the legacy 50/60 caps and batch every page in order", async () => {
+  const pageCount = 65;
+  const prepared = await preparePageImages(await makePdf(pageCount), {
+    provider: "deepseek",
+    maxParts: 1,
+    lineParts: 1,
+    maxTotalParts: pageCount,
+  });
+  assert.equal(prepared.length, pageCount, "the import-only path must render beyond the legacy 50-page and 60-image ceilings");
+  const manifest = prepared.map((file, index) => ({ file: index + 1, sourceFile: 1, name: file.name, role: "فقط سؤال" }));
+  const seen: string[] = [];
+  const job = await runProviderFileBatches({
+    provider: "deepseek",
+    files: prepared,
+    manifest,
+    buildPrompt: (batchManifest, batchIndex, batchCount) => JSON.stringify({ batchIndex, batchCount, manifest: batchManifest }),
+    call: async ({ files, prompt }) => {
+      assert.ok(files.length <= 5, "respect the provider's per-request image cap");
+      const promptManifest = JSON.parse(prompt) as { manifest: Array<{ name: string }> };
+      assert.deepEqual(promptManifest.manifest.map((entry) => entry.name), files.map((file) => file.name));
+      seen.push(...files.map((file) => file.name));
+      return files.map((file) => file.name);
+    },
+  });
+  assert.equal(job.batches.length, 13);
+  assert.deepEqual(seen, prepared.map((file) => file.name), "all 65 page images must be submitted exactly once and in order");
+  assert.deepEqual(job.responses.flat(), prepared.map((file) => file.name));
+});
+
+test("PDFs above the former 200-page ceiling are read through their last page", async () => {
+  const file = await makePdf(201);
+  const assessment = await readPdfTextPages(file);
+  assert.equal(assessment.pages.length, 201, "text extraction must visit every page without a page-count refusal");
+  assert.equal(assessment.pages.at(-1)?.number, 201);
+
+  // Deliberately pass one available slot: the legacy argument is not a PDF page-count cap.
+  const lastPage = await renderPdfToVisionFiles(file, 1, 201);
+  assert.equal(lastPage.length, 1);
+  assert.match(lastPage[0].name, /صفحه 201/);
+});
+
+test("former page-count environment settings cannot truncate or reject PDF rendering", async () => {
+  const saved = {
+    pages: process.env.NOMREH_MAX_PDF_PAGES,
+    files: process.env.NOMREH_MAX_VISION_FILES,
+  };
+  try {
+    process.env.NOMREH_MAX_PDF_PAGES = "1";
+    process.env.NOMREH_MAX_VISION_FILES = "1";
+    const file = await makePdf(7);
+    const output = await renderPdfToVisionFiles(file, 1);
+    assert.equal(output.length, 7);
+    assert.match(output[0].name, /صفحه 1/);
+    assert.match(output[6].name, /صفحه 7/);
+  } finally {
+    if (saved.pages === undefined) delete process.env.NOMREH_MAX_PDF_PAGES;
+    else process.env.NOMREH_MAX_PDF_PAGES = saved.pages;
+    if (saved.files === undefined) delete process.env.NOMREH_MAX_VISION_FILES;
+    else process.env.NOMREH_MAX_VISION_FILES = saved.files;
+  }
+});
+
 test("a dense five-page scan shares the image-part budget without dropping any PDF page", async () => {
   const prepared = await preparePageImages(await makeDenseScanPdf(5), {
     provider: "deepseek",
@@ -149,6 +226,13 @@ test("a dense five-page scan shares the image-part budget without dropping any P
   assert.ok(prepared.length <= 36, `the per-source budget was exceeded: ${prepared.length} image parts`);
   assert.deepEqual([...perPage.keys()].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
   assert.ok([...perPage.values()].every((parts) => parts >= 1), "each PDF page must reach the model at least once");
+
+  const manifest = prepared.map((file, index) => ({ file: index + 1, sourceFile: 1, name: file.name, role: "سؤال و کلید با هم" }));
+  const batches = planProviderFileBatches(prepared, manifest, { maxFiles: 5, maxBytes: 24 * 1024 * 1024 });
+  assert.ok(batches.length > 1, "a dense scan must be split for providers that accept at most five images per request");
+  assert.ok(batches.every((batch) => batch.files.length <= 5), "no provider request may exceed its five-image limit");
+  assert.deepEqual(batches.flatMap((batch) => batch.indexes), prepared.map((_, index) => index), "every prepared image must be sent once and in order");
+  assert.deepEqual(batches.flatMap((batch) => batch.files.map((file) => file.name)), prepared.map((file) => file.name));
 });
 
 test("chat-vision providers change PDF input; original images and direct-PDF providers stay untouched", async () => {
@@ -219,33 +303,12 @@ test("invalid PDF content fails clearly before any model call", async () => {
   );
 });
 
-test("page count and total vision-file limits stop oversized PDF jobs", async () => {
-  /*
-   * The page ceiling is a setting now (default 50), so the test cannot hard-code "21 is too many":
-   * that assertion silently became wrong the moment the default rose, and it failed for the right
-   * reason. What must hold is the rule, not the number — a sheet above the ceiling is refused with
-   * 413, a sheet at the ceiling is accepted, and the refusal names the limit it enforced.
-   */
-  const saved = process.env.NOMREH_MAX_PDF_PAGES;
-  try {
-    process.env.NOMREH_MAX_PDF_PAGES = "6";
-    const overLimit = await makePdf(7);
-    await assert.rejects(renderPdfToVisionFiles(overLimit, 60), (error: unknown) => {
-      assert.ok(error instanceof ProviderError);
-      assert.equal(error.status, 413);
-      assert.match(error.message, /۶|7/, "the message must state the limit the operator set");
-      return true;
-    });
-    const atLimit = await makePdf(6);
-    assert.equal((await renderPdfToVisionFiles(atLimit, 60)).length, 6, "a sheet at the ceiling is read in full");
-  } finally {
-    if (saved === undefined) delete process.env.NOMREH_MAX_PDF_PAGES;
-    else process.env.NOMREH_MAX_PDF_PAGES = saved;
-  }
-
-  /* The total-files ceiling is separate: it refuses before rendering starts. */
-  const twoPages = await makePdf(2);
-  await assert.rejects(renderPdfToVisionFiles(twoPages, 1), (error: unknown) => error instanceof ProviderError && error.status === 413);
+test("malformed PDF parser failures are reported instead of disguised as empty scans", async () => {
+  const file = { name: "broken.pdf", type: "application/pdf", data: Buffer.from("%PDF-1.7\nnot a valid document").toString("base64") };
+  await assert.rejects(
+    readPdfTextPages(file),
+    (error: unknown) => error instanceof PdfTextReadError && error.fileName === file.name && /استخراج متن/.test(error.message),
+  );
 });
 
 /**

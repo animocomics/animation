@@ -6,13 +6,11 @@
 //   npm run kaya:measure             # describe the last graded file
 //   npm run kaya:measure -- <file>   # describe one of your own files
 //
-// The only difference between a grading run that succeeded and one that does not
-// is the bytes in the body. Kaya, like every gateway, has a ceiling, and a
-// photographed sheet at full resolution can cross it. When it does, the reply is
-// either a 413 or no reply at all, and the panel only says "connection failed".
-//
-// This reports the size before sending, so a failure can be predicted instead of
-// guessed. Nothing leaves the machine, nothing is written, no key is read.
+// Provider byte and attachment ceilings apply per request. The app preserves PDF
+// page order and splits page images into provider-sized calls, so the total PDF
+// size alone is not a rejection. This tool renders every page, estimates those
+// ordered batches, and highlights a page or plan that cannot fit the real limits.
+// Nothing leaves the machine, nothing is written, and no key is read.
 
 const path = require("node:path");
 const { ensureNode22 } = require("./lib/plesk-node-delegate.cjs");
@@ -22,13 +20,19 @@ if (!ensureNode22(__filename)) process.exit(2);
 const fs = require("node:fs");
 
 // Mirrors lib/server/pdf-vision.ts, which is where these numbers are set.
-const MAX_PDF_PAGES = 20;
-const MAX_PAGE_PIXELS = 12_000_000;
-const MAX_PAGE_DIMENSION = 2400;
+const MAX_PAGE_PIXELS = 20_000_000;
+const MAX_PAGE_DIMENSION = 3000;
 const RENDER_SCALE = 2;
 const JPEG_QUALITY = 88;
-// Provider ceilings from app/api/grade/route.ts.
-const LIMITS = { kaya: 24, gemini: 14, default: 40 };
+const MB = 1024 * 1024;
+// Match the page-image batching limits in lib/server/provider-traits.ts.
+const LIMITS = [
+  { label: "Kaya / raster gateways", maxFiles: 5, maxBytes: 24 * MB },
+  { label: "Gemini (image path)", maxFiles: 10, maxBytes: 14 * MB },
+  { label: "OpenAI (image path)", maxFiles: 10, maxBytes: 40 * MB },
+  { label: "Other raster providers", maxFiles: 5, maxBytes: 24 * MB },
+];
+const MAX_SHARED_CALLS = 120;
 
 function megabytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -38,12 +42,33 @@ function head(title) {
   console.log(`\n== ${title}`);
 }
 
-function report(label, encodedBytes, limitMb) {
-  const raw = Math.floor(encodedBytes * 0.75);
-  const limit = limitMb * 1024 * 1024;
-  const percent = Math.round((raw / limit) * 100);
-  console.log(`  ${String(label).padEnd(16)} ${megabytes(raw).padStart(9)}  ${String(percent).padStart(3)}% of a ${limitMb} MB ceiling`);
-  return raw;
+function planBatches(pageBytes, maxFiles, maxBytes) {
+  const batches = [];
+  let current = [];
+  let currentBytes = 0;
+  for (const bytes of pageBytes) {
+    if (bytes > maxBytes) return { batches, oversizedPage: bytes };
+    if (current.length && (current.length >= maxFiles || currentBytes + bytes > maxBytes)) {
+      batches.push({ files: current.length, bytes: currentBytes });
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(bytes);
+    currentBytes += bytes;
+  }
+  if (current.length) batches.push({ files: current.length, bytes: currentBytes });
+  return { batches, oversizedPage: 0 };
+}
+
+function report(limit, pageBytes) {
+  const plan = planBatches(pageBytes, limit.maxFiles, limit.maxBytes);
+  const largest = plan.batches.reduce((value, batch) => Math.max(value, batch.bytes), 0);
+  const largestPercent = Math.round((largest / limit.maxBytes) * 100);
+  const tooManyCalls = plan.batches.length > MAX_SHARED_CALLS;
+  console.log(`  ${limit.label.padEnd(27)} ${String(pageBytes.length).padStart(4)} page image(s), ${String(plan.batches.length).padStart(3)} request(s), largest ${megabytes(largest)} / ${megabytes(limit.maxBytes)} (${largestPercent}%)`);
+  if (plan.oversizedPage) console.log(`    One rendered page is ${megabytes(plan.oversizedPage)}, over the per-request byte ceiling.`);
+  if (tooManyCalls) console.log(`    This complete plan exceeds the shared ${MAX_SHARED_CALLS}-request safety window.`);
+  return { ...plan, tooManyCalls };
 }
 
 function measureImage(file) {
@@ -74,19 +99,21 @@ async function renderPdf(file) {
   try {
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   } catch {
-    return { pages: 0, bytes: 0, note: "pdfjs-dist was not loadable here" };
+    return { pages: 0, rendered: 0, bytes: 0, pageBytes: [], note: "pdfjs-dist was not loadable here" };
   }
   const data = new Uint8Array(fs.readFileSync(file));
-  const document = await pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: true }).promise;
-  const pages = Math.min(document.numPages, MAX_PDF_PAGES);
+  const document = await pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: false }).promise;
+  // There is no page-count cutoff: measure every page in order, just as the app does.
+  const pages = document.numPages;
   let NapiCanvas = null;
   try {
     NapiCanvas = require("@napi-rs/canvas");
   } catch {
     NapiCanvas = null;
   }
-  if (!NapiCanvas) return { pages: document.numPages, bytes: 0, note: "the canvas module is missing" };
+  if (!NapiCanvas) return { pages: document.numPages, rendered: 0, bytes: 0, pageBytes: [], note: "the canvas module is missing" };
   let total = 0;
+  const pageBytes = [];
   for (let pageNumber = 1; pageNumber <= pages; pageNumber += 1) {
     const page = await document.getPage(pageNumber);
     const base = page.getViewport({ scale: 1 });
@@ -94,9 +121,14 @@ async function renderPdf(file) {
     const viewport = page.getViewport({ scale });
     const canvas = NapiCanvas.createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
     await page.render({ canvasContext: canvas.getContext("2d"), viewport, canvas }).promise;
-    total += canvas.toBuffer("image/jpeg", JPEG_QUALITY).length;
+    const size = canvas.toBuffer("image/jpeg", JPEG_QUALITY).length;
+    pageBytes.push(size);
+    total += size;
+    page.cleanup();
+    canvas.width = 1;
+    canvas.height = 1;
   }
-  return { pages: document.numPages, rendered: pages, bytes: total, note: "" };
+  return { pages: document.numPages, rendered: pages, bytes: total, pageBytes, note: "" };
 }
 
 async function main() {
@@ -155,40 +187,46 @@ async function main() {
   console.log(`  ${file} (${megabytes(fs.statSync(file).size)})`);
 
   const extension = path.extname(file).toLowerCase();
-  let base64Bytes = 0;
+  let pageBytes = [];
 
   if (extension === ".pdf") {
-    head("PDF, rendered the way the app renders it");
+    head("PDF rendered page-by-page (no page-count cutoff)");
     const result = await renderPdf(file);
     if (result.note) console.log(`  ${result.note}`);
-    console.log(`  ${result.pages} page(s)${result.rendered ? `, ${result.rendered} rendered` : ""}`);
-    if (result.pages > MAX_PDF_PAGES) console.log(`  More than ${MAX_PDF_PAGES} pages: the app converts and splits this automatically.`);
-    base64Bytes = Math.ceil(result.bytes / 3) * 4;
+    console.log(`  ${result.pages} page(s), ${result.rendered} rendered in order; total ${megabytes(result.bytes)} JPEG`);
+    pageBytes = result.pageBytes;
   } else if (/\.(jpe?g|png)$/.test(extension)) {
-    head("image, re-encoded the way the app sends it");
-    const bytes = await measureImage(file);
-    base64Bytes = Math.ceil(bytes / 3) * 4;
+    head("image, re-encoded for the page-image path");
+    pageBytes = [await measureImage(file)];
   } else {
-    console.log(`  ${extension} is not an image or a PDF; the app sends it as-is.`);
-    base64Bytes = Math.ceil(fs.statSync(file).size / 3) * 4;
+    console.log(`  ${extension} is not an image or a PDF; measuring the file as one attachment.`);
+    pageBytes = [fs.statSync(file).size];
   }
 
-  head("what that means per provider");
-  const raw = report("base64 body", base64Bytes, LIMITS.kaya);
-  report("same, Gemini", base64Bytes, LIMITS.gemini);
-  report("same, others", base64Bytes, LIMITS.default);
+  if (!pageBytes.length) {
+    console.log("  No page image was measured, so this is not a successful size check.");
+    console.log("\nKAYA_MEASURE_INCOMPLETE");
+    process.exitCode = 1;
+    return;
+  }
+
+  head("estimated page-image requests per provider");
+  console.log("  Counts are based on the app's per-request image/file-byte batcher. For native-PDF paths, the provider receives the original PDF instead.");
+  const plans = LIMITS.map((limit) => ({ limit, plan: report(limit, pageBytes) }));
+  const kayaPlan = plans[0].plan;
 
   console.log("");
-  if (raw > LIMITS.kaya * 1024 * 1024) {
-    console.log("  VERDICT: this sheet is above Kaya's ceiling. Grading it will fail before the model is reached,");
-    console.log("  and the panel can only report a connection error. Split the sheet, or grade it with a");
-    console.log("  lower-resolution scan.");
-    console.log("\nKAYA_MEASURE_OVER_LIMIT");
-  } else if (raw > LIMITS.kaya * 1024 * 1024 * 0.8) {
-    console.log("  VERDICT: close to Kaya's ceiling. One extra page or a sharper scan will cross it.");
-    console.log("\nKAYA_MEASURE_NEAR_LIMIT");
+  if (kayaPlan.oversizedPage) {
+    console.log("  VERDICT: one rendered page exceeds Kaya's per-request image-byte ceiling; the server must stop with an explicit provider-size error.");
+    console.log("\nKAYA_MEASURE_PAGE_TOO_LARGE");
+  } else if (kayaPlan.tooManyCalls) {
+    console.log(`  VERDICT: the complete image plan exceeds the shared ${MAX_SHARED_CALLS}-request host safety window and must be refused before sending.`);
+    console.log("\nKAYA_MEASURE_OVER_BUDGET");
+  } else if (kayaPlan.batches.length > 1) {
+    console.log(`  VERDICT: the pages fit in ${kayaPlan.batches.length} ordered request(s); total size alone is not an error because the app batches the PDF.`);
+    console.log("\nKAYA_MEASURE_BATCHED");
   } else {
-    console.log("  VERDICT: comfortably inside the ceiling, so the payload is not what is failing.");
+    console.log("  VERDICT: one page-image request fits the measured file-count and byte limits.");
     console.log("\nKAYA_MEASURE_OK");
   }
 }

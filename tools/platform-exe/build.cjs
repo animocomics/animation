@@ -23,7 +23,7 @@ const { writeTar } = require("./archive.cjs");
 
 const ROOT = path.join(__dirname, "..", "..");
 const OUT = path.join(__dirname, "dist");
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 
 function run(command, args, options = {}) {
   // `shell: true` only for .cmd shims on Windows, where execFile cannot find `npx.cmd`.

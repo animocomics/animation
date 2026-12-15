@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deterministicObjectiveScore, normalizeGradingResult } from "../lib/server/normalize";
+import { deterministicObjectiveScore, mergeIdentityObservations, mergeVerifiedResult, normalizeGradingResult } from "../lib/server/normalize";
 import { gradeRequestSchema, modelResultSchema } from "../lib/server/grading-schema";
 import type { GradeApiRequest, Question } from "../lib/types";
 import { normalizeAnswer } from "../lib/utils";
@@ -52,6 +52,11 @@ function rawModelResult() {
     detectedStudentName: "سارا محمدی",
     detectedStudentCode: " ۹۸۱۲۴ ",
     detectedClassName: "یازدهم الف",
+    detectedSchoolName: "دبیرستان نمونه",
+    detectedTeacherName: "خانم رضایی",
+    detectedExamTitle: "آزمون نوبت اول",
+    detectedSubject: "زیست‌شناسی",
+    detectedExamDate: "۱۴۰۵/۰۸/۱۴",
     identityConfidence: 0.91,
     summary: "خلاصه",
     strengths: ["نکته قوت"],
@@ -129,10 +134,46 @@ test("server normalizes scores, recomputes totals, keeps identity separate and f
   assert.equal(result.detectedStudentName, "سارا محمدی");
   assert.equal(result.detectedStudentCode, "۹۸۱۲۴");
   assert.equal(result.detectedClassName, "یازدهم الف");
+  assert.equal(result.detectedSchoolName, "دبیرستان نمونه");
+  assert.equal(result.detectedTeacherName, "خانم رضایی");
+  assert.equal(result.detectedExamTitle, "آزمون نوبت اول");
+  assert.equal(result.detectedSubject, "زیست‌شناسی");
+  assert.equal(result.detectedExamDate, "۱۴۰۵/۰۸/۱۴");
   assert.equal(result.identityConfidence, 0.91);
   assert.ok(result.questions[1].needsReview);
   assert.ok(result.flags.some((flag) => flag.type === "low_confidence" && flag.questionId === "q2"));
   assert.equal(result.usage.inputTokens, 10);
+});
+
+test("header fields survive a blank audit and conflicting student identities are left unresolved", () => {
+  const initial = rawModelResult();
+  const blankAudit = modelResultSchema.parse({
+    ...initial,
+    detectedStudentName: "",
+    detectedStudentCode: "",
+    detectedClassName: "",
+    detectedSchoolName: "",
+    detectedTeacherName: "",
+    detectedExamTitle: "",
+    detectedSubject: "",
+    detectedExamDate: "",
+    identityConfidence: 0,
+  });
+  const preserved = mergeVerifiedResult(initial, blankAudit);
+  assert.equal(preserved.detectedStudentName, "سارا محمدی");
+  assert.equal(preserved.detectedStudentCode, "۹۸۱۲۴", "identity fields are normalized before persistence");
+  assert.equal(preserved.detectedSchoolName, "دبیرستان نمونه");
+  assert.equal(preserved.detectedExamDate, "۱۴۰۵/۰۸/۱۴");
+
+  const conflictingAudit = modelResultSchema.parse({ ...blankAudit, detectedStudentName: "مریم احمدی", identityConfidence: 0.96 });
+  const merged = mergeVerifiedResult(initial, conflictingAudit);
+  assert.equal(merged.detectedStudentName, "", "a conflict must not be resolved by guessing which model pass is right");
+  assert.equal(merged.identityConfidence, 0, "a student-identity conflict must block automatic roster matching");
+  assert.ok(merged.flags.some((flag) => flag.type === "ambiguous" && /نام دانش‌آموز/.test(flag.message)));
+
+  const acrossPageGroups = mergeIdentityObservations([initial, blankAudit]);
+  assert.equal(acrossPageGroups.fields.detectedTeacherName, "خانم رضایی");
+  assert.deepEqual(acrossPageGroups.conflicts, []);
 });
 
 test("fractional criterion allocations remain explicit and inconsistent totals require review", () => {

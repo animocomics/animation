@@ -11,7 +11,7 @@ export type ProviderId =
   | "openrouter"
   /** TokenRouter (tokenrouter.com): one OpenAI-compatible key for free and paid models. */
   | "tokenrouter";
-export type UserRole = "admin" | "teacher" | "reviewer";
+export type UserRole = "admin" | "teacher" | "knowledge";
 
 export interface AuthUser {
   id: string;
@@ -171,6 +171,11 @@ export interface GradingResult {
   detectedStudentName: string;
   detectedStudentCode: string;
   detectedClassName: string;
+  detectedSchoolName: string;
+  detectedTeacherName: string;
+  detectedExamTitle: string;
+  detectedSubject: string;
+  detectedExamDate: string;
   identityConfidence: number;
   summary: string;
   strengths: string[];

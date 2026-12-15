@@ -155,6 +155,11 @@ function makeResult(
     detectedStudentName: "",
     detectedStudentCode: "",
     detectedClassName: "",
+    detectedSchoolName: "",
+    detectedTeacherName: "",
+    detectedExamTitle: "",
+    detectedSubject: "",
+    detectedExamDate: "",
     identityConfidence: 0.96,
     summary: flags.length
       ? "تصحیح اولیه انجام شد؛ موارد مشخص‌شده پیش از نهایی‌کردن به بازبینی معلم نیاز دارند."

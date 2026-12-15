@@ -46,6 +46,16 @@ test("different pages are different work", () => {
   assert.notEqual(second.job.id, first.job.id);
 });
 
+test("a long-running job is never reaped just because more than an hour passed", () => {
+  resetImportJobs();
+  const started = 1_000;
+  const { job } = startImportJob("long-pdf", started);
+  // Starting another job prunes finished records; it must not evict a still-active
+  // multi-batch PDF that may need more than an hour of ten-minute provider calls.
+  startImportJob("unrelated", started + 2 * 60 * 60 * 1000);
+  assert.equal(getImportJob(job.id)?.status, "working");
+});
+
 test("polling reports the step and the elapsed seconds while work continues", () => {
   resetImportJobs();
   const started = Date.now();

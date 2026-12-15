@@ -19,11 +19,12 @@ test("the UI's submit path saves first, then starts and polls a question-import 
   const post = importer.indexOf('fetch("/api/grading/import"', saveBeforeRead);
   const acceptedJob = importer.indexOf("if (response.status === 202)", post);
   const poll = importer.indexOf("pollImportJob(started.jobId", acceptedJob);
+  const applyJobResult = importer.indexOf("onChange({ questions: finished.questions", poll);
   assert.ok(saveBeforeRead >= 0 && saveBeforeRead < post, "persist the exam before submitting its import");
-  assert.ok(post < acceptedJob && acceptedJob < poll, "a 202 start response must be followed by job polling");
+  assert.ok(post < acceptedJob && acceptedJob < poll && poll < applyJobResult, "a 202 start response must be polled and its finished questions applied");
 });
 
-test("question imports get a pollable job before PDF text extraction and rasterisation", () => {
+test("question and key imports get a pollable job before PDF text extraction and rasterisation", () => {
   const jobStart = importRoute.indexOf("const started = startImportJob(jobKey)");
   const background = importRoute.indexOf("void (async () => {", jobStart);
   const preparation = importRoute.indexOf("await prepareImportSources(", background);
@@ -31,6 +32,15 @@ test("question imports get a pollable job before PDF text extraction and rasteri
   assert.ok(jobStart >= 0 && jobStart < background, "the job must exist before background work starts");
   assert.ok(background < preparation, "PDF parsing and image preparation must happen in the job, not the POST");
   assert.ok(preparation < response, "the start response must hand back the job that owns PDF preparation");
+  assert.match(importRoute, /input\.mode === "answer-key-only"/, "separate answer-key reads must use the same job path");
+  assert.match(importRoute, /mergeAnswerKeyProviderResponses\(/, "key-only batch results must be merged before they are applied to existing questions");
+  assert.match(importRoute, /runProviderFileBatches\(/, "the provider call must be split by its per-request file limit");
+});
+
+test("a scan's missing text layer is logged as an expected local-raster fallback, not an error", () => {
+  assert.match(importRoute, /pdf scan detected:/);
+  assert.match(importRoute, /local rasterization and vision path selected/);
+  assert.doesNotMatch(importRoute, /pdf text layer: none/);
 });
 
 test("a non-JSON gateway failure is named, not swallowed", () => {
@@ -40,10 +50,24 @@ test("a non-JSON gateway failure is named, not swallowed", () => {
   assert.doesNotMatch(importer, /response\.json\(\)\.catch\(\(\) => \(\{\}\)\)/, "an unparseable body must not become an empty object");
 });
 
-test("a provider call is shorter than a typical proxy timeout and configurable", () => {
+test("grading batches by per-request provider bytes instead of rejecting a PDF by its combined size", () => {
+  const grading = readFileSync(new URL("../app/api/grade/route.ts", import.meta.url), "utf8");
+  assert.match(grading, /fileBytes: preparedFileBytes/);
+  assert.match(grading, /maxBytesPerCall: providerByteLimit/);
+  assert.doesNotMatch(grading, /preparedBytes\s*>\s*providerByteLimit/, "the total across all pages is not a single request body");
+  assert.doesNotMatch(grading, /approximateFileBytes\s*>\s*providerByteLimit\s*&&\s*!hasPdf/, "multiple page images may be split into ordered requests");
+});
+
+test("provider calls default to ten minutes and failures remain explicit", () => {
   const providers = readFileSync(new URL("../lib/server/providers.ts", import.meta.url), "utf8");
+  const diagnostics = readFileSync(new URL("../app/api/diagnostics/route.ts", import.meta.url), "utf8");
+  const grading = readFileSync(new URL("../app/api/grade/route.ts", import.meta.url), "utf8");
+  const importerRoute = readFileSync(new URL("../app/api/grading/import/route.ts", import.meta.url), "utf8");
   assert.match(providers, /function providerTimeoutMs\(\)/);
   assert.match(providers, /NOMREH_PROVIDER_TIMEOUT_MS/);
-  assert.match(providers, /return 120_000;/, "the default must answer before a 180 s proxy gives up");
-  assert.doesNotMatch(providers, /timeout = 240_000/, "the old default outlived the proxy in front of the app");
+  assert.match(providers, /return 600_000;/, "the default provider deadline must be ten minutes");
+  assert.match(providers, /مهلت \$\{minutes\} دقیقه‌ای/);
+  assert.match(diagnostics, /: 600_000/);
+  assert.match(grading, /maxDuration = 600/);
+  assert.match(importerRoute, /maxDuration = 600/);
 });

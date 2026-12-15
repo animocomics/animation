@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
+import { AuthError, requireKnowledgeUser } from "@/lib/server/auth";
 import { agentState, runAgentRound } from "@/lib/server/kb-agent";
 import { backgroundState, startBackground, stopBackground } from "@/lib/server/kb-background";
 import { readAgentLog, storeStats, topWords } from "@/lib/server/handwriting-kb";
@@ -20,7 +20,7 @@ export const maxDuration = 120;
  */
 export async function POST(request: Request) {
   try {
-    await requireWorkspaceUser();
+    await requireKnowledgeUser();
     // "در پس‌زمینه یاد بگیرد" is a switch, not a promise: without a start command the loop only
     // ever ran when someone pressed a button, which is the opposite of a background job.
     let action = "";
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
 
 export async function GET() {
   try {
-    await requireWorkspaceUser();
+    await requireKnowledgeUser();
     return NextResponse.json(
       { state: agentState(), audit: readAgentLog(20), stats: storeStats(), topWords: topWords(6), background: backgroundState() },
       { headers: { "Cache-Control": "no-store" } },

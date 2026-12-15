@@ -14,6 +14,12 @@ name: Build the whole platform (.exe)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the verified EXE to the public GitHub Release"
+        type: boolean
+        required: true
+        default: false
   push:
     branches:
       - main
@@ -104,6 +110,7 @@ jobs:
       # description is worth exactly as much as the log behind it, and the log is not always
       # reachable. Anyone can compare these lines with the file they downloaded.
       - name: Publish it as a release download
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,13 +122,13 @@ jobs:
           {
             echo "کل پلتفرم نمره در یک فایل. اجرا کنید؛ آدرس http://127.0.0.1:4860 خودش باز می‌شود."
             echo ""
-            echo "ورود معلم: knowledge / 123456789 — ورود مدیر: admin / 123456789"
+            echo "ورود مدیر: admin / 123456789 — ورود معلم: teacher / 123456789 — پایگاه دانش: knowledge / 123456789 (فقط پایگاه دانش؛ مدیر هم از منوی خود به آن دسترسی دارد)"
             echo ""
             echo "**چه چیزی داخل فایل است:** ورود و حساب‌ها، داشبورد، کلاس‌ها و دانش‌آموزان، ساخت آزمون، قرائت برگه، تصحیح و نمره‌دهی، بازبینی نمرات، گزارش‌ها و تحلیل، پایگاه دانش دستخط (موتور جست‌وجوی بی‌توکن + عامل پژوهش + واژگان آموخته‌شده)، مدیریت کاربران و مصرف، و تنظیمات اتصال. واژگان ۱۰۰٬۸۰۷ واژهٔ فارسی و همهٔ فایل‌های استایل داخل همان فایل است."
             echo ""
             echo "**چه چیزی کلید می‌خواهد:** فقط خواندن برگه. کلید مدل را در «تنظیمات» وارد کنید. پیش از آن همهٔ صفحه‌ها کار می‌کنند و برنامه همین را می‌گوید؛ خواندن برگه را جعل نمی‌کند."
             echo ""
-            echo "**جایی که می‌نویسد:** برنامه در \`%USERPROFILE%\\.nomreh\\app-1.0.1\` و داده‌ها در \`%USERPROFILE%\\.nomreh\\data\` (قابل تغییر با \`NOMREH_HOME\`، \`NOMREH_DATA_DIR\`، \`NOMREH_PORT\`)."
+            echo "**جایی که می‌نویسد:** برنامه در \`%USERPROFILE%\\.nomreh\\app-1.0.2\` و داده‌ها در \`%USERPROFILE%\\.nomreh\\data\` (قابل تغییر با \`NOMREH_HOME\`، \`NOMREH_DATA_DIR\`، \`NOMREH_PORT\`)."
             echo ""
             echo "**ساخته‌شده از** \`${{ github.sha }}\` روی ویندوز (Node 22)."
             echo ""

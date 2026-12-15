@@ -9,7 +9,7 @@ const createSchema = z.object({
   username: z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,40}$/, "نام کاربری باید ۳ تا ۴۰ نویسهٔ انگلیسی، عدد یا نقطه باشد."),
   displayName: z.string().trim().min(2).max(100),
   password: z.string().min(8).max(300),
-  role: z.enum(["teacher", "reviewer"]).default("teacher"),
+  role: z.enum(["teacher", "knowledge"]).default("teacher"),
 });
 const updateSchema = z.object({
   id: z.string().min(1),

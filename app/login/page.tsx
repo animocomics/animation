@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { LoginForm } from "@/components/login-form";
 import { getCurrentUser } from "@/lib/server/auth";
+import { landingPathForRole } from "@/lib/server/role-access";
+import { shouldShowDemoAccounts } from "@/lib/server/login-config";
 
 export const metadata = { title: "ورود به فضای کاری" };
 
@@ -16,11 +18,10 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ e?: string; next?: string }>;
 }) {
-  if (await getCurrentUser()) redirect("/");
+  const currentUser = await getCurrentUser();
+  if (currentUser) redirect(landingPathForRole(currentUser.role));
   const { e, next } = await searchParams;
-  // One hint, the sample teacher, and nothing else: the other seeded accounts are never advertised
-  // on a public login page. An operator who wants the hint gone entirely sets
-  // NOMREH_HIDE_SAMPLE_ACCOUNT=1.
-  const showDemoAccounts = process.env.NOMREH_HIDE_SAMPLE_ACCOUNT !== "1";
+  // The sample teacher is the only seeded account advertised on the public page.
+  const showDemoAccounts = shouldShowDemoAccounts();
   return <LoginForm showDemoAccounts={showDemoAccounts} initialError={e ? ERRORS[e] || ERRORS.bad : ""} next={next || "/"} />;
 }

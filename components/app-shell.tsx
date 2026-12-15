@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
+import { BarChart3, Bell, BookOpen, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { faDate, faNumber } from "../lib/utils";
 
@@ -40,6 +40,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const isAdmin = user.role === "admin";
+  const isKnowledge = user.role === "knowledge";
+  const isTeacher = user.role === "teacher";
 
   useEffect(() => { setMobileOpen(false); setNotificationsOpen(false); }, [pathname]);
   const reviewCount = useMemo(() => exams.reduce((sum, exam) => sum + exam.submissions.filter((submission) => submission.status === "needs_review").length, 0), [exams]);
@@ -56,12 +58,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       {mobileOpen && <button className="sidebar-overlay" aria-label="بستن منو" onClick={() => setMobileOpen(false)} />}
       <aside className={`sidebar ${mobileOpen ? "is-open" : ""}`} aria-label="ناوبری اصلی">
         <div className="brand-row">
-          <Link href={isAdmin ? "/admin" : "/"} className="brand" aria-label="نمره، صفحهٔ اصلی"><span className="brand-mark"><CheckCheck size={25} strokeWidth={2.5} /></span><span className="brand-name">نمره</span></Link>
+          <Link href={isAdmin ? "/admin" : isKnowledge ? "/knowledge" : "/"} className="brand" aria-label="نمره، صفحهٔ اصلی"><span className="brand-mark"><CheckCheck size={25} strokeWidth={2.5} /></span><span className="brand-name">نمره</span></Link>
           <button className="icon-button sidebar-close" onClick={() => setMobileOpen(false)} aria-label="بستن منو"><X size={20} /></button>
         </div>
         <div className="workspace-switcher">
           <span className="workspace-avatar">{user.displayName.trim().charAt(0) || "ن"}</span>
-          <span><strong>{user.displayName}</strong><small>{user.role === "admin" ? "مدیر سامانه" : user.role === "reviewer" ? "بازبین نمرات" : "فضای شخصی معلم"}</small></span>
+          <span><strong>{user.displayName}</strong><small>{user.role === "admin" ? "مدیر سامانه" : user.role === "knowledge" ? "پایگاه دانش دستخط" : "فضای شخصی معلم"}</small></span>
           <ShieldCheck size={16} />
         </div>
         <nav className="main-nav">
@@ -69,6 +71,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             <>
               <span className="nav-caption">مدیریت سامانه</span>
               <Link href="/admin" className={`nav-item ${pathname.startsWith("/admin") ? "active" : ""}`} aria-current={pathname.startsWith("/admin") ? "page" : undefined}><ShieldCheck size={20} strokeWidth={2} /><span>کاربران، اتصال و مصرف</span></Link>
+              <span className="nav-caption nav-caption-second">پایگاه دانش</span>
+              <Link href="/knowledge" className={`nav-item ${pathname.startsWith("/knowledge") ? "active" : ""}`} aria-current={pathname.startsWith("/knowledge") ? "page" : undefined}><BookOpen size={20} strokeWidth={1.8} /><span>پایگاه دانش دستخط</span></Link>
+            </>
+          ) : isKnowledge ? (
+            <>
+              <span className="nav-caption">پایگاه دانش</span>
+              <Link href="/knowledge" className={`nav-item ${pathname.startsWith("/knowledge") ? "active" : ""}`} aria-current={pathname.startsWith("/knowledge") ? "page" : undefined}><BookOpen size={20} strokeWidth={1.8} /><span>پایگاه دانش دستخط</span></Link>
             </>
           ) : (
             <>
@@ -88,8 +97,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </nav>
         <div className="sidebar-bottom">
-          {isAdmin ? <div className="sidebar-tip"><span className="tip-icon"><ShieldCheck size={18} /></span><strong>دسترسی‌ها جدا هستند</strong><p>این حساب فقط کاربران، مصرف و اتصال سرویس را مدیریت می‌کند و به کلاس‌ها و برگه‌ها دسترسی ندارد.</p></div> : <div className="sidebar-tip"><span className="tip-icon"><Sparkles size={18} /></span><strong>تصحیح دقیق‌تر می‌خواهید؟</strong><p>برای هر سؤال، معیارهای بارم را جدا و کوتاه بنویسید.</p><Link href="/help">راهنمای بارم‌نویسی <ChevronLeft size={14} /></Link></div>}
-          <div className="privacy-note">{saveState === "saving" || saveState === "loading" ? <LoaderCircle size={12} className="spin-icon" /> : <Cloud size={12} />}<span>{saveState === "error" ? "ذخیرهٔ سرور نیازمند بررسی" : saveState === "saving" ? "در حال ذخیرهٔ امن…" : isAdmin ? "مدیریت امن سامانه" : "ذخیره‌شده در فضای امن شما"}</span></div>
+          {isAdmin ? <div className="sidebar-tip"><span className="tip-icon"><ShieldCheck size={18} /></span><strong>دسترسی‌ها جدا هستند</strong><p>این حساب کاربران، مصرف و اتصال را مدیریت می‌کند؛ پایگاه دانش دستخط هم از همین منو در دسترس است.</p></div> : isKnowledge ? <div className="sidebar-tip"><span className="tip-icon"><BookOpen size={18} /></span><strong>حساب پایگاه دانش</strong><p>این ورود فقط به نمونه‌ها، جست‌وجو و ابزارهای خود پایگاه دانش دسترسی دارد.</p></div> : <div className="sidebar-tip"><span className="tip-icon"><Sparkles size={18} /></span><strong>تصحیح دقیق‌تر می‌خواهید؟</strong><p>برای هر سؤال، معیارهای بارم را جدا و کوتاه بنویسید.</p><Link href="/help">راهنمای بارم‌نویسی <ChevronLeft size={14} /></Link></div>}
+          <div className="privacy-note">{saveState === "saving" || saveState === "loading" ? <LoaderCircle size={12} className="spin-icon" /> : <Cloud size={12} />}<span>{saveState === "error" ? "ذخیرهٔ سرور نیازمند بررسی" : saveState === "saving" ? "در حال ذخیرهٔ امن…" : isAdmin ? "مدیریت امن سامانه" : isKnowledge ? "دسترسی پایگاه دانش" : "ذخیره‌شده در فضای امن شما"}</span></div>
         </div>
       </aside>
 
@@ -105,7 +114,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             ) : (
               <span className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="وضعیت سرویس تصحیح"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></span>
             )}
-            {!isAdmin && <div className="notification-wrap">
+            {isTeacher && <div className="notification-wrap">
               <button className="icon-button notification-button" aria-label={`اعلان‌ها، ${reviewCount} مورد`} onClick={() => setNotificationsOpen((open) => !open)}><Bell size={20} />{reviewCount > 0 && <span className="notification-dot" />}</button>
               {notificationsOpen && <div className="notification-popover card-popover"><div className="popover-heading"><strong>اعلان‌ها</strong><span>{faNumber(reviewCount)} مورد</span></div>{reviewCount ? <Link href={`/review?exam=${firstReviewExam?.id ?? ""}`} className="notification-item"><span className="notification-icon warning"><TriangleAlert size={18} /></span><span><strong>برگه‌هایی منتظر نظر شما هستند</strong><small>{faNumber(reviewCount)} برگه با هشدار ناخوانایی یا نمرهٔ مرزی</small></span></Link> : <div className="notification-empty"><Check size={20} /><p>همه‌چیز مرتب است؛ موردی برای بازبینی ندارید.</p></div>}</div>}
             </div>}
@@ -115,7 +124,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main className="page-content">{isAdmin || storageReady ? children : <div className="workspace-loading"><span className="brand-mark"><CheckCheck size={25} /></span><strong>{isAdmin ? "مدیریت سامانه آماده می‌شود" : "فضای کاری امن شما آماده می‌شود"}</strong><LoaderCircle className="spin-icon" size={21} /><p>{isAdmin ? "در حال خواندن وضعیت سرویس و حساب‌ها…" : "در حال خواندن کلاس‌ها، آزمون‌ها و نتایج…"}</p></div>}</main>
       </div>
 
-      {!isAdmin && <Link href="/grading" className="floating-create" title="آزمون جدید"><Plus size={22} /><span>آزمون جدید</span></Link>}
+      {isTeacher && <Link href="/grading" className="floating-create" title="آزمون جدید"><Plus size={22} /><span>آزمون جدید</span></Link>}
       <div className="toast-viewport" aria-live="polite">{toasts.map((toast) => <div key={toast.id} className={`toast toast-${toast.variant}`}><span className="toast-icon">{toast.variant === "success" ? <Check size={18} /> : toast.variant === "error" ? <TriangleAlert size={18} /> : <Sparkles size={18} />}</span><div><strong>{toast.title}</strong>{toast.description && <p>{toast.description}</p>}</div><button onClick={() => dismissToast(toast.id)} aria-label="بستن پیام"><X size={16} /></button></div>)}</div>
     </div>
   );

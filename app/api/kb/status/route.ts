@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
+import { AuthError, requireKnowledgeUser } from "@/lib/server/auth";
 import { crawl, measureAccuracy, storeStats, topWords } from "@/lib/server/handwriting-kb";
 import { backgroundState } from "@/lib/server/kb-background";
 import { listLearned, SHEETS_TO_LEARN } from "@/lib/server/vocabulary";
@@ -18,7 +18,7 @@ const accuracyCache: { at: number; value: ReturnType<typeof measureAccuracy> } =
 
 export async function GET(request: Request) {
   try {
-    await requireWorkspaceUser();
+    await requireKnowledgeUser();
     const url = new URL(request.url);
     const wantsAccuracy = url.searchParams.get("accuracy") === "1";
     let accuracy = accuracyCache.value;

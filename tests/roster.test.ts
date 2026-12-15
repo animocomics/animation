@@ -18,7 +18,8 @@ function identity(name: string, className = "یازدهم تجربی", confidenc
 
 function result(name: string): GradingResult {
   return {
-    ...identity(name), totalScore: 15, maxScore: 20, percentage: 75, overallConfidence: 0.9,
+    ...identity(name), detectedSchoolName: "", detectedTeacherName: "", detectedExamTitle: "", detectedSubject: "", detectedExamDate: "",
+    totalScore: 15, maxScore: 20, percentage: 75, overallConfidence: 0.9,
     summary: "", strengths: [], improvements: [], questions: [], flags: [], provider: "openai", model: "test",
     gradedAt: "2026-01-01", verification: "not_requested", usage: { inputTokens: 0, outputTokens: 0 },
   };

@@ -72,8 +72,8 @@ export async function POST(request: Request) {
   }
 
   await createSession(user.id);
-  // Admins land on their panel, teachers on their workspace; both are the app's
-  // own destinations, not a value taken from the request.
-  const target = user.role === "admin" ? "/admin" : next;
+  // Every role lands on a permitted destination; admin and knowledge ignore `next`,
+  // while the teacher's path is sanitized above.
+  const target = user.role === "admin" ? "/admin" : user.role === "knowledge" ? "/knowledge" : next;
   return redirectTo(target);
 }
