@@ -26,6 +26,25 @@ async function makePdf(pageCount: number, scanned = false): Promise<GradeApiRequ
   return { name: "exam.pdf", type: "application/pdf", data: Buffer.from(await document.save()).toString("base64") };
 }
 
+async function makeDenseScanPdf(pageCount: number): Promise<GradeApiRequest["files"][number]> {
+  const document = await PDFDocument.create();
+  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+    const canvas = createCanvas(1200, 1600);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#111";
+    context.font = "bold 24px sans-serif";
+    for (let line = 0; line < 40; line += 1) {
+      context.fillText(`Question ${line + 1}: write the complete physics answer.`, 70, 40 + line * 38);
+    }
+    const image = await document.embedJpg(canvas.toBuffer("image/jpeg", 92));
+    const page = document.addPage([612, 792]);
+    page.drawImage(image, { x: 0, y: 0, width: 612, height: 792 });
+  }
+  return { name: "dense-scan.pdf", type: "application/pdf", data: Buffer.from(await document.save()).toString("base64") };
+}
+
 /** Ink in a rendered page: pixels dark enough to be print rather than paper. */
 async function inkOf(base64: string): Promise<number> {
   const image = await loadImage(Buffer.from(base64, "base64"));
@@ -111,6 +130,25 @@ test("every page of a PDF reaches the model, not only the first", async () => {
   /* The order is the teacher's order: the manifest is built from it. */
   const order = prepared.map((file) => (/(\d+)/.exec(/(صفحه \d+)/.exec(file.name)?.[1] || "") || [])[1]);
   assert.deepEqual(order, [...order].sort((a, b) => Number(a) - Number(b)));
+});
+
+test("a dense five-page scan shares the image-part budget without dropping any PDF page", async () => {
+  const prepared = await preparePageImages(await makeDenseScanPdf(5), {
+    provider: "deepseek",
+    maxParts: 6,
+    lineParts: 24,
+    maxTotalParts: 36,
+  });
+  const perPage = new Map<number, number>();
+  for (const file of prepared) {
+    const pageNumber = Number(/صفحه (\d+)/.exec(file.name)?.[1]);
+    assert.ok(Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= 5, `missing page identity: ${file.name}`);
+    perPage.set(pageNumber, (perPage.get(pageNumber) ?? 0) + 1);
+    assert.equal(file.type, "image/jpeg");
+  }
+  assert.ok(prepared.length <= 36, `the per-source budget was exceeded: ${prepared.length} image parts`);
+  assert.deepEqual([...perPage.keys()].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
+  assert.ok([...perPage.values()].every((parts) => parts >= 1), "each PDF page must reach the model at least once");
 });
 
 test("chat-vision providers change PDF input; original images and direct-PDF providers stay untouched", async () => {

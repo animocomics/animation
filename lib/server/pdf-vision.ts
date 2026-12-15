@@ -363,6 +363,10 @@ function planPartsFor(
   options: { budgetPx?: number; maxParts?: number; linePartsMax?: number; maxLinesPerPart?: number },
 ): Array<{ y0: number; height: number; index: number; total: number; lines?: number }> {
   const bands = planImageParts(width, height, options);
+  const partBudget = Math.max(1, options.linePartsMax ?? MAX_LINE_PARTS);
+  // A one-part allowance is meaningful for long PDFs: preserve the page and skip the
+  // full-resolution line-analysis allocation, which cannot improve an unsplit image.
+  if (partBudget === 1) return bands;
   /*
    * A page that already fits the budget used to be returned untouched, on the reasoning that
    * bands only matter for large scans. The operator's three photographs killed that reasoning:
@@ -391,7 +395,6 @@ function planPartsFor(
      * is exactly what happened on the 888×771 sheet: nine line boxes, one part, no benefit. The
      * cap therefore grows with the line count, and MAX_LINE_PARTS still bounds a booklet.
      */
-    const partBudget = options.linePartsMax ?? MAX_LINE_PARTS;
     /*
      * Aim for four lines per part, and let that aim decide both bounds.
      *
@@ -542,13 +545,29 @@ export async function splitLargeImages(files: VisionFile[], budgetPx?: number, m
  */
 export async function preparePageImages(
   file: VisionFile,
-  options: { provider: ProviderId; onlyPages?: number[]; maxParts: number; lineParts: number },
+  options: { provider: ProviderId; onlyPages?: number[]; maxParts: number; lineParts: number; maxTotalParts?: number },
 ): Promise<VisionFile[]> {
   const pages = await prepareProviderFiles([file], options.provider, { convertAllPdfs: true, onlyPages: options.onlyPages });
   const output: VisionFile[] = [];
-  for (const page of pages) {
+  let remainingPartBudget = options.maxTotalParts;
+  for (const [index, page] of pages.entries()) {
+    /*
+     * The old budget was applied to every page separately: five pages with a 24-line-part
+     * allowance each could turn into 43 attachments, then fail the route's 40-file check
+     * before a job or provider request existed. Share the source budget across its pages.
+     * Use a ceiling so the remainder is allocated early, while guaranteeing at least one
+     * image for every page even when the document itself is larger than the crop budget.
+     */
+    const pagesLeft = pages.length - index;
+    const pageBudget = remainingPartBudget === undefined
+      ? undefined
+      : Math.max(1, Math.ceil(remainingPartBudget / Math.max(1, pagesLeft)));
+    const maxParts = pageBudget === undefined ? options.maxParts : Math.min(options.maxParts, pageBudget);
+    const lineParts = pageBudget === undefined ? options.lineParts : Math.min(options.lineParts, pageBudget);
     const prepared = await enhancePhoto(page);
-    output.push(...(await splitLargeImages([prepared], undefined, options.maxParts, options.lineParts)));
+    const parts = await splitLargeImages([prepared], undefined, maxParts, lineParts);
+    output.push(...parts);
+    if (remainingPartBudget !== undefined) remainingPartBudget = Math.max(0, remainingPartBudget - parts.length);
   }
   return output;
 }

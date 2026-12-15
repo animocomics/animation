@@ -58,7 +58,7 @@ export function planImageParts(width: number, height: number, options: { budgetP
   if (area <= budgetPx * 1.15) return [whole];
 
   const wanted = Math.ceil(area / budgetPx);
-  const total = Math.max(2, Math.min(maxParts, wanted));
+  const total = Math.min(Math.max(1, maxParts), Math.max(2, wanted));
   // Bands overlap, so they must be taller than an exact division for the last band to
   // reach the bottom edge without duplicating the whole page.
   const height_ = Math.ceil((height / total) * (1 + OVERLAP_FRACTION));

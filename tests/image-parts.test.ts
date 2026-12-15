@@ -50,6 +50,12 @@ test("a very tall image is capped instead of becoming twenty requests", () => {
   assert.equal(parts.length, 4);
 });
 
+test("a one-part attachment cap is respected even when the image exceeds the pixel budget", () => {
+  assert.deepEqual(planImageParts(1000, 20_000, { budgetPx: 100_000, maxParts: 1 }), [
+    { y0: 0, height: 20_000, index: 1, total: 1 },
+  ]);
+});
+
 test("the budget can be tuned from the environment, with sane bounds", () => {
   assert.equal(imagePartBudgetPx(undefined), 1_500_000);
   assert.equal(imagePartBudgetPx(""), 1_500_000);

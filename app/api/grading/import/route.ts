@@ -105,6 +105,71 @@ const requestSchema = z.object({
   })).min(1).max(30),
 });
 
+type ImportInput = z.infer<typeof requestSchema>;
+type ImportManifest = Array<{ file: number; sourceFile: number; name: string; role: string }>;
+type PreparedImport = { providerFiles: GradeApiRequest["files"]; manifest: ImportManifest; textPlan: TextLayerPlan | null };
+
+const ROLE_LABELS = { questions: "فقط سؤال", answers: "فقط کلید/پاسخ معلم", combined: "سؤال و کلید با هم" } as const;
+
+/**
+ * Reads/rasterises all source pages and builds the exact manifest the model receives.
+ *
+ * This is intentionally separate from POST's quick validation. For question imports it runs only
+ * after a pollable job has been created, so PDF.js and canvas work cannot hold the start request open
+ * or fail before the teacher gets a job id.
+ */
+async function prepareImportSources(
+  files: GradeApiRequest["files"],
+  input: ImportInput,
+  provider: ProviderId,
+  byteLimit: number,
+  onStep?: (step: string) => void,
+): Promise<PreparedImport> {
+  const hasPdf = files.some((file) => file.type === "application/pdf");
+  logImport(
+    `start: ${files.length} source(s) [${files.map((file) => `${file.type.replace("application/", "")} ${Math.round(file.data.length * 0.75 / 1024)}KB`).join(", ")}], provider ${provider}`,
+  );
+  onStep?.(hasPdf ? "در حال بررسی متن و صفحه‌های PDF" : "در حال آماده‌سازی تصویرهای سؤال و کلید");
+  const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
+  logImport(`text layer ${textPlan ? (textPlan.scanned ? "none (scan)" : `prose pages ${textPlan.prosePages.join("/")}`) : "not applicable"}`);
+  /* Only the pages that need eyes are rendered; the rest of the file is already read. */
+  const renderOnly = textPlan && !textPlan.scanned && textPlan.formulaPages.length ? textPlan.formulaPages : undefined;
+
+  // Keep a per-source budget, but share it over that source's PDF pages. Before this, a
+  // five-page scan could claim 24 line parts *per page* and exceed the 40-attachment request
+  // ceiling even though all of its source pages fit comfortably within the import budget.
+  const partBudgetPerSource = Math.max(1, Math.floor(36 / Math.max(1, files.length)));
+  const maxPartsPerSource = Math.max(1, Math.min(6, partBudgetPerSource));
+  const linePartsPerSource = Math.max(1, Math.min(24, partBudgetPerSource));
+  const providerFiles: GradeApiRequest["files"] = [];
+  const manifest: ImportManifest = [];
+  for (const [sourceIndex, file] of files.entries()) {
+    onStep?.(hasPdf ? "در حال تبدیل و آماده‌سازی همهٔ صفحه‌های PDF" : "در حال آماده‌سازی تصویرهای سؤال و کلید");
+    const converted = await preparePageImages(file, {
+      provider,
+      onlyPages: sourceIndex === 0 ? renderOnly : undefined,
+      maxParts: maxPartsPerSource,
+      lineParts: linePartsPerSource,
+      maxTotalParts: partBudgetPerSource,
+    });
+    for (const providerFile of converted) {
+      providerFiles.push(providerFile);
+      manifest.push({ file: providerFiles.length, sourceFile: sourceIndex + 1, name: providerFile.name, role: ROLE_LABELS[input.sources[sourceIndex].kind] });
+    }
+  }
+
+  // Refuse transparently if preserving every page still exceeds the one-request ceiling. Never
+  // slice this array: the page manifest and the images must describe the same complete reading.
+  if (providerFiles.length > 40) {
+    throw new ProviderError("آماده‌سازی PDF به بیش از ۴۰ تصویر منجر شد؛ برای جلوگیری از حذف صفحه، این خواندن بدون ارسال متوقف شد.", 413);
+  }
+  const preparedBytes = providerFiles.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
+  if (preparedBytes > byteLimit) {
+    throw new ProviderError("حجم تصاویر صفحات پس از آماده‌سازی برای مدل زیاد است؛ هیچ صفحه‌ای حذف نشد و این خواندن بدون ارسال متوقف شد.", 413);
+  }
+  return { providerFiles, manifest, textPlan };
+}
+
 /**
  * "Did my reading survive?"
  *
@@ -156,8 +221,6 @@ export async function POST(request: Request) {
     }
     const config = await getProviderConfig();
     const files: GradeApiRequest["files"] = [];
-    const roleLabels = { questions: "فقط سؤال", answers: "فقط کلید/پاسخ معلم", combined: "سؤال و کلید با هم" };
-
     for (const source of input.sources) {
       const stored = await readUserFile(user.id, source.storedId);
       if (!stored) return NextResponse.json({ error: "یکی از برگه‌های سؤال یا کلید روی سرور پیدا نشد؛ دوباره بارگذاری کنید." }, { status: 404 });
@@ -172,82 +235,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "حجم تصاویر برای یک درخواست مدل زیاد است؛ تصاویر را فشرده یا به چند بخش تقسیم کنید. محدودیت ۱۰۰ مگابایت فقط مربوط به ذخیرهٔ فایل است." }, { status: 413 });
     }
 
-    /*
-     * What the model will be given, decided before anything is converted: the exact characters of the
-     * pages that have them, and images only of the pages that do not.
-     *
-     * Reading a page costs a model tens of thousands of tokens and a visible wait; reading its text
-     * costs nothing and cannot misread a word. When a file has a layer, the honest combination is the
-     * one that uses each reader where it is exact.
-     */
-    const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
-    logImport(
-      `start: ${files.length} source(s) [${files.map((file) => `${file.type.replace("application/", "")} ${Math.round(file.data.length * 0.75 / 1024)}KB`).join(", ")}], `
-      + `text layer ${textPlan ? (textPlan.scanned ? "none (scan)" : `prose pages ${textPlan.prosePages.join("/")}`) : "not applicable"}, provider ${config.provider}`,
-    );
-    /* Only the pages that need eyes are rendered; the rest of the file is already read. */
-    const renderOnly = textPlan && !textPlan.scanned && textPlan.formulaPages.length ? textPlan.formulaPages : undefined;
-
-    // Convert each source separately so a five-page PDF and a separate key never lose their roles.
-    const providerFiles: GradeApiRequest["files"] = [];
-    const manifest: Array<{ file: number; sourceFile: number; name: string; role: string }> = [];
-    // Bands are cheap but not free, and the provider caps how many attachments one
-    // request may carry. So the six-band budget is shared across the sources instead of
-    // multiplied by them: six photos become six bands each, thirty photos become one.
-    const maxPartsPerSource = Math.max(1, Math.min(6, Math.floor(36 / Math.max(1, files.length))));
-    // Cutting a photographed page by lines needs more parts than the six bands needed: one
-    // part per line or three. The allowances are shared across the sources so the provider's
-    // attachment ceiling is never crossed: one sheet may use 24 parts, six sheets 6 each.
-    const linePartsPerSource = Math.max(1, Math.min(24, Math.floor(36 / Math.max(1, files.length))));
-    for (const [sourceIndex, file] of files.entries()) {
-      // Rasterise first (a PDF page becomes an image), then cut an oversized result
-      // into bands. Doing it in this order means a photo and a scanned PDF page are
-      // treated identically: both end up small enough for the model to keep the detail.
-      // In order: a PDF page becomes an image, a photographed page is turned to clean
-      // grey (ink separated from paper), and only then is it cut into bands. Enhancing
-      // before splitting means each band is already legible, and a printed scan — which
-      // does not match the ink-on-paper signature — is left exactly as it arrived.
-      /*
-       * Every page of the source, not only its first.
-       *
-       * This took `[0]` of the converted list, which for a seven-page PDF meant page 1 was read and
-       * pages 2–7 were thrown away — a whole marking key silently absent from the draft while the
-       * panel reported success. The images a PDF page becomes are each enhanced and each split, in
-       * order, so the manifest and the roles stay in the order the teacher uploaded.
-       */
-      const converted = await preparePageImages(file, {
-        provider: config.provider,
-        onlyPages: sourceIndex === 0 ? renderOnly : undefined,
-        maxParts: maxPartsPerSource,
-        lineParts: linePartsPerSource,
-      });
-      for (const providerFile of converted) {
-        providerFiles.push(providerFile);
-        manifest.push({ file: providerFiles.length, sourceFile: sourceIndex + 1, name: providerFile.name, role: roleLabels[input.sources[sourceIndex].kind] });
-      }
-    }
-    // A large photo is now split into several bands, so the ceiling counts what the
-    // model actually receives. It is higher than before for the same reason: bands are
-    // small, and refusing a single 9 MP photo of six questions would defeat the point.
-    if (providerFiles.length > 40) return NextResponse.json({ error: "تعداد صفحات، بخش‌ها و فایل‌های سؤال و کلید برای یک درخواست بیش از ۴۰ است؛ آن را به دسته‌های کوچک‌تر تقسیم کنید." }, { status: 413 });
-    const preparedBytes = providerFiles.reduce((sum, file) => sum + Math.floor(file.data.length * 0.75), 0);
-    if (preparedBytes > byteLimit) {
-      return NextResponse.json({ error: "حجم تصاویر صفحات پس از آماده‌سازی برای مدل زیاد است؛ تعداد صفحات را کمتر یا PDF را به دسته‌های کوچک‌تر تقسیم کنید." }, { status: 413 });
-    }
-
+    // This short path remains synchronous because the answer-key-only panel expects its
+    // finished patch in the POST response. The combined question/key read below is a job.
     if (input.mode === "answer-key-only") {
-      const prompt = buildAnswerKeyImportPrompt(JSON.stringify(manifest), exam.questions);
-      const response = await callProvider({ ...config, task: "answer-key-import", prompt, files: providerFiles });
+      const prepared = await prepareImportSources(files, input, config.provider, byteLimit);
+      const prompt = buildAnswerKeyImportPrompt(JSON.stringify(prepared.manifest), exam.questions);
+      const response = await callProvider({ ...config, task: "answer-key-import", prompt, files: prepared.providerFiles });
       const draft = applyImportedAnswerKey(response.result, exam.questions);
       return NextResponse.json({ questions: draft.questions, warnings: draft.warnings, usage: response.usage });
     }
 
-    const prompt = buildQuestionImportPrompt(JSON.stringify(manifest));
-    // A model that reads twenty pages takes minutes, and the proxy in front of the app
-    // gives up after sixty seconds. So the POST no longer waits for the model at all:
-    // it starts the work and answers immediately. The browser then polls a request that
-    // takes microseconds, which no proxy will ever time out, and a cut poll costs
-    // nothing because the job is not attached to the connection.
+    // Create the job before reading PDF text, rasterising pages, or splitting images. Those
+    // local steps used to run inside this POST; a five-page scan could be fully converted and
+    // then refused before a job id existed, which looked like the app never started.
     const jobKey = `questions-import:${user.id}:${input.examId}:${duplicateKey([config.provider, config.model, ...input.sources.map((source) => source.storedId).sort()])}`;
     const started = startImportJob(jobKey);
     if (!started.created) {
@@ -266,7 +266,16 @@ export async function POST(request: Request) {
 
     // Deliberately not awaited: the answer to this POST is the job id, not the draft.
     void (async () => {
+      let providerCallStarted = false;
       try {
+        const { providerFiles, manifest, textPlan } = await prepareImportSources(
+          files,
+          input,
+          config.provider,
+          byteLimit,
+          (step) => setImportStep(started.job.id, step),
+        );
+        const prompt = buildQuestionImportPrompt(JSON.stringify(manifest));
         // Say the size of the bill before it is paid. On a free tier the number that hurts is
         // input tokens: every line part is a separate image the model tokenises, so a single
         // handwritten sheet is on the order of 19,000 tokens. The operator spent 300,000
@@ -308,6 +317,7 @@ export async function POST(request: Request) {
             ? `\n\nاین فایل دو بخش دارد و هر دو در ادامه آمده است:\n- صفحه‌های ${textLayer.prosePages.join("، ")} متن دقیق خودِ PDF هستند؛ همین نویسه‌ها مرجع صورت سؤال‌اند.\n- صفحه‌های ${textLayer.formulaPages.join("، ")} فقط به‌صورت تصویر آمده‌اند، چون فرمول‌هایشان در استخراج نویسه به‌هم می‌ریزد؛ صورت سؤال و بارم آن‌ها را از تصویر بخوان.\nهر جا تصویر و متن با هم اختلاف داشتند، برای همان صفحه تصویر مرجع است. اگر چیزی خوانده نشد، همان سؤال را complete=false بگذار.`
             : `\n\nاین فایل لایهٔ متنی دارد و متن زیر همان محتوای صفحه‌هاست، با نشانهٔ شمارهٔ هر صفحه. آن را مبنا بگیر؛ تصویری ارسال نشده است. هر جا فرمول یا شکلی در متن نیامده، همان سؤال را complete=false بگذار و در issues بنویس که تصویر لازم است.`;
           logImport(`reading: ${proseCount} page(s) as text, ${imageCount} page(s) as image, ${providerFiles.length} image part(s) attached`);
+          providerCallStarted = true;
           response = await callProvider({
             ...config,
             task: "question-import",
@@ -321,6 +331,7 @@ export async function POST(request: Request) {
           } else {
             setImportStep(started.job.id, "در حال خواندن برگه‌ها با مدل");
           }
+          providerCallStarted = true;
           response = await callProvider({ ...config, task: "question-import", prompt, files: providerFiles });
         }
         setImportStep(started.job.id, "در حال ساخت پیش‌نویس");
@@ -338,9 +349,10 @@ export async function POST(request: Request) {
         });
         finishImportJob(started.job.id, { questions, warnings: [...draft.warnings, ...questionNotes].slice(0, 40), usage: response.usage });
       } catch (error) {
-        // A request that never reached the model cost nothing, so it must not lock the
-        // teacher out. Only failures that may already be billed keep the claim.
-        if (error instanceof ProviderError && [400, 402].includes(error.status)) releasePaidRequest(jobKey);
+        // PDF parsing/rasterisation and validation happen before the provider call; a failure
+        // there is free and must not hold the duplicate guard. Provider 400/402 refusals also
+        // prove the request was not billed by the model.
+        if (!providerCallStarted || (error instanceof ProviderError && [400, 402].includes(error.status))) releasePaidRequest(jobKey);
         const admin = await requireWorkspaceUser().then((current) => isAdminRole(current.role)).catch(() => false);
         if (error instanceof ProviderError) {
           const safe = teacherSafeError(error);
