@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { describeImportJob, findRunningImportJob, getImportJob } from "@/lib/server/import-jobs";
+import { isAdminRole } from "@/lib/server/teacher-safe-error";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -18,7 +19,7 @@ export const maxDuration = 30;
  */
 export async function GET(_request: Request, context: { params: Promise<{ jobId: string }> }) {
   try {
-    await requireWorkspaceUser();
+    const user = await requireWorkspaceUser();
     const { jobId } = await context.params;
     const job = getImportJob(jobId);
     if (!job) {
@@ -27,7 +28,10 @@ export async function GET(_request: Request, context: { params: Promise<{ jobId:
         { status: 404, headers: { "Cache-Control": "no-store" } },
       );
     }
-    return NextResponse.json(describeImportJob(job), { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      describeImportJob(job, Date.now(), { includeDiagnostic: isAdminRole(user.role) }),
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     const status = error instanceof AuthError ? error.status : 500;
     return NextResponse.json({ error: error instanceof Error ? error.message : "وضعیت خواندن برگه معلوم نشد." }, { status });

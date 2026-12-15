@@ -28,6 +28,8 @@ type ImportJobSnapshot = {
   warnings?: string[];
   error?: string;
   issues?: string[];
+  /** Sent by the job poll route only to an administrator; contains a scrubbed upstream cause. */
+  diagnostic?: string;
 };
 
 const POLL_INTERVAL_MS = 1_500;
@@ -99,6 +101,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [errorDetails, setErrorDetails] = useState<string[]>([]);
+  const [technicalDiagnostic, setTechnicalDiagnostic] = useState("");
   // Set once a paid read has been sent for the current file selection. It is what
   // makes the cost visible *before* a second click, and it is cleared whenever the
   // sources change (new evidence means a new request is genuinely needed).
@@ -128,6 +131,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         if (cancelled) return;
         if (finished.status === "failed") {
           setErrorDetails(finished.issues ?? []);
+          setTechnicalDiagnostic(finished.diagnostic ?? "");
           notify({ title: "پیش‌نویس ساخته نشد", description: finished.error ?? "خواندن برگه کامل نشد.", variant: "error" });
         } else if (finished.questions?.length) {
           onChange({ questions: finished.questions, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
@@ -174,6 +178,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
   const processFiles = async (files: File[], kind: QuestionSourceKind) => {
     if (!files.length || busy) return;
     setErrorDetails([]);
+    setTechnicalDiagnostic("");
     setWorking(true);
     const added: QuestionSourceFile[] = [];
     try {
@@ -248,6 +253,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       if (!confirmed) return;
     }
     setErrorDetails([]);
+    setTechnicalDiagnostic("");
     setWorking(true);
     setJobProgress({ step: "در حال ارسال برگه‌ها", seconds: 0 });
     const controller = new AbortController();
@@ -274,6 +280,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         });
         if (finished.status === "failed") {
           setErrorDetails(finished.issues ?? []);
+          setTechnicalDiagnostic(finished.diagnostic ?? "");
           throw new Error(finished.error ?? "خواندن برگه کامل نشد.");
         }
         if (!finished.questions?.length) throw new Error("مدل هیچ سؤال کاملی برنگرداند؛ هیچ پیش‌نویسی ذخیره نشد.");
@@ -375,6 +382,14 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       {busy && jobProgress ? <div className="notice notice-info question-source-progress"><LoaderCircle className="spin-icon" size={16} /><div><strong>{jobProgress.step}…</strong><p>هر تماس مدل تا ۱۰ دقیقه فرصت دارد؛ PDF بزرگ در چند دستهٔ پشت‌سرهم خوانده می‌شود و ممکن است بیشتر طول بکشد. تا وقتی این وضعیت فعال است دوباره نفرستید. بستن صفحه کار سرور را متوقف نمی‌کند و با بازگشت به همین آزمون می‌توانید وضعیت را بازیابی کنید.</p><small>{faNumber(jobProgress.seconds)} ثانیه گذشته</small></div></div> : null}
       {lastSentAt && !busy ? <div className="notice notice-info question-source-cost"><Info size={16} /><div><strong>این برگه‌ها همین حالا خوانده شدند</strong><p>اگر نتیجه نیامد، پیام خطای بالا را بخوانید؛ بعضی خطاها (مدل بدون پشتیبانی تصویر، کشور مبدأ، کلید) با فرستادن دوباره درست نمی‌شوند.</p></div></div> : null}
       {errorDetails.length ? <div className="notice notice-warning question-source-errors"><AlertTriangle size={18} /><div><strong>موارد نیازمند اصلاح در خواندن</strong><ul>{errorDetails.map((detail, index) => <li key={`${index}-${detail}`}>{detail}</li>)}</ul></div></div> : null}
+      {technicalDiagnostic ? (
+        <div className="notice notice-info question-source-diagnostic" dir="rtl">
+          <div style={{ width: "100%" }}>
+            <strong>علت فنی برای مدیر سامانه</strong>
+            <pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "6px 0 0", fontSize: 12 }}>{technicalDiagnostic}</pre>
+          </div>
+        </div>
+      ) : null}
       {warnings?.length ? <div className="notice notice-warning question-source-warnings"><AlertTriangle size={18} /><div><strong>هشدارهای پیش‌نویس</strong><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></div></div> : null}
       {needsReview && sources.length ? <div className="question-source-review-state"><AlertTriangle size={16} /><span>پیش‌نویس هنوز تأیید نشده است؛ تصحیح تا تأیید صریح معلم انجام نمی‌شود.</span></div> : null}
 

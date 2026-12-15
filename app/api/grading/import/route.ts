@@ -26,6 +26,7 @@ import {
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import { providerErrorHttpStatus } from "@/lib/error-message";
 import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
+import { providerFailureDiagnostic } from "@/lib/server/provider-failure-log";
 
 export const runtime = "nodejs";
 export const maxDuration = 600;
@@ -389,16 +390,26 @@ export async function POST(request: Request) {
         if (!providerCallStarted || (providerCallsSucceeded === 0 && error instanceof ProviderError && [400, 402].includes(error.status))) {
           releasePaidRequest(jobKey);
         }
-        const admin = await requireWorkspaceUser().then((current) => isAdminRole(current.role)).catch(() => false);
         if (error instanceof ProviderError) {
           const safe = teacherSafeError(error);
-          failImportJob(started.job.id, { status: providerErrorHttpStatus(error.status), message: admin ? error.message : safe.error, code: safe.code });
+          const diagnostic = `provider=${config.provider}; model=${config.model}; ${providerFailureDiagnostic(error, config.apiKey)}`;
+          failImportJob(started.job.id, {
+            status: providerErrorHttpStatus(error.status),
+            message: safe.error,
+            diagnostic,
+            code: safe.code,
+          });
         } else if (error instanceof QuestionImportValidationError) {
           failImportJob(started.job.id, { status: error.status, message: error.message, issues: error.issues });
         } else {
-          failImportJob(started.job.id, { status: 500, message: error instanceof Error ? error.message : "خواندن سؤال و کلید کامل نشد." });
+          const safe = teacherSafeError(error);
+          failImportJob(started.job.id, {
+            status: 500,
+            message: safe.error,
+            diagnostic: `provider=${config.provider}; model=${config.model}; ${providerFailureDiagnostic(error, config.apiKey)}`,
+          });
         }
-        logImport(`job ${started.job.id} failed after ${providerCallsSucceeded} successful provider call(s): ${error instanceof Error ? error.message : String(error)}`);
+        logImport(`job ${started.job.id} failed after ${providerCallsSucceeded} successful provider call(s): provider=${config.provider}; model=${config.model}; ${providerFailureDiagnostic(error, config.apiKey)}`);
       }
     })();
 

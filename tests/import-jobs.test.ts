@@ -87,6 +87,23 @@ test("a failed job carries the reason the teacher must read", () => {
   assert.match(String(snapshot.error), /تصویر/);
 });
 
+test("the provider's exact failure detail is exposed only when the poller is an administrator", () => {
+  resetImportJobs();
+  const { job } = startImportJob("k");
+  failImportJob(job.id, {
+    status: 400,
+    message: "سرویس درخواست را نپذیرفت.",
+    diagnostic: "GapGPT HTTP 400: image payload exceeds limit",
+    code: "provider-request-rejected",
+  });
+
+  const teacher = describeImportJob(getImportJob(job.id)!);
+  const admin = describeImportJob(getImportJob(job.id)!, Date.now(), { includeDiagnostic: true });
+  assert.equal(teacher.error, "سرویس درخواست را نپذیرفت.");
+  assert.equal(teacher.diagnostic, undefined, "raw upstream detail must not be shown to teachers");
+  assert.equal(admin.diagnostic, "GapGPT HTTP 400: image payload exceeds limit");
+});
+
 test("a job that no longer exists is reported as missing, not as a hang", () => {
   resetImportJobs();
   assert.equal(getImportJob("import-does-not-exist"), undefined);

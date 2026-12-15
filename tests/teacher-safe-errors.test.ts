@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { teacherSafeError } from "../lib/server/teacher-safe-error";
-import { scrubSecret } from "../lib/server/provider-failure-log";
+import { providerFailureDiagnostic, scrubSecret } from "../lib/server/provider-failure-log";
 
 const FORBIDDEN = /kaya|gemini|deepseek|openai|z\.ai|minimax|inkling|mistral|UND_ERR|ECONN|ETIMEDOUT|sk-|Bearer|HTTP \d{3}|\d+\.\d+\.\d+\.\d+/i;
 
@@ -124,4 +124,13 @@ test("the admin failure log scrubs every secret shape", () => {
   const dirty = "Authorization: Bearer sk-llm-abcdef123456 and AIzaSyABCDEFGHIJKLMNOP and Bearer eyJhbGciOi.abc.def";
   const clean = scrubSecret(dirty);
   assert.ok(!/sk-llm-|AIzaSy[A-Za-z0-9]{10}/.test(clean), `secret leaked: ${clean}`);
+});
+
+test("an administrator diagnostic keeps the real provider reason but redacts the configured key", () => {
+  const error = Object.assign(new Error("GapGPT rejected image_url: image payload exceeds limit; token private-provider-token-123"), { status: 400 });
+  const diagnostic = providerFailureDiagnostic(error, "private-provider-token-123", 600);
+  assert.match(diagnostic, /GapGPT rejected image_url/);
+  assert.match(diagnostic, /payload exceeds limit/);
+  assert.match(diagnostic, /status=400/);
+  assert.doesNotMatch(diagnostic, /private-provider-token-123/);
 });

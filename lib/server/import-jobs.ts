@@ -29,7 +29,10 @@ export type ImportJobResult = {
 };
 
 export type ImportJobError = {
+  /** Teacher-safe explanation shown to every workspace user. */
   message: string;
+  /** Secret-scrubbed upstream detail; the poll route returns it only to administrators. */
+  diagnostic?: string;
   issues?: string[];
   status: number;
   code?: string;
@@ -144,7 +147,11 @@ export function failImportJob(id: string, error: ImportJobError, now = Date.now(
  * must be cheap and honest: elapsed seconds, the current step, and — once finished —
  * either the draft or the reason it stopped.
  */
-export function describeImportJob(job: ImportJob, now = Date.now()): Record<string, unknown> {
+export function describeImportJob(
+  job: ImportJob,
+  now = Date.now(),
+  options: { includeDiagnostic?: boolean } = {},
+): Record<string, unknown> {
   const elapsedSeconds = Math.max(0, Math.round(((job.finishedAt ?? now) - job.startedAt) / 1000));
   return {
     jobId: job.id,
@@ -159,6 +166,7 @@ export function describeImportJob(job: ImportJob, now = Date.now()): Record<stri
     error: job.error?.message,
     issues: job.error?.issues,
     code: job.error?.code,
+    ...(options.includeDiagnostic && job.error?.diagnostic ? { diagnostic: job.error.diagnostic } : {}),
   };
 }
 

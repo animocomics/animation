@@ -15,7 +15,8 @@ import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls }
 import { loadWorkspace } from "@/lib/server/workspace-store";
 import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib/types";
 import { providerErrorHttpStatus } from "@/lib/error-message";
-import { isAdminRole, teacherSafeError } from "@/lib/server/teacher-safe-error";
+import { teacherSafeError } from "@/lib/server/teacher-safe-error";
+import { providerFailureDiagnostic } from "@/lib/server/provider-failure-log";
 import { candidateWords, checkReading, readSamples, storeStats } from "@/lib/server/handwriting-kb";
 import { applyFixes, buildReviewPrompt, findUnknownWords, judgeFixes, suggestFor, type ReadingFix } from "@/lib/server/reading-review";
 import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
@@ -848,19 +849,21 @@ export async function POST(request: Request) {
     if (user) gradingInFlight.delete(`${user.id}:${input?.submissionId || input?.examId || ""}`);
     await recordJob("failed", usage, message);
     if (error instanceof ProviderError) {
-      // The raw message names the vendor, the model and socket codes. It is stored
-      // on the job row for the administrator and never sent to a teacher.
+      // Keep the teacher-safe explanation on the job; the poll route exposes the
+      // separately scrubbed upstream detail only to an administrator.
       const safe = teacherSafeError(error);
       failImportJob(startedGrade.job.id, {
         status: providerErrorHttpStatus(error.status),
-        message: isAdminRole(user?.role) ? error.message : safe.error,
+        message: safe.error,
+        diagnostic: `provider=${config.provider}; model=${config.model}; ${providerFailureDiagnostic(error, config.apiKey)}`,
         code: safe.code,
       });
     } else {
       const safe = teacherSafeError(error);
       failImportJob(startedGrade.job.id, {
         status: 500,
-        message: isAdminRole(user?.role) ? message : safe.error,
+        message: safe.error,
+        diagnostic: `provider=${config.provider}; model=${config.model}; ${providerFailureDiagnostic(error, config.apiKey)}`,
         code: safe.code,
       });
     }
