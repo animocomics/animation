@@ -95,6 +95,8 @@ async function browserUiState(page) {
         examTitle: text(".wizard-heading h2"),
         gradingRootMounted: Boolean(document.querySelector(".grading-wizard-page")),
         importerMounted: Boolean(document.querySelector(".question-source-importer")),
+        workspaceLoadingVisible: Boolean(document.querySelector(".workspace-loading")),
+        mainText: document.querySelector("main.page-content")?.innerText?.slice(0, 240) || "",
         suspenseFallbackVisible: bodyText.includes("در حال آماده‌سازی فضای تصحیح"),
         loginFormVisible: Boolean(document.querySelector(".login-form")),
         nextScriptCount: document.querySelectorAll('script[src*="/_next/"]').length,
@@ -120,9 +122,11 @@ function appendSummary(report) {
   if (report.stage) lines.push(`- Stage: ${redact(report.stage)}`);
   if (report.loginTransport) lines.push(`- Teacher login transport: ${report.loginTransport}`);
   if (report.seededExamPersisted !== undefined) lines.push(`- Disposable exam persisted: ${report.seededExamPersisted ? "yes" : "no"}`);
+  if (report.gradingPageStatus !== undefined) lines.push(`- Grading page response: HTTP ${report.gradingPageStatus}`);
   if (report.uiState) lines.push(`- Grading UI state: ${redact(JSON.stringify(report.uiState))}`);
   if (report.browserErrors?.length) lines.push(`- Browser runtime errors: ${report.browserErrors.map(redact).join("; ")}`);
   if (report.browserNetworkErrors?.length) lines.push(`- Browser request failures: ${report.browserNetworkErrors.map(redact).join("; ")}`);
+  if (report.browserHttpErrors?.length) lines.push(`- Browser API responses: ${report.browserHttpErrors.map(redact).join("; ")}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -296,6 +300,13 @@ async function main() {
       if (!Array.isArray(report.browserNetworkErrors)) report.browserNetworkErrors = [];
       if (report.browserNetworkErrors.length < 5) report.browserNetworkErrors.push(`${pathname}: ${request.failure()?.errorText || "request failed"}`);
     });
+    page.on("response", (response) => {
+      let pathname = "unknown";
+      try { pathname = new URL(response.url()).pathname; } catch { /* Keep only a safe path label. */ }
+      if (!pathname.startsWith("/api/") || response.ok()) return;
+      if (!Array.isArray(report.browserHttpErrors)) report.browserHttpErrors = [];
+      if (report.browserHttpErrors.length < 5) report.browserHttpErrors.push(`${pathname}: HTTP ${response.status()}`);
+    });
     await page.goto(`${BASE_URL}/login?next=%2Fgrading`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
     await page.getByLabel("رمز عبور", { exact: true }).fill(TEACHER_PASSWORD);
@@ -384,7 +395,9 @@ async function main() {
     assert.equal(report.seededExamPersisted, true, "the temporary exam must be present in the teacher's saved workspace before opening the UI");
 
     report.stage = "opening step 2 of the real question-and-answer-key upload UI";
-    await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "networkidle", timeout: 120_000 });
+    const gradingPageResponse = await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "networkidle", timeout: 120_000 });
+    report.gradingPageStatus = gradingPageResponse?.status() ?? 0;
+    await page.locator(".workspace-loading").waitFor({ state: "hidden", timeout: 120_000 });
     await page.locator(".grading-wizard-page").waitFor({ state: "visible", timeout: 60_000 });
     await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
     await page.waitForFunction((examTitle) => {
