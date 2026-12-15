@@ -38,6 +38,18 @@ test("the next Windows EXE seeds the same three account names and roles as the s
   assert.match(releaseNotes, /app-1\.0\.2/);
 });
 
+test("a replacement EXE cannot reuse an old extraction with the same semantic version", () => {
+  const launcher = read("tools/platform-exe/platform.cjs");
+  const proof = read("tools/platform-exe/prove.cjs");
+
+  assert.match(launcher, /function payloadFingerprint\(\)/);
+  assert.match(launcher, /createHash\("sha256"\)/);
+  assert.match(launcher, /app-\$\{VERSION\}-\$\{fingerprint\.slice\(0, 16\)\}/);
+  assert.match(launcher, /readFileSync\(marker, "utf8"\)\.trim\(\) === fingerprint/);
+  assert.match(proof, /stale same-version app was reused/);
+  assert.match(proof, /runs the new embedded build instead of a stale same-version extraction/);
+});
+
 test("admin test-only and failed-save actions explain why the app remains unconfigured", () => {
   const source = read("components/api-connection.tsx");
   assert.match(source, /«آزمایش اتصال» یک تصویر کوچک را با همین مدل و مسیر خواندن برگه می‌فرستد، اما چیزی ذخیره نمی‌کند/);

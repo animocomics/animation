@@ -35,17 +35,33 @@ function homeDir() {
   return dir;
 }
 
+/** Fingerprint the embedded payload, not just VERSION: CI can rebuild 1.0.2 many times. */
+function payloadFingerprint() {
+  const encoded = globalThis.__NOMREH_APP;
+  if (typeof encoded !== "string" || encoded.length === 0) throw new Error("the embedded app payload is missing");
+  // The payload is base64 ASCII. Hash it directly so startup does not have to gunzip it just
+  // to find out whether a previous extraction is current.
+  return require("crypto").createHash("sha256").update(encoded, "ascii").digest("hex");
+}
+
 /**
- * One-time unpack.
+ * Unpack once per exact embedded payload.
  *
- * The marker holds the app version, so a newer executable replaces an older extraction
- * instead of running last release's code — the failure that makes "I built a new .exe and
- * nothing changed" so hard to diagnose.
+ * A semantic version is not a build identity: replacing an EXE built from a newer commit while
+ * keeping VERSION at 1.0.2 used to reuse `%USERPROFILE%\\.nomreh\\app-1.0.2` forever. The
+ * launcher then served yesterday's JavaScript from disk, even though today's EXE was running.
+ * Keep the data directory independent, and key this cache by the actual embedded app instead.
  */
 function unpackApp() {
-  const root = path.join(homeDir(), "app-" + VERSION);
+  const fingerprint = payloadFingerprint();
+  const root = path.join(homeDir(), `app-${VERSION}-${fingerprint.slice(0, 16)}`);
   const marker = path.join(root, ".complete");
-  if (fs.existsSync(marker)) return root;
+  try {
+    if (fs.readFileSync(marker, "utf8").trim() === fingerprint && fs.existsSync(path.join(root, "server.js"))) return root;
+  } catch {
+    // Missing or incomplete extraction; it will be rebuilt below.
+  }
+  fs.rmSync(root, { recursive: true, force: true });
   const blob = zlib.gunzipSync(Buffer.from(globalThis.__NOMREH_APP, "base64"));
   fs.mkdirSync(root, { recursive: true });
   let offset = 0;
@@ -70,7 +86,9 @@ function unpackApp() {
     }
     offset += Math.ceil(size / 512) * 512;
   }
-  fs.writeFileSync(marker, new Date().toISOString());
+  // Write the full payload hash only after every archive entry was extracted. A partial run
+  // is discarded and retried next launch; a same-version EXE with different bytes gets a new path.
+  fs.writeFileSync(marker, fingerprint + "\n", "utf8");
   return root;
 }
 

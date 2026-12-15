@@ -80,6 +80,13 @@ async function loginForm(username, password) {
 async function main() {
   if (!fs.existsSync(exe)) throw new Error("no executable at " + exe);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-proof-"));
+  // Simulate an EXE update where the old app was already unpacked under the same semantic
+  // version. The previous launcher trusted `.complete` and silently ran this stale server.js.
+  // The new launcher must select the embedded-payload fingerprint and leave this trap unused.
+  const staleApp = path.join(home, "app-1.0.2");
+  fs.mkdirSync(staleApp, { recursive: true });
+  fs.writeFileSync(path.join(staleApp, ".complete"), new Date(0).toISOString());
+  fs.writeFileSync(path.join(staleApp, "server.js"), 'throw new Error("stale same-version app was reused");\n');
   const child = spawn(exe, [], {
     env: { ...process.env, NOMREH_HOME: home, NOMREH_PORT: String(port), NOMREH_NO_BROWSER: "1" },
     stdio: ["ignore", "pipe", "pipe"],
@@ -90,6 +97,21 @@ async function main() {
 
   try {
     check("starts and answers", await waitUntilUp(180000), `port ${port}`);
+    const extracted = fs.readdirSync(home).filter((name) => /^app-1\.0\.2-[a-f0-9]{16}$/.test(name));
+    let embeddedFingerprint = "";
+    if (extracted.length === 1) {
+      try { embeddedFingerprint = fs.readFileSync(path.join(home, extracted[0], ".complete"), "utf8").trim(); } catch { /* reported by the check */ }
+    }
+    const freshAppPath = extracted.length === 1 ? path.join(home, extracted[0]) : "";
+    check(
+      "runs the new embedded build instead of a stale same-version extraction",
+      extracted.length === 1 &&
+        /^[a-f0-9]{64}$/.test(embeddedFingerprint) &&
+        extracted[0].endsWith(`-${embeddedFingerprint.slice(0, 16)}`) &&
+        fs.existsSync(path.join(freshAppPath, "server.js")) &&
+        fs.existsSync(path.join(staleApp, "server.js")),
+      extracted[0] || "no content-addressed app directory",
+    );
 
     const teacher = await login("teacher", "123456789");
     check("teacher has an independent teacher-role login", teacher.res.status === 200 && teacher.user?.role === "teacher", `HTTP ${teacher.res.status}, role=${teacher.user?.role}`);
