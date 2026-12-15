@@ -242,7 +242,8 @@ async function main() {
     // inherit the Actions secret into its environment or child process.
     delete appEnv.GAPGPT_API_KEY;
     Object.assign(appEnv, {
-      NODE_ENV: "development",
+      NODE_ENV: "production",
+      NOMREH_COOKIE_SECURE: "0",
       NOMREH_DATA_DIR: dataDir,
       NOMREH_ADMIN_USERNAME: ADMIN_USERNAME,
       NOMREH_ADMIN_PASSWORD: ADMIN_PASSWORD,
@@ -250,8 +251,9 @@ async function main() {
       NOMREH_TEACHER_PASSWORD: TEACHER_PASSWORD,
       NOMREH_OUTBOUND_WINDOW_LIMIT: "100000",
       PORT: new URL(BASE_URL).port || "3187",
+      HOSTNAME: "0.0.0.0",
     });
-    server = spawn(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "dev", "-H", "0.0.0.0", "-p", appEnv.PORT], {
+    server = spawn(process.execPath, [path.join(ROOT, ".next/standalone/server.js")], {
       cwd: ROOT,
       env: appEnv,
       stdio: "ignore",

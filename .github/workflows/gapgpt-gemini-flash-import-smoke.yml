@@ -42,6 +42,10 @@ jobs:
           echo "Gapgpt_api_key is available to the runner; its value is hidden."
       - name: Install the application
         run: npm ci --no-audit --no-fund
+      - name: Build the production app for the real upload UI test
+        run: |
+          npm run build:source
+          npm run build:assets
       - name: Install Chromium for the real upload UI test
         run: |
           npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright
