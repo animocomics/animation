@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
+import { AuthError, requireUser } from "@/lib/server/auth";
 import { describeImportJob, findRunningImportJob, getImportJob } from "@/lib/server/import-jobs";
 import { isAdminRole } from "@/lib/server/teacher-safe-error";
 
@@ -19,7 +19,13 @@ export const maxDuration = 30;
  */
 export async function GET(_request: Request, context: { params: Promise<{ jobId: string }> }) {
   try {
-    const user = await requireWorkspaceUser();
+    const user = await requireUser();
+    // Teachers poll jobs from their workspace UI; administrators may retrieve the
+    // scrubbed upstream diagnostic to investigate a failed import. The knowledge-only
+    // account is not allowed to inspect workspace jobs.
+    if (user.role !== "teacher" && !isAdminRole(user.role)) {
+      throw new AuthError("این حساب به وضعیت خواندن برگه دسترسی ندارد.", 403);
+    }
     const { jobId } = await context.params;
     const job = getImportJob(jobId);
     if (!job) {

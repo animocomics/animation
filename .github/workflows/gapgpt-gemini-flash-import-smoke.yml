@@ -1,0 +1,65 @@
+name: Live GapGPT Gemini 2.5 Flash import test
+
+"on":
+  # This one live request is intentional: it runs when the exact test harness arrives on
+  # this branch, and can also be re-run manually after changing the Actions secret.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - .github/workflows/gapgpt-gemini-flash-import-smoke.yml
+      - scripts/gapgpt-gemini-flash-import-smoke.cjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gapgpt-gemini-flash-import-smoke
+  cancel-in-progress: false
+
+jobs:
+  live-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check that the requested secret is present (never print its value)
+        env:
+          GAPGPT_API_KEY: ${{ secrets.Gapgpt_api_key }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GAPGPT_API_KEY:-}" ]; then
+            echo "::error::Secret Gapgpt_api_key is not available to this workflow. No provider request was made. Add it under Settings → Secrets and variables → Actions, then rerun this workflow."
+            exit 1
+          fi
+          echo "Gapgpt_api_key is available to the runner; its value is hidden."
+      - name: Install the application
+        run: npm ci --no-audit --no-fund
+      - name: Install Chromium for the real upload UI test
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Fetch the named PDF from main without adding it to this branch
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin main
+          pdf_name='امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf'
+          git cat-file -e "origin/main:$pdf_name"
+          git show "origin/main:$pdf_name" > "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
+          test -s "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
+          echo "Fetched the requested PDF from origin/main; the file is not published as a workflow artifact."
+      - name: Upload as combined questions and answer key in the app, then run Gemini 2.5 Flash
+        env:
+          GAPGPT_API_KEY: ${{ secrets.Gapgpt_api_key }}
+          NOMREH_ADMIN_USERNAME: live-admin
+          NOMREH_ADMIN_PASSWORD: LiveTestAdmin123
+          NOMREH_TEACHER_USERNAME: live-teacher
+          NOMREH_TEACHER_PASSWORD: LiveTestTeacher123
+          NOMREH_LIVE_BASE_URL: http://127.0.0.1:3187
+        run: node scripts/gapgpt-gemini-flash-import-smoke.cjs --pdf "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
