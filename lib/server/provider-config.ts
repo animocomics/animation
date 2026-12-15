@@ -6,6 +6,25 @@ import { PROVIDER_TRAITS } from "./provider-traits";
 
 const PROVIDER_SECRET_PURPOSE = "nomreh-provider-v1";
 
+export class ProviderConfigError extends Error {
+  code = "provider-secret-unreadable";
+
+  constructor() {
+    super("کلید سرویس ذخیره‌شده با کلید رمزنگاری این سرور رمزگشایی نشد. درخواست به سرویس‌دهنده فرستاده نشد؛ مدیر سامانه باید کلید را دوباره در پنل وارد و ذخیره کند.");
+    this.name = "ProviderConfigError";
+  }
+}
+
+async function decryptProviderApiKey(payload: string): Promise<string> {
+  try {
+    const apiKey = await decryptSecret(payload, PROVIDER_SECRET_PURPOSE);
+    if (!apiKey) throw new Error("empty secret");
+    return apiKey;
+  } catch {
+    throw new ProviderConfigError();
+  }
+}
+
 interface ProviderRow {
   provider: ProviderId;
   model: string;
@@ -18,15 +37,29 @@ async function findProviderRow(): Promise<ProviderRow | undefined> {
   return (await import("./db")).getDb().prepare("SELECT * FROM provider_settings WHERE id = 1").get() as ProviderRow | undefined;
 }
 
+export async function getProviderEgressConfig(): Promise<KayaEgressConfig> {
+  const { getKayaEgress } = await import("./kaya-egress-store");
+  const status = await getKayaEgress();
+  return { bindAddress: status.bindAddress, host: status.host };
+}
+
 export async function getProviderStatus(includeKeyHint = false): Promise<ProviderPublicStatus> {
   const row = await findProviderRow();
   if (!row) return { configured: false, provider: "openai", model: DEFAULT_MODELS.openai, providerLabel: PROVIDER_LABELS.openai };
+  let readable = false;
+  try {
+    readable = Boolean(await decryptSecret(row.encrypted_api_key, PROVIDER_SECRET_PURPOSE));
+  } catch {
+    // A ciphertext row is not a working connection when this runtime cannot decrypt it.
+    // Keep the login/layout alive, but never tell teachers that the service is ready.
+    readable = false;
+  }
   return {
-    configured: Boolean(row.encrypted_api_key),
+    configured: readable,
     provider: row.provider,
     model: row.model,
     providerLabel: PROVIDER_LABELS[row.provider],
-    keyHint: includeKeyHint ? row.key_hint || undefined : undefined,
+    keyHint: includeKeyHint && readable ? row.key_hint || undefined : undefined,
     updatedAt: row.updated_at,
   };
 }
@@ -45,11 +78,9 @@ export async function getProviderConfigOrEmpty(): Promise<{
   egress: KayaEgressConfig;
 }> {
   const row = await findProviderRow();
-  const { getKayaEgress } = await import("./kaya-egress-store");
-  const egressStatus = await getKayaEgress();
-  const egress: KayaEgressConfig = { bindAddress: egressStatus.bindAddress, host: egressStatus.host };
+  const egress = await getProviderEgressConfig();
   if (!row?.encrypted_api_key) return { provider: null, model: "", apiKey: "", egress };
-  return { provider: row.provider, model: row.model, apiKey: await decryptSecret(row.encrypted_api_key, PROVIDER_SECRET_PURPOSE), egress };
+  return { provider: row.provider, model: row.model, apiKey: await decryptProviderApiKey(row.encrypted_api_key), egress };
 }
 
 export async function getProviderConfig(): Promise<{
@@ -63,10 +94,9 @@ export async function getProviderConfig(): Promise<{
   if (!row?.encrypted_api_key) throw new Error("اتصال هوش مصنوعی هنوز توسط مدیر سامانه پیکربندی نشده است.");
   // Read the egress setting on every call: it changes only when the operator
   // saves it, and a stale source address is exactly the failure it exists to fix.
-  const { getKayaEgress } = await import("./kaya-egress-store");
-  const egressStatus = await getKayaEgress();
-  const egress: KayaEgressConfig = { bindAddress: egressStatus.bindAddress, host: egressStatus.host };
-  return { provider: row.provider, model: row.model, apiKey: await decryptSecret(row.encrypted_api_key, PROVIDER_SECRET_PURPOSE), egress };
+  const egress = await getProviderEgressConfig();
+  const apiKey = await decryptProviderApiKey(row.encrypted_api_key);
+  return { provider: row.provider, model: row.model, apiKey, egress };
 }
 
 /**
@@ -100,17 +130,27 @@ export async function saveProviderConfig(input: { provider: ProviderId; model?: 
   if (!Object.keys(PROVIDER_TRAITS).includes(input.provider)) throw new Error("ارائه‌دهنده انتخاب‌شده معتبر نیست.");
   const previous = await findProviderRow();
   const providerChanged = previous && previous.provider !== input.provider;
-  const apiKey = input.apiKey?.trim() || (!providerChanged && previous ? await decryptSecret(previous.encrypted_api_key, PROVIDER_SECRET_PURPOSE) : "");
+  const apiKey = input.apiKey?.trim() || (!providerChanged && previous ? await decryptProviderApiKey(previous.encrypted_api_key) : "");
   if (!apiKey) throw new Error("کلید API را وارد کنید.");
   if (apiKey.length < 12) throw new Error("کلید API کوتاه‌تر از حد انتظار است.");
   const model = input.model?.trim() || DEFAULT_MODELS[input.provider];
   const hint = `•••• ${apiKey.slice(-4)}`;
-  const values = [input.provider, model, await encryptSecret(apiKey, PROVIDER_SECRET_PURPOSE), hint, new Date().toISOString(), userId];
+  const encryptedApiKey = await encryptSecret(apiKey, PROVIDER_SECRET_PURPOSE);
+  if (await decryptSecret(encryptedApiKey, PROVIDER_SECRET_PURPOSE) !== apiKey) {
+    throw new Error("کلید سرویس پس از رمزنگاری قابل بازیابی نبود؛ تنظیم قبلی دست‌نخورده ماند.");
+  }
+  const values = [input.provider, model, encryptedApiKey, hint, new Date().toISOString(), userId];
   const sql = `INSERT INTO provider_settings (id, provider, model, encrypted_api_key, key_hint, updated_at, updated_by)
     VALUES (1, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, model=excluded.model,
       encrypted_api_key=excluded.encrypted_api_key, key_hint=excluded.key_hint,
       updated_at=excluded.updated_at, updated_by=excluded.updated_by`;
   (await import("./db")).getDb().prepare(sql).run(...values);
+  // Verify the persisted row through the same read/decrypt path teachers use before
+  // reporting success. A ciphertext present in SQLite is not enough to be a connection.
+  const verified = await getProviderConfig();
+  if (verified.provider !== input.provider || verified.model !== model || verified.apiKey !== apiKey) {
+    throw new Error("تنظیم ذخیره شد، اما بازخوانی و رمزگشایی آن با مقدار آزموده‌شده تطابق نداشت؛ اتصال فعال اعلام نشد.");
+  }
   return getProviderStatus(true);
 }

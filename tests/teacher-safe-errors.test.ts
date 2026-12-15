@@ -32,6 +32,25 @@ test("network failures are marked retryable and credit problems are not", () => 
   assert.equal(teacherSafeError(Object.assign(new Error("اعتبار"), { status: 402 })).retryable, false);
 });
 
+test("a provider 400 is not falsely described as a missing global configuration", () => {
+  const rejected = teacherSafeError(Object.assign(new Error("Kaya AI درخواست را نپذیرفت (HTTP 400); image input is unsupported"), { status: 400 }));
+  assert.equal(rejected.code, "provider-request-rejected");
+  assert.equal(rejected.retryable, false);
+  assert.match(rejected.error, /درخواست خواندن این برگه را نپذیرفت/);
+  assert.doesNotMatch(rejected.error, /تنظیم سرویس هوش مصنوعی سامانه کامل نیست/);
+  assert.doesNotMatch(rejected.error, FORBIDDEN, "the safe explanation must not leak provider or HTTP details");
+});
+
+test("provider model-not-found and forbidden errors do not blame a saved key", () => {
+  const missing = teacherSafeError(Object.assign(new Error("این مدل برای حساب شما پیدا نشد"), { status: 400, reason: "model-not-found" }));
+  assert.equal(missing.code, "model-not-found");
+  assert.match(missing.error, /مدل انتخاب‌شده/);
+  const forbidden = teacherSafeError(Object.assign(new Error("OpenRouter requests refused (key is valid)"), { status: 400, reason: "forbidden" }));
+  assert.equal(forbidden.code, "provider-access-refused");
+  assert.match(forbidden.error, /درخواست خواندن این برگه را نپذیرفت/);
+  assert.doesNotMatch(forbidden.error, /دسترسی.*معتبر نیست/);
+});
+
 test("a PDF that could not be opened and a PDF a model refused are different sentences", () => {
   /*
    * Both used to produce "این فایل PDF در سامانه قابل تبدیل به تصویر نبود…" — and that sentence was
@@ -44,12 +63,12 @@ test("a PDF that could not be opened and a PDF a model refused are different sen
   assert.match(unreadable.error, /باز نشد/);
   assert.match(unreadable.error, /رمزدار/);
 
-  /* The provider refusing to take pages as images is a configuration fact, and the administrator is
-   * the only one who can act on it: the teacher gets the neutral greeting, not a sentence blaming
-   * their file. */
+  /* A provider refusal for raw PDF means conversion did not happen; it is not evidence that the
+   * API key or global provider configuration is missing. */
   const refused = teacherSafeError(new Error("مدل انتخاب‌شده PDF را نمی‌پذیرد؛ صفحه‌ها را به تصویر تبدیل کنید."));
   assert.equal(refused.code, "pdf-provider-needs-images");
-  assert.doesNotMatch(refused.error, /PDF|فایل/);
+  assert.match(refused.error, /PDF.*مستقیم نمی‌پذیرد/);
+  assert.match(refused.error, /ناقص‌بودن کلید نیست/);
 });
 
 test("a host that ran out of memory is not reported as the teacher's corrupt file", () => {

@@ -289,22 +289,23 @@ export function ApiConnection() {
     }
     setTestState(saveAfter ? "saving" : "testing"); setMessage("");
     try {
-      const response = await fetch("/api/provider/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider, model: selectedModel, apiKey: keyInput.trim() || undefined }) });
+      const response = await fetch("/api/provider/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, model: selectedModel, apiKey: keyInput.trim() || undefined, saveAfterTest: saveAfter }),
+      });
       const payload = await readJsonResponse<{ error?: string; message?: string }>(response, "آزمایش اتصال");
       if (!response.ok) {
-        const reason = payload.error || "بررسی اتصال ناموفق بود.";
-        throw new Error(saveAfter ? `${reason} کلید ذخیره نشد؛ تا موفق‌شدن آزمون، اتصال فعال نمی‌شود.` : reason);
+        const reason = payload.error || "آزمون مدل با تصویر ناموفق بود.";
+        throw new Error(saveAfter ? `${reason} تنظیم تازه با موفقیت تأیید و فعال نشد.` : reason);
       }
       if (saveAfter) {
-        const saved = await fetch("/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider, model: selectedModel, apiKey: keyInput.trim() || undefined }) });
-        const savedPayload = await readJsonResponse<{ error?: string }>(saved, "ذخیرهٔ اتصال");
-        if (!saved.ok) throw new Error(savedPayload.error || "ذخیرهٔ کلید ناموفق بود.");
         await refreshProviderStatus();
         setKeyInput("");
       }
       setTestState("success");
-      setMessage(saveAfter ? "اتصال تأیید و کلید رمزنگاری‌شده روی سرور ذخیره شد." : payload.message || "اتصال برقرار است.");
-      notify({ title: saveAfter ? "اتصال سامانه به‌روز شد" : "اتصال API برقرار شد", description: `${PROVIDERS[provider].label} · ${selectedModel}`, variant: "success" });
+      setMessage(payload.message || (saveAfter ? "مدل تصویر را خواند و تنظیم رمز‌شده از مسیر واقعی رمزگشایی شد." : "مدل تصویر آزمون را خواند؛ تنظیمی ذخیره نشد."));
+      notify({ title: saveAfter ? "اتصال سامانه به‌روز شد" : "آزمایش مدل موفق بود", description: `${PROVIDERS[provider].label} · ${selectedModel}`, variant: "success" });
     } catch (error) {
       setTestState("error");
       setMessage(error instanceof Error ? error.message : "ارتباط برقرار نشد.");
@@ -561,7 +562,7 @@ export function ApiConnection() {
         {testState === "error" && <span className="api-test-message error"><TriangleAlert size={15} />{message}</span>}
         {testState === "idle" && providerStatus.configured && <span className="api-test-message"><ShieldCheck size={15} />اتصال فعال سامانه: {providerStatus.providerLabel} · {providerStatus.model}</span>}
       </div>
-      <p className="form-hint api-save-explanation" dir="rtl" style={{ fontSize: 11, marginTop: 8 }}>«آزمایش اتصال» فقط کلید را می‌آزماید و آن را ذخیره نمی‌کند. فقط «آزمایش و ذخیرهٔ امن» پیکربندی را ثبت می‌کند؛ اگر آزمون ۵۰۲ بدهد، کلید ذخیره نمی‌شود و سامانه همچنان اتصال را پیکربندی‌نشده می‌بیند. متن قرمز زیر دکمه علت دقیق‌تری را نشان می‌دهد.</p>
+      <p className="form-hint api-save-explanation" dir="rtl" style={{ fontSize: 11, marginTop: 8 }}>«آزمایش اتصال» یک تصویر کوچک را با همین مدل و مسیر خواندن برگه می‌فرستد، اما چیزی ذخیره نمی‌کند. «آزمایش و ذخیرهٔ امن» فقط پس از خواندن درست همان تصویر، تنظیم را ذخیره و از مسیر واقعی معلم دوباره رمزگشایی می‌کند؛ اگر هر مرحله شکست بخورد، موفقیت اعلام نمی‌شود. هر آزمایش یک درخواست واقعی به سرویس‌دهنده است.</p>
       {(deepTest.steps.length > 0 || deepTest.error) && (
         <div className="diagnostics-block">
           {deepTest.error && <div className="api-test-message error"><TriangleAlert size={15} />{deepTest.error}</div>}

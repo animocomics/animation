@@ -48,7 +48,7 @@ export function textOnlyReason(model: string): string | null {
 /** True when a vision-capable model must be selected for this work. */
 export function taskNeedsVision(task: string | undefined, hasFiles: boolean): boolean {
   if (!hasFiles) return false;
-  return task === "grading" || task === "question-import" || task === "answer-key-import";
+  return task === "grading" || task === "question-import" || task === "answer-key-import" || task === "vision-test";
 }
 
 export function textOnlyMessage(model: string, reason: string): string {

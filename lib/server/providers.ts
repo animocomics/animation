@@ -30,7 +30,11 @@ export type ReadingReviewResult = {
   fixes: Array<{ from: string; to: string; confidence: "sure" | "unsure" | "it_is_a_word"; why?: string }>;
 };
 
-export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research" | "reading-review";
+export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research" | "reading-review" | "vision-test";
+
+export type VisionTestResult = { digit: string };
+
+const VISION_TEST_OUTPUT_TOKENS = 128;
 
 interface ProviderCallInput {
   provider: ProviderId;
@@ -43,7 +47,7 @@ interface ProviderCallInput {
   egress?: KayaEgressConfig;
 }
 
-interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult> {
+interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult> {
   result: T;
   usage: { inputTokens: number; outputTokens: number };
   /**
@@ -259,7 +263,16 @@ const readingReviewJsonSchema = {
   },
 };
 
+/** A tiny, structured probe used before an admin saves a model for page-reading. */
+const visionTestJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["digit"],
+  properties: { digit: { type: "string" } },
+};
+
 function schemaForTask(task?: ProviderTask) {
+  if (task === "vision-test") return visionTestJsonSchema;
   if (task === "reading-review") return readingReviewJsonSchema;
   if (task === "kb-research") return kbResearchJsonSchema;
   if (task === "question-import") return questionImportJsonSchema;
@@ -268,6 +281,7 @@ function schemaForTask(task?: ProviderTask) {
 }
 
 function outputNameForTask(task?: ProviderTask): string {
+  if (task === "vision-test") return "nomreh_vision_test";
   if (task === "reading-review") return "nomreh_reading_review";
   if (task === "kb-research") return "nomreh_kb_research";
   if (task === "question-import") return "nomreh_question_import";
@@ -658,12 +672,34 @@ function cleanJsonText(value: string): string {
   return trimmed;
 }
 
-function parseProviderResult(input: ProviderCallInput, value: string): ModelResult | QuestionImportResult | AnswerKeyImportResult {
+function normalizeVisionTestDigit(value: string): string {
+  return value.replace(/[۰-۹٠-٩]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    const ascii = code >= 0x06f0 ? code - 0x06f0 : code - 0x0660;
+    return String.fromCharCode(0x30 + ascii);
+  });
+}
+
+function parseProviderResult(input: ProviderCallInput, value: string): ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(cleanJsonText(value));
   } catch {
-    throw new ProviderError(isImportTask(input.task) ? "خروجی مدل JSON معتبر نبود؛ پیش‌نویس سؤال یا کلید ساخته نشد." : "خروجی مدل JSON معتبر نبود؛ لطفاً تصحیح این برگه را دوباره اجرا کنید.", 502);
+    const message = input.task === "vision-test"
+      ? "مدل در آزمون تصویر، پاسخ JSON معتبر برنگرداند."
+      : isImportTask(input.task)
+        ? "خروجی مدل JSON معتبر نبود؛ پیش‌نویس سؤال یا کلید ساخته نشد."
+        : "خروجی مدل JSON معتبر نبود؛ لطفاً تصحیح این برگه را دوباره اجرا کنید.";
+    throw new ProviderError(message, input.task === "vision-test" ? 400 : 502, input.task === "vision-test" ? "vision-probe-failed" : undefined);
+  }
+
+  if (input.task === "vision-test") {
+    const digit = (parsed as { digit?: unknown } | null)?.digit;
+    if (typeof digit !== "string" || !/^[0-9۰-۹٠-٩]?$/.test(digit)) {
+      throw new ProviderError("مدل در آزمون تصویر پاسخ ساختاریافتهٔ معتبری برنگرداند.", 400, "vision-probe-failed");
+    }
+    if (!digit) throw new ProviderError("مدل اعلام کرد تصویر را نمی‌بیند یا نمی‌تواند رقم را بخواند.", 400, "vision-probe-failed");
+    return { digit: normalizeVisionTestDigit(digit) };
   }
 
   if (input.task === "question-import") {
@@ -697,6 +733,9 @@ function parseProviderResult(input: ProviderCallInput, value: string): ModelResu
 }
 
 function systemInstructionsWithSchema(input: ProviderCallInput): string {
+  if (input.task === "vision-test") {
+    return `این یک آزمون کوتاه قابلیت تصویر است. فقط چیزی را که واقعاً در تصویر می‌بینی گزارش کن؛ اگر تصویر قابل دیدن نیست، حدس نزن و digit را خالی بگذار.\n- ساختار خروجی باید از این JSON Schema پیروی کند:\n${JSON.stringify(schemaForTask(input.task))}`;
+  }
   const instructions = input.task === "question-import" ? QUESTION_IMPORT_SYSTEM_INSTRUCTIONS : input.task === "answer-key-import" ? ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS : SYSTEM_INSTRUCTIONS;
   const schema = schemaForTask(input.task);
   return `${instructions}\n- ساختار خروجی باید از این JSON Schema پیروی کند:\n${JSON.stringify(schema)}`;
@@ -772,7 +811,7 @@ async function callOpenAI(input: ProviderCallInput): Promise<ProviderCallResult>
           schema: schemaForTask(input.task),
         },
       },
-      max_output_tokens: input.model.includes("gpt-4o") ? 16384 : 32768,
+      max_output_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.model.includes("gpt-4o") ? 16384 : 32768,
       ...(input.provider === "openai" ? { store: false } : {}),
     }),
   });
@@ -826,11 +865,11 @@ async function callZai(input: ProviderCallInput): Promise<ProviderCallResult> {
         { role: "user", content },
       ],
       response_format: { type: "json_object" },
-      thinking: { type: "enabled", clear_thinking: false },
-      reasoning_effort: "max",
+      thinking: input.task === "vision-test" ? { type: "enabled", clear_thinking: true } : { type: "enabled", clear_thinking: false },
+      reasoning_effort: input.task === "vision-test" ? "low" : "max",
       temperature: 1,
       top_p: 0.95,
-      max_tokens: 32768,
+      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : 32768,
       stream: false,
     }),
   });
@@ -876,7 +915,7 @@ async function callMiniMax(input: ProviderCallInput): Promise<ProviderCallResult
       thinking: { type: "adaptive" },
       ...(input.model.startsWith("MiniMax-M3.1") ? { reasoning_effort: "max" } : {}),
       reasoning_split: true,
-      max_completion_tokens: 32768,
+      max_completion_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : 32768,
       stream: false,
     }),
   });
@@ -908,8 +947,8 @@ async function callMistral(input: ProviderCallInput): Promise<ProviderCallResult
         { role: "user", content: chatContent(input, "string") },
       ],
       response_format: { type: "json_object" },
-      reasoning_effort: "high",
-      max_tokens: 32768,
+      reasoning_effort: input.task === "vision-test" ? "low" : "high",
+      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : 32768,
       stream: false,
     }),
   });
@@ -1062,7 +1101,7 @@ async function callOpenRouter(input: ProviderCallInput): Promise<ProviderCallRes
     // Two failures deserve another free model, not another manual attempt: the host being
     // busy (429 upstream) and the model thinking its whole budget away (empty-answer). Both
     // are properties of that one model, and a free alternative costs nothing.
-    const retryable = reason === "upstream-busy" || reason === "empty-answer";
+    const retryable = input.task !== "vision-test" && (reason === "upstream-busy" || reason === "empty-answer");
     if (!retryable || !isFreeModel(input.model)) throw error;
     const tried: string[] = [];
     for (const fallback of openRouterFallbacksFor(input.model)) {
@@ -1107,7 +1146,7 @@ function chatCompletionBody(input: ProviderCallInput, model: string) {
       { role: "user", content: chatContent(input, "object", "high") },
     ],
     response_format: { type: "json_object" },
-    max_tokens: maxOutputTokens(),
+    max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : maxOutputTokens(),
     temperature: 0.2,
     stream: false,
     // Free OpenRouter models are reasoning models, and their thinking is charged to the same
@@ -1142,7 +1181,7 @@ function plainChatCompletionBody(input: ProviderCallInput, model: string) {
       { role: "system", content: systemInstructionsWithSchema(input) },
       { role: "user", content: chatContent(input) },
     ],
-    max_tokens: Math.min(maxOutputTokens(), 8192),
+    max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : Math.min(maxOutputTokens(), 8192),
     stream: false,
   };
 }
@@ -1379,8 +1418,8 @@ async function callInkling(input: ProviderCallInput): Promise<ProviderCallResult
       model: input.model,
       system: systemInstructionsWithSchema(input),
       messages: [{ role: "user", content }],
-      output_config: { effort: "high" },
-      max_tokens: 32768,
+      output_config: { effort: input.task === "vision-test" ? "low" : "high" },
+      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : 32768,
     }),
   });
   const payload = await responseJson(response, PROVIDER_LABELS.inkling);
@@ -1471,7 +1510,7 @@ async function callGemini(input: ProviderCallInput): Promise<ProviderCallResult>
           // as "slow" without any gain in accuracy.
           ...(geminiThinkingConfig(input.model) ? { thinkingConfig: geminiThinkingConfig(input.model) } : {}),
           ...(geminiMediaResolution(input.model) ? { mediaResolution: { level: geminiMediaResolution(input.model) } } : {}),
-          maxOutputTokens: 32768,
+          maxOutputTokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : 32768,
           temperature: 0.1,
         },
       }),
@@ -1513,8 +1552,9 @@ export function callProvider(input: ProviderCallInput & { task: "reading-review"
 export function callProvider(input: ProviderCallInput & { task: "kb-research" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "question-import" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "answer-key-import" }): Promise<ProviderCallResult<AnswerKeyImportResult>>;
+export function callProvider(input: ProviderCallInput & { task: "vision-test" }): Promise<ProviderCallResult<VisionTestResult>>;
 export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult>>;
-export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult | ReadingReviewResult>> {
+export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult | ReadingReviewResult | VisionTestResult>> {
   // Stop before the wire when the selected model provably cannot see.
   // A text-only model given page images either refuses or ignores them and invents a
   // draft; both look like a broken importer and both are billed. Naming the model
@@ -1532,6 +1572,29 @@ export function callProvider(input: ProviderCallInput): Promise<ProviderCallResu
   if (input.provider === "gapgpt") return callGapGpt(input);
   if (input.provider === "openrouter") return callOpenRouter(input);
   return callOpenAI(input);
+}
+
+/**
+ * Exercise the exact provider path used for imports with one tiny image. The supplied
+ * credentials are not enough: a model-list endpoint or a text-only chat can succeed
+ * while every teacher request carrying a page image is rejected.
+ */
+export async function testProviderVisionCapability(input: Omit<ProviderCallInput, "task" | "prompt">): Promise<void> {
+  if (input.files.length !== 1 || input.files[0]?.type !== "image/png") {
+    throw new Error("Vision capability test requires one PNG image");
+  }
+  const { result } = await callProvider({
+    ...input,
+    task: "vision-test",
+    prompt: "Read the single large digit in the attached image. Return JSON with only one field named digit and the digit you actually see. If you cannot see the image, do not guess.",
+  });
+  if (result.digit !== "7") {
+    throw new ProviderError(
+      `مدل انتخاب‌شده رقم ۷ روی تصویر آزمون را نخواند (رقم خوانده‌شده: ${result.digit}).`,
+      400,
+      "vision-probe-mismatch",
+    );
+  }
 }
 
 /**

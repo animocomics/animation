@@ -164,7 +164,10 @@ test("socket failures surface the real error code instead of a generic sentence"
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(root, file), "utf8");
-    if (file.endsWith("provider/route.ts")) continue;
+    if (file === "app/api/provider/test/route.ts") {
+      assert.match(source, /ProviderNetworkError/, "the provider test must preserve the transport-layer diagnosis");
+      continue;
+    }
     const mentionsCode = /cause\?\.code|\.code\s*\|\||code\s*=\s*value/.test(source);
     assert.ok(mentionsCode, `${file} must read the socket error code`);
   }

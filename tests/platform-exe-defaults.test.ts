@@ -40,7 +40,7 @@ test("the next Windows EXE seeds the same three account names and roles as the s
 
 test("admin test-only and failed-save actions explain why the app remains unconfigured", () => {
   const source = read("components/api-connection.tsx");
-  assert.match(source, /«آزمایش اتصال» فقط کلید را می‌آزماید و آن را ذخیره نمی‌کند/);
-  assert.match(source, /کلید ذخیره نشد؛ تا موفق‌شدن آزمون، اتصال فعال نمی‌شود/);
+  assert.match(source, /«آزمایش اتصال» یک تصویر کوچک را با همین مدل و مسیر خواندن برگه می‌فرستد، اما چیزی ذخیره نمی‌کند/);
+  assert.match(source, /تنظیم تازه با موفقیت تأیید و فعال نشد/);
   assert.match(source, /«آزمایش و ذخیرهٔ امن»/);
 });

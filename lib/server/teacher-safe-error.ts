@@ -17,10 +17,11 @@ export interface TeacherSafeError {
 }
 
 const OUTAGE = "سرویس هوش مصنوعی موقتاً در دسترس نیست. برگه شما ذخیره شده است؛ چند دقیقهٔ دیگر دوباره تلاش کنید.";
-const GREETING = "تنظیم سرویس هوش مصنوعی سامانه کامل نیست. به مدیر سامانه اطلاع دهید.";
 const CREDIT = "سهمیهٔ سرویس هوش مصنوعی سامانه به پایان رسیده است. به مدیر سامانه اطلاع دهید.";
 const BUSY = "سرویس هوش مصنوعی شلوغ است. چند لحظهٔ دیگر دوباره تلاش کنید.";
 const AUTH = "دسترسی سرویس هوش مصنوعی سامانه معتبر نیست. به مدیر سامانه اطلاع دهید.";
+const MODEL_NOT_FOUND = "مدل انتخاب‌شده برای حساب سرویس پیدا نشد. مدیر سامانه باید مدل را از فهرست همین حساب دوباره انتخاب کند؛ اتصال کلید می‌تواند برقرار باشد ولی این مدل در دسترس نباشد.";
+const PROVIDER_REJECTED = "سرویس هوش مصنوعی پاسخ می‌دهد، اما درخواست خواندن این برگه را نپذیرفت؛ این خطا به‌تنهایی به معنی ناقص‌بودن تنظیم یا نامعتبر بودن کلید نیست. علت می‌تواند پشتیبانی‌نکردن مدل از تصویر، قالب یا اندازهٔ درخواست، یا محدودیت خود سرویس باشد. مدیر سامانه باید مدل و خطای اخیر را بررسی کند؛ ارسال دوبارهٔ همان درخواست بدون تغییر احتمالاً کمکی نمی‌کند.";
 
 function codeOf(error: unknown): string {
   const value = error as { code?: string; cause?: { code?: string }; status?: number; name?: string } | undefined;
@@ -63,12 +64,20 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
       return { error: "سرور در این لحظه حافظهٔ کافی برای تبدیل این برگه نداشت. فایل شما سالم است؛ چند لحظهٔ دیگر دوباره تلاش کنید یا برگه را به دسته‌های کوچک‌تر تقسیم کنید.", retryable: true, code: "pdf-host-memory" };
     }
     if (/کامل نصب نشده|مدیر سامانه/.test(plain)) {
-      return { error: GREETING, retryable: false, code: "pdf-runtime-incomplete" };
+      return {
+        error: "سامانه نتوانست PDF را برای خواندن آماده کند؛ این خطا از تنظیم کلید سرویس نیست. فایل را به تصویر صفحه تبدیل و دوباره بارگذاری کنید یا مدیر سامانه پشتیبانی PDF را بررسی کند.",
+        retryable: false,
+        code: "pdf-runtime-incomplete",
+      };
     }
     if (/رمزدار|خراب|غیراستاندارد|انجام نشد/.test(plain)) {
       return { error: "این فایل PDF در سامانه باز نشد؛ ممکن است رمزدار یا خراب باشد. نسخهٔ سالم را دوباره بارگذاری کنید یا همان برگه را عکس بگیرید.", retryable: false, code: "pdf-unreadable" };
     }
-    return { error: GREETING, retryable: false, code: "pdf-provider-needs-images" };
+    return {
+      error: "سرویس انتخاب‌شده PDF را مستقیم نمی‌پذیرد؛ سامانه باید صفحه‌ها را پیش از ارسال به تصویر تبدیل کند. این پیام به معنی ناقص‌بودن کلید نیست؛ مدیر سامانه مسیر تبدیل PDF و مدل را بررسی کند.",
+      retryable: false,
+      code: "pdf-provider-needs-images",
+    };
   }
 
   if (NETWORK_CODES.test(code) || /برقرار نشد|timeout|فتیله|ارتباط/.test(message)) {
@@ -102,17 +111,31 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
       code: "vision-required",
     };
   }
-  if (code === "HTTP_402" || /اعتبار/.test(message)) return { error: CREDIT, retryable: false, code: "credit" };
-  if (code === "HTTP_401" || code === "HTTP_403" || /کلید/.test(message)) return { error: AUTH, retryable: false, code: "auth" };
+  if (reason === "model-not-found" || code === "HTTP_404" || /مدل[^.]{0,80}(?:پیدا نشد|نشناخت)/.test(plain)) {
+    return { error: MODEL_NOT_FOUND, retryable: false, code: "model-not-found" };
+  }
+  if (reason === "forbidden") {
+    return { error: PROVIDER_REJECTED, retryable: false, code: "provider-access-refused" };
+  }
+  if (code === "HTTP_402" || reason === "credit" || /اعتبار/.test(message)) return { error: CREDIT, retryable: false, code: "credit" };
+  if (reason === "auth" || code === "HTTP_401" || code === "HTTP_403" || /کلید/.test(message)) {
+    return { error: AUTH, retryable: false, code: "auth" };
+  }
   if (code === "HTTP_429" || /سقف درخواست/.test(message)) return { error: BUSY, retryable: true, code: "busy" };
-  if (code.startsWith("HTTP_4") || code === "HTTP_400" || code === "HTTP_404") {
-    return { error: GREETING, retryable: false, code: code };
+  if (code === "HTTP_413" || /حجم فایل برای سرویس‌دهنده زیاد است/.test(message)) {
+    return { error: "سرویس‌دهنده اندازهٔ درخواست تصویر را نپذیرفت. فایل یا وضوح تصویر را کمتر کنید؛ مدیر سامانه هم سقف درخواست مدل را بررسی کند.", retryable: false, code: "provider-payload-too-large" };
+  }
+  if (reason === "bad-request" || code === "HTTP_400" || code === "HTTP_422" || /درخواست را نپذیرفت/.test(plain)) {
+    return { error: PROVIDER_REJECTED, retryable: false, code: "provider-request-rejected" };
+  }
+  if (code.startsWith("HTTP_4")) {
+    return { error: PROVIDER_REJECTED, retryable: false, code: "provider-request-rejected" };
   }
   if (code.startsWith("HTTP_5") || /HTTP 5\d\d/.test(message)) return { error: OUTAGE, retryable: true, code: code };
 
   // Anything else that smells like a provider or transport failure.
   if (/Kaya|Gemini|DeepSeek|OpenAI|Z\.AI|MiniMax|Inkling|Mistral|مدل /.test(message)) {
-    return { error: GREETING, retryable: false, code: code || "provider" };
+    return { error: PROVIDER_REJECTED, retryable: false, code: "provider-request-rejected" };
   }
 
   /*

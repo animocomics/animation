@@ -83,7 +83,8 @@ test("every surface that must know about OpenRouter actually does", async () => 
     ["lib/server/providers.ts", /input\.provider === "openrouter"\) return callOpenRouter\(input\)/],
     ["lib/server/providers.ts", /openrouterBaseUrl\("|export function openrouterBaseUrl/],
     ["lib/server/provider-models.ts", /openrouter: \(egress\) => `\$\{openrouterBaseUrl\(egress\)\}\/models`/],
-    ["app/api/provider/test/route.ts", /openrouterBaseUrl\(stored\.egress\)/],
+    ["app/api/provider/test/route.ts", /testProviderVisionCapability/],
+    ["app/api/provider/test/route.ts", /egress,/],
     ["app/api/provider/models/route.ts", /provider === "openrouter"/],
     ["app/api/admin/network-diagnostics/route.ts", /openrouter\.ai\/api\/v1\/models/],
   ];
@@ -160,25 +161,27 @@ test("a free model's limits are named as the model's, not the key's", async () =
   assert.match(credit.message, /برداشته شده|رایگان/, "a free model that suddenly wants credit must be explained");
 });
 
-test("the connection test and the sheet read the same refusal table", async () => {
+test("the connection test exercises the same provider call path as a teacher image request", async () => {
   const fs = await import("node:fs");
   const models = fs.readFileSync(path.join(root, "lib", "server", "provider-models.ts"), "utf8");
   const providers = fs.readFileSync(path.join(root, "lib", "server", "providers.ts"), "utf8");
-  assert.match(models, /providerHttpRefusal\("openrouter", response\.status, rawMessage, model\)/, "the test button must use the shared table with the model");
+  assert.match(models, /providerHttpRefusal\("openrouter", response\.status, rawMessage, model\)/, "model discovery must use the shared refusal table");
   assert.match(providers, /providerHttpRefusal\("openrouter", status, openRouterDetail \|\| detail \|\| safe, model\)/, "the sheet path must use it with the model and the real cause");
-  const testRoute = fs.readFileSync(path.join(root, "app", "api", "provider", "test", "route.ts"), "utf8");
-  assert.match(testRoute, /providerResponseError\(response, input\.provider, apiKey, input\.model\)/, "the test route must pass the model so a free-tier cap is named");
+  const route = fs.readFileSync(path.join(root, "app", "api", "provider", "test", "route.ts"), "utf8");
+  assert.match(route, /testProviderVisionCapability/, "admin test must use the provider call path, not a text-only ping");
+  assert.match(providers, /task: "vision-test"/, "the probe must carry its dedicated small JSON task");
 });
 
-test("the connection test sends a picture, so a blind model cannot pass it", async () => {
+test("the connection test sends a real PNG and checks that the model read its digit", async () => {
   const fs = await import("node:fs");
   const route = fs.readFileSync(path.join(root, "app", "api", "provider", "test", "route.ts"), "utf8");
+  const providers = fs.readFileSync(path.join(root, "lib", "server", "providers.ts"), "utf8");
   assert.match(route, /VISION_TEST_IMAGE/, "the test must include an image");
-  assert.match(route, /image_url/, "it must use the multimodal content shape");
-  assert.match(route, /!\s*\/7\|هفت\/\.test\(text\)/, "the answer must be checked, not just the status");
+  assert.match(route, /saveAfterTest/, "saving must be part of the verified test flow");
+  assert.match(providers, /result\.digit !== "7"/, "the answer must be checked, not just the HTTP status");
   // The embedded PNG must be a real PNG: an invented base64 string is a decoder crash
   // waiting to happen (it was one), so the signature is asserted on the decoded bytes.
-  const match = route.match(/data:image\/png;base64,([A-Za-z0-9+/=]+)/);
+  const match = route.match(/const VISION_TEST_IMAGE = "([A-Za-z0-9+/=]+)"/);
   assert.ok(match, "a base64 PNG must be embedded");
   const bytes = Buffer.from(match[1], "base64");
   assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "the embedded image must be a real PNG");
@@ -303,7 +306,8 @@ test("reading, the model list and the connection test share one Gemini host", as
   const testRoute = readFileSync(new URL("../app/api/provider/test/route.ts", import.meta.url), "utf8");
   assert.match(providers, /export function geminiBaseUrl/, "one owner for the Gemini host");
   assert.match(models, /gemini: \(\) => `\$\{geminiBaseUrl\(\)\}/, "discovery must use the shared host");
-  assert.match(testRoute, /geminiBaseUrl\(\)/, "the test button must use the shared host");
+  assert.match(testRoute, /testProviderVisionCapability/, "the test button must use the same provider call as teachers");
+  assert.match(providers, /\$\{geminiBaseUrl\(\)\}\/v1beta\/models/, "the shared call path must use the same Gemini host");
   const googleLiteral = /generativelanguage\.googleapis\.com/g;
   assert.equal((models.match(googleLiteral) || []).length, 1, "only the fallback URL may name the host directly");
 });
