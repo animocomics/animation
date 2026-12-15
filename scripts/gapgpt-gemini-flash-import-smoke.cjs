@@ -250,7 +250,7 @@ async function main() {
       NOMREH_OUTBOUND_WINDOW_LIMIT: "100000",
       PORT: new URL(BASE_URL).port || "3187",
     });
-    server = spawn(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "dev", "-H", "0.0.0.0", "-p", appEnv.PORT], {
+    server = spawn(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "dev", "--webpack", "-H", "0.0.0.0", "-p", appEnv.PORT], {
       cwd: ROOT,
       env: appEnv,
       stdio: "ignore",
@@ -303,9 +303,9 @@ async function main() {
     page.on("response", (response) => {
       let pathname = "unknown";
       try { pathname = new URL(response.url()).pathname; } catch { /* Keep only a safe path label. */ }
-      if (!pathname.startsWith("/api/") || response.ok()) return;
+      if ((!pathname.startsWith("/api/") && !pathname.startsWith("/_next/")) || response.ok()) return;
       if (!Array.isArray(report.browserHttpErrors)) report.browserHttpErrors = [];
-      if (report.browserHttpErrors.length < 5) report.browserHttpErrors.push(`${pathname}: HTTP ${response.status()}`);
+      if (report.browserHttpErrors.length < 8) report.browserHttpErrors.push(`${pathname}: HTTP ${response.status()}`);
     });
     await page.goto(`${BASE_URL}/login?next=%2Fgrading`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
