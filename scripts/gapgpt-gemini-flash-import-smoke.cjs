@@ -126,7 +126,8 @@ function appendSummary(report) {
   if (report.uiState) lines.push(`- Grading UI state: ${redact(JSON.stringify(report.uiState))}`);
   if (report.browserErrors?.length) lines.push(`- Browser runtime errors: ${report.browserErrors.map(redact).join("; ")}`);
   if (report.browserNetworkErrors?.length) lines.push(`- Browser request failures: ${report.browserNetworkErrors.map(redact).join("; ")}`);
-  if (report.browserHttpErrors?.length) lines.push(`- Browser API responses: ${report.browserHttpErrors.map(redact).join("; ")}`);
+  if (report.browserHttpErrors?.length) lines.push(`- Browser/API HTTP errors: ${report.browserHttpErrors.map(redact).join("; ")}`);
+  if (report.gradingWorkspaceResponses?.length) lines.push(`- Grading workspace reads: ${report.gradingWorkspaceResponses.map(redact).join("; ")}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -250,7 +251,7 @@ async function main() {
       NOMREH_OUTBOUND_WINDOW_LIMIT: "100000",
       PORT: new URL(BASE_URL).port || "3187",
     });
-    server = spawn(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "dev", "--webpack", "-H", "0.0.0.0", "-p", appEnv.PORT], {
+    server = spawn(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "dev", "-H", "0.0.0.0", "-p", appEnv.PORT], {
       cwd: ROOT,
       env: appEnv,
       stdio: "ignore",
@@ -303,7 +304,11 @@ async function main() {
     page.on("response", (response) => {
       let pathname = "unknown";
       try { pathname = new URL(response.url()).pathname; } catch { /* Keep only a safe path label. */ }
-      if ((!pathname.startsWith("/api/") && !pathname.startsWith("/_next/")) || response.ok()) return;
+      if (report.stage === "opening step 2 of the real question-and-answer-key upload UI" && pathname === "/api/workspace") {
+        if (!Array.isArray(report.gradingWorkspaceResponses)) report.gradingWorkspaceResponses = [];
+        if (report.gradingWorkspaceResponses.length < 5) report.gradingWorkspaceResponses.push(`HTTP ${response.status()}`);
+      }
+      if ((!pathname.startsWith("/api/") && !pathname.startsWith("/_next/")) || response.status() < 400) return;
       if (!Array.isArray(report.browserHttpErrors)) report.browserHttpErrors = [];
       if (report.browserHttpErrors.length < 8) report.browserHttpErrors.push(`${pathname}: HTTP ${response.status()}`);
     });
