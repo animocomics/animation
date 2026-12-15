@@ -121,7 +121,7 @@ function appendSummary(report) {
   ];
   if (report.stage) lines.push(`- Stage: ${redact(report.stage)}`);
   if (report.loginTransport) lines.push(`- Teacher login transport: ${report.loginTransport}`);
-  if (report.teacherLoginHttpStatus !== undefined) lines.push(`- Teacher login response: HTTP ${report.teacherLoginHttpStatus}; role=${redact(report.teacherLoginResponseRole || "missing")}`);
+  if (report.teacherLoginHttpStatus !== undefined) lines.push(`- Teacher login response: HTTP ${report.teacherLoginHttpStatus}; content-type=${redact(report.teacherLoginContentType || "missing")}`);
   if (report.sessionCookie !== undefined) lines.push(`- Browser session cookie: ${redact(JSON.stringify(report.sessionCookie))}`);
   if (report.currentUserHttpStatus !== undefined) lines.push(`- Session check: HTTP ${report.currentUserHttpStatus}; role=${redact(report.currentUserRole || "missing")}`);
   if (report.seededExamPersisted !== undefined) lines.push(`- Disposable exam persisted: ${report.seededExamPersisted ? "yes" : "no"}`);
@@ -330,19 +330,18 @@ async function main() {
     ]);
     const loginPath = new URL(teacherLogin.url()).pathname;
     report.teacherLoginHttpStatus = teacherLogin.status();
+    report.teacherLoginContentType = teacherLogin.headers()["content-type"]?.split(";")[0] || "missing";
     if (loginPath === "/api/auth/login") {
-      // When the React form has hydrated, it submits through the JSON endpoint.
+      // When the React form has hydrated, it submits through the JSON endpoint. Let the
+      // app consume its own response body and verify the resulting session after navigation;
+      // reading the same body here can race the form's full-page redirect in Chromium.
       report.loginTransport = "React-enhanced form (JSON)";
-      const teacherPayload = await responseJson(teacherLogin, "Teacher login through the app UI");
-      report.teacherLoginResponseRole = teacherPayload.user?.role || "missing";
-      assert.equal(teacherPayload.user?.role, "teacher", "the upload must run as a teacher, like the real workspace flow");
     } else {
       // Before hydration (or with JavaScript unavailable), the same visible form
       // submits natively to the no-JavaScript route and receives a session cookie.
       report.loginTransport = "native HTML form (POST/redirect)";
       assert.equal(teacherLogin.status(), 303, "the visible form should receive the app's redirect after login");
       assert.equal(teacherLogin.headers().location, "/grading", "the form must redirect the teacher to the grading workspace");
-      report.teacherLoginResponseRole = "verified by redirect and session check";
     }
     await page.waitForURL((url) => url.pathname === "/grading", { timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded", { timeout: 60_000 });
