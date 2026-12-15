@@ -91,6 +91,7 @@ function appendSummary(report) {
     `- Result: **${report.status || "not run"}**`,
   ];
   if (report.stage) lines.push(`- Stage: ${redact(report.stage)}`);
+  if (report.loginTransport) lines.push(`- Teacher login transport: ${report.loginTransport}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -252,12 +253,30 @@ async function main() {
     await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
     await page.getByLabel("رمز عبور", { exact: true }).fill(TEACHER_PASSWORD);
     const [teacherLogin] = await Promise.all([
-      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST", { timeout: 30_000 }),
+      page.waitForResponse((response) => {
+        const request = response.request();
+        const pathname = new URL(response.url()).pathname;
+        return request.method() === "POST" && (pathname === "/api/auth/login" || pathname === "/api/auth/login/form");
+      }, { timeout: 30_000 }),
       page.getByRole("button", { name: "ورود به فضای کاری" }).click(),
     ]);
-    const teacherPayload = await responseJson(teacherLogin, "Teacher login through the app UI");
-    assert.equal(teacherPayload.user?.role, "teacher", "the upload must run as a teacher, like the real workspace flow");
+    const loginPath = new URL(teacherLogin.url()).pathname;
+    if (loginPath === "/api/auth/login") {
+      // When the React form has hydrated, it submits through the JSON endpoint.
+      report.loginTransport = "React-enhanced form (JSON)";
+      const teacherPayload = await responseJson(teacherLogin, "Teacher login through the app UI");
+      assert.equal(teacherPayload.user?.role, "teacher", "the upload must run as a teacher, like the real workspace flow");
+    } else {
+      // Before hydration (or with JavaScript unavailable), the same visible form
+      // submits natively to the no-JavaScript route and receives a session cookie.
+      report.loginTransport = "native HTML form (POST/redirect)";
+      assert.equal(teacherLogin.status(), 303, "the visible form should receive the app's redirect after login");
+      assert.equal(teacherLogin.headers().location, "/grading", "the form must redirect the teacher to the grading workspace");
+    }
     await page.waitForURL((url) => url.pathname === "/grading", { timeout: 60_000 });
+    const currentUserResult = await browserApi(page, "/api/auth/me");
+    if (!currentUserResult.ok) throw new Error(`Checking the teacher session after login failed (HTTP ${currentUserResult.status}).`);
+    assert.equal(currentUserResult.payload.user?.role, "teacher", "the upload must use a teacher session, like the real workspace flow");
     await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
     await page.waitForFunction(async () => {
       try {
