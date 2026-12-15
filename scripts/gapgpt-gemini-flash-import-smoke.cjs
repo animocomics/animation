@@ -31,6 +31,9 @@ const JOB_TIMEOUT_MS = 12 * 60_000;
 function redact(value) {
   let text = String(value ?? "");
   if (API_KEY) text = text.split(API_KEY).join("[API KEY REDACTED]");
+  for (const secret of [ADMIN_PASSWORD, TEACHER_PASSWORD]) {
+    if (secret) text = text.split(secret).join("[LOGIN SECRET REDACTED]");
+  }
   return text
     .replace(/sk-[A-Za-z0-9_-]{6,}/g, "[API KEY REDACTED]")
     .replace(/AIza[A-Za-z0-9_-]{10,}/g, "[API KEY REDACTED]")
@@ -84,11 +87,17 @@ async function browserUiState(page) {
   try {
     return await page.evaluate(() => {
       const text = (selector) => document.querySelector(selector)?.textContent?.trim().slice(0, 120) || "";
+      const bodyText = document.body?.innerText || "";
       return {
         path: window.location.pathname,
+        readyState: document.readyState,
         activeStep: text(".wizard-step.active strong"),
         examTitle: text(".wizard-heading h2"),
+        gradingRootMounted: Boolean(document.querySelector(".grading-wizard-page")),
         importerMounted: Boolean(document.querySelector(".question-source-importer")),
+        suspenseFallbackVisible: bodyText.includes("در حال آماده‌سازی فضای تصحیح"),
+        loginFormVisible: Boolean(document.querySelector(".login-form")),
+        nextScriptCount: document.querySelectorAll('script[src*="/_next/"]').length,
         serviceConnected: Boolean(document.querySelector(".connection-pill.connected")),
       };
     });
@@ -113,6 +122,7 @@ function appendSummary(report) {
   if (report.seededExamPersisted !== undefined) lines.push(`- Disposable exam persisted: ${report.seededExamPersisted ? "yes" : "no"}`);
   if (report.uiState) lines.push(`- Grading UI state: ${redact(JSON.stringify(report.uiState))}`);
   if (report.browserErrors?.length) lines.push(`- Browser runtime errors: ${report.browserErrors.map(redact).join("; ")}`);
+  if (report.browserNetworkErrors?.length) lines.push(`- Browser request failures: ${report.browserNetworkErrors.map(redact).join("; ")}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -274,6 +284,18 @@ async function main() {
       if (!Array.isArray(report.browserErrors)) report.browserErrors = [];
       if (report.browserErrors.length < 5) report.browserErrors.push(error.message);
     });
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      if (!Array.isArray(report.browserErrors)) report.browserErrors = [];
+      if (report.browserErrors.length < 5) report.browserErrors.push(message.text());
+    });
+    page.on("requestfailed", (request) => {
+      let pathname = "unknown";
+      try { pathname = new URL(request.url()).pathname; } catch { /* Keep only a safe path label. */ }
+      if (!pathname.startsWith("/_next/") && !pathname.startsWith("/api/")) return;
+      if (!Array.isArray(report.browserNetworkErrors)) report.browserNetworkErrors = [];
+      if (report.browserNetworkErrors.length < 5) report.browserNetworkErrors.push(`${pathname}: ${request.failure()?.errorText || "request failed"}`);
+    });
     await page.goto(`${BASE_URL}/login?next=%2Fgrading`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
     await page.getByLabel("رمز عبور", { exact: true }).fill(TEACHER_PASSWORD);
@@ -299,6 +321,7 @@ async function main() {
       assert.equal(teacherLogin.headers().location, "/grading", "the form must redirect the teacher to the grading workspace");
     }
     await page.waitForURL((url) => url.pathname === "/grading", { timeout: 60_000 });
+    await page.waitForLoadState("domcontentloaded", { timeout: 60_000 });
     const currentUserResult = await browserApi(page, "/api/auth/me");
     if (!currentUserResult.ok) throw new Error(`Checking the teacher session after login failed (HTTP ${currentUserResult.status}).`);
     assert.equal(currentUserResult.payload.user?.role, "teacher", "the upload must use a teacher session, like the real workspace flow");
@@ -361,7 +384,7 @@ async function main() {
     assert.equal(report.seededExamPersisted, true, "the temporary exam must be present in the teacher's saved workspace before opening the UI");
 
     report.stage = "opening step 2 of the real question-and-answer-key upload UI";
-    await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "networkidle", timeout: 120_000 });
     await page.locator(".grading-wizard-page").waitFor({ state: "visible", timeout: 60_000 });
     await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
     await page.waitForFunction((examTitle) => {
