@@ -12,6 +12,7 @@ name: Live GapGPT Gemini 2.5 Flash import test
 
 permissions:
   contents: read
+  checks: write
 
 concurrency:
   group: gapgpt-gemini-flash-import-smoke
@@ -62,4 +63,33 @@ jobs:
           NOMREH_TEACHER_USERNAME: live-teacher
           NOMREH_TEACHER_PASSWORD: LiveTestTeacher123
           NOMREH_LIVE_BASE_URL: http://127.0.0.1:3187
+          NOMREH_LIVE_REPORT_PATH: ${{ runner.temp }}/gapgpt-live-import.md
         run: node scripts/gapgpt-gemini-flash-import-smoke.cjs --pdf "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
+      - name: Publish the redacted result to the check run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_PATH: ${{ runner.temp }}/gapgpt-live-import.md
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$REPORT_PATH" ]; then
+            printf 'The live test did not produce a report; no diagnostic content is available.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          check_id=$(gh api "repos/$GH_REPOSITORY/commits/$GH_SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "live-import")] | max_by(.started_at).id' 2>/dev/null || true)
+          if [ -z "$check_id" ]; then
+            echo "A redacted report was written to the job summary; no matching check run was found."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["REPORT_PATH"]).read_text()
+          Path(os.path.join(os.environ["RUNNER_TEMP"], "gapgpt-check-output.json")).write_text(json.dumps({
+              "output": {"title": "Live GapGPT Gemini 2.5 Flash import result", "summary": report}
+          }))
+          PY
+          gh api --method PATCH "repos/$GH_REPOSITORY/check-runs/$check_id" --input "$RUNNER_TEMP/gapgpt-check-output.json" >/dev/null
+          echo "Published only the redacted report to the check run."

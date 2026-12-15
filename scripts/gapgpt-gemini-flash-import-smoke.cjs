@@ -64,6 +64,21 @@ async function responseJson(response, label) {
   return payload;
 }
 
+async function browserApi(page, url, { method = "GET", body } = {}) {
+  return page.evaluate(async ({ url, method, body }) => {
+    const response = await fetch(url, {
+      method,
+      cache: "no-store",
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    return {
+      ok: response.ok,
+      status: response.status,
+      payload: await response.json().catch(() => ({})),
+    };
+  }, { url, method, body });
+}
+
 function appendSummary(report) {
   const lines = [
     "## Live app test — GapGPT / Gemini 2.5 Flash",
@@ -75,6 +90,7 @@ function appendSummary(report) {
     "- App path: step 2 → “سؤال و کلید در یک فایل” → combined source → “ساخت پیش‌نویس سؤال و کلید”",
     `- Result: **${report.status || "not run"}**`,
   ];
+  if (report.stage) lines.push(`- Stage: ${redact(report.stage)}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -85,6 +101,7 @@ function appendSummary(report) {
   const text = `${lines.join("\n")}\n`;
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+  if (process.env.NOMREH_LIVE_REPORT_PATH) appendFileSync(process.env.NOMREH_LIVE_REPORT_PATH, `${text}\n`);
 }
 
 async function waitForServer(server) {
@@ -167,18 +184,22 @@ async function main() {
   let server;
   let adminContext;
   let teacherContext;
+  let page;
   let dataDir;
 
   try {
+    report.stage = "checking the configured Actions secret";
     if (!API_KEY) {
       report.status = "blocked — missing secret";
       throw new Error("The GitHub Actions secret Gapgpt_api_key was not provided as GAPGPT_API_KEY; no provider request was made.");
     }
     if (API_KEY.length < 12) throw new Error("The configured API key is shorter than the app's minimum accepted length; no provider request was made.");
+    report.stage = "validating the requested PDF";
     const pdfPath = parsePdfArgument();
     report.pdfSha256 = createHash("sha256").update(readFileSync(pdfPath)).digest("hex");
     dataDir = mkdtempSync(path.join(os.tmpdir(), "nomreh-gapgpt-live-"));
 
+    report.stage = "starting the isolated Nomreh app";
     const appEnv = { ...process.env };
     // The web process only needs the encrypted key saved through /api/provider; do not
     // inherit the Actions secret into its environment or child process.
@@ -201,10 +222,12 @@ async function main() {
     // Do not stream or print server output: the redacted job poll is the diagnostic source.
     await waitForServer(server);
 
+    report.stage = "opening the headless browser";
     browser = await chromium.launch({ headless: true });
     adminContext = await browser.newContext();
     teacherContext = await browser.newContext();
 
+    report.stage = "authenticating the isolated administrator account";
     const adminLogin = await adminContext.request.post(`${BASE_URL}/api/auth/login`, {
       data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD },
       timeout: 30_000,
@@ -212,6 +235,7 @@ async function main() {
     const adminUser = await responseJson(adminLogin, "Administrator login");
     assert.equal(adminUser.user?.role, "admin", "the seeded administrator account must authenticate as admin");
 
+    report.stage = "saving GapGPT and Gemini 2.5 Flash through the admin app API";
     const saveProvider = await adminContext.request.post(`${BASE_URL}/api/provider`, {
       data: { provider: PROVIDER, model: MODEL, apiKey: API_KEY },
       timeout: 30_000,
@@ -221,54 +245,80 @@ async function main() {
     assert.equal(providerPayload.status?.model, MODEL, "Nomreh must store the exact Gemini 2.5 Flash model");
     assert.equal(providerPayload.status?.configured, true, "Nomreh must be able to decrypt the saved API key");
 
-    const teacherLogin = await teacherContext.request.post(`${BASE_URL}/api/auth/login`, {
-      data: { username: TEACHER_USERNAME, password: TEACHER_PASSWORD },
-      timeout: 30_000,
-    });
-    const teacherUser = await responseJson(teacherLogin, "Teacher login");
-    assert.equal(teacherUser.user?.role, "teacher", "the upload must run as a teacher, like the real workspace flow");
+    report.stage = "authenticating the teacher through Nomreh's visible login form";
+    page = await teacherContext.newPage();
+    page.setDefaultTimeout(30_000);
+    await page.goto(`${BASE_URL}/login?next=%2Fgrading`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
+    await page.getByLabel("رمز عبور", { exact: true }).fill(TEACHER_PASSWORD);
+    const [teacherLogin] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST", { timeout: 30_000 }),
+      page.getByRole("button", { name: "ورود به فضای کاری" }).click(),
+    ]);
+    const teacherPayload = await responseJson(teacherLogin, "Teacher login through the app UI");
+    assert.equal(teacherPayload.user?.role, "teacher", "the upload must run as a teacher, like the real workspace flow");
+    await page.waitForURL((url) => url.pathname === "/grading", { timeout: 60_000 });
+    await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
+    await page.waitForFunction(async () => {
+      try {
+        const response = await fetch("/api/workspace", { cache: "no-store" });
+        if (!response.ok) return false;
+        const payload = await response.json();
+        return Boolean(payload.data) && Number(payload.revision) > 0;
+      } catch {
+        return false;
+      }
+    }, null, { timeout: 120_000 });
 
-    const statusResponse = await teacherContext.request.get(`${BASE_URL}/api/provider`, { timeout: 30_000 });
-    const statusPayload = await responseJson(statusResponse, "Reading the configured provider in the teacher app");
-    assert.equal(statusPayload.status?.provider, PROVIDER);
-    assert.equal(statusPayload.status?.model, MODEL);
-    assert.equal(statusPayload.status?.configured, true);
+    const statusResult = await browserApi(page, "/api/provider");
+    if (!statusResult.ok) throw new Error(`Reading the provider from the teacher session failed (HTTP ${statusResult.status}).`);
+    assert.equal(statusResult.payload.status?.provider, PROVIDER);
+    assert.equal(statusResult.payload.status?.model, MODEL);
+    assert.equal(statusResult.payload.status?.configured, true);
 
-    const workspaceResponse = await teacherContext.request.get(`${BASE_URL}/api/workspace`, { timeout: 30_000 });
-    const workspace = await responseJson(workspaceResponse, "Loading the isolated test workspace");
+    report.stage = "seeding a disposable exam in the isolated teacher workspace";
     const examId = `live-gapgpt-${Date.now()}`;
     const exam = makeExam(examId);
-    const data = workspace.data || {
-      exams: [],
-      classes: [],
-      settings: {
-        provider: PROVIDER,
-        model: MODEL,
-        gradingMode: "balanced",
-        reviewThreshold: 0.7,
-        anonymize: true,
-        requireApproval: true,
-      },
-    };
-    const nextData = {
-      ...data,
-      exams: [...(data.exams || []).filter((item) => item.id !== examId), exam],
-      classes: data.classes || [],
-      settings: { ...data.settings, provider: PROVIDER, model: MODEL },
-    };
-    const saveWorkspace = await teacherContext.request.post(`${BASE_URL}/api/workspace`, {
-      data: { data: nextData, expectedRevision: workspace.revision || 0 },
-      timeout: 30_000,
-    });
-    await responseJson(saveWorkspace, "Saving the temporary exam to the teacher workspace");
+    let saved = false;
+    for (let attempt = 0; attempt < 4 && !saved; attempt += 1) {
+      const workspaceResult = await browserApi(page, "/api/workspace");
+      if (!workspaceResult.ok) throw new Error(`Loading the isolated teacher workspace failed (HTTP ${workspaceResult.status}).`);
+      const workspace = workspaceResult.payload;
+      const data = workspace.data || {
+        exams: [],
+        classes: [],
+        settings: {
+          provider: PROVIDER,
+          model: MODEL,
+          gradingMode: "balanced",
+          reviewThreshold: 0.7,
+          anonymize: true,
+          requireApproval: true,
+        },
+      };
+      const nextData = {
+        ...data,
+        exams: [...(data.exams || []).filter((item) => item.id !== examId), exam],
+        classes: data.classes || [],
+        settings: { ...data.settings, provider: PROVIDER, model: MODEL },
+      };
+      const saveResult = await browserApi(page, "/api/workspace", {
+        method: "POST",
+        body: { data: nextData, expectedRevision: workspace.revision || 0 },
+      });
+      if (saveResult.ok) saved = true;
+      else if (saveResult.status !== 409) throw new Error(`Saving the temporary exam failed (HTTP ${saveResult.status}): ${redact(saveResult.payload?.error || "unknown workspace error")}`);
+      else await sleep(500);
+    }
+    if (!saved) throw new Error("The temporary exam could not be saved after workspace revision conflicts.");
 
-    const page = await teacherContext.newPage();
-    page.setDefaultTimeout(30_000);
+    report.stage = "opening step 2 of the real question-and-answer-key upload UI";
     await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.locator(".question-source-importer").waitFor({ state: "visible", timeout: 120_000 });
     await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
 
     // Use the actual combined upload control; do not call the import API directly.
+    report.stage = "uploading the main-branch PDF with the combined-source button";
     const combinedUpload = page.getByRole("button", { name: "سؤال و کلید در یک فایل", exact: true });
     const [chooser] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 30_000 }),
@@ -281,6 +331,7 @@ async function main() {
     const selectedKind = await page.locator(".question-source-role select").first().inputValue();
     assert.equal(selectedKind, "combined", "the file must be marked سؤال و کلید با هم");
 
+    report.stage = "starting the combined questions-and-key import in the app";
     const importButton = page.getByRole("button", { name: "ساخت پیش‌نویس سؤال و کلید", exact: true });
     const [importResponse] = await Promise.all([
       page.waitForResponse((response) => {
@@ -302,6 +353,7 @@ async function main() {
       throw new Error("The application did not start a pollable question-and-key import job.");
     }
 
+    report.stage = "polling the same job as administrator for its redacted provider diagnostic";
     const startedAt = Date.now();
     let job = null;
     while (Date.now() - startedAt < JOB_TIMEOUT_MS) {
@@ -335,8 +387,10 @@ async function main() {
     }
 
     if (job.status === "done" && report.questionCount > 0) {
+      report.stage = "verifying that the real app displayed the imported draft for teacher review";
       await page.locator(".imported-questions-review").waitFor({ state: "visible", timeout: 60_000 });
       report.status = "passed";
+      report.stage = "completed";
     } else {
       report.status = job.status === "failed" ? "provider/import failed" : "failed — no questions in draft";
       throw new Error(job.error || `The job finished as ${job.status} but returned no draft questions.`);
