@@ -79,6 +79,24 @@ async function browserApi(page, url, { method = "GET", body } = {}) {
   }, { url, method, body });
 }
 
+async function browserUiState(page) {
+  if (!page) return null;
+  try {
+    return await page.evaluate(() => {
+      const text = (selector) => document.querySelector(selector)?.textContent?.trim().slice(0, 120) || "";
+      return {
+        path: window.location.pathname,
+        activeStep: text(".wizard-step.active strong"),
+        examTitle: text(".wizard-heading h2"),
+        importerMounted: Boolean(document.querySelector(".question-source-importer")),
+        serviceConnected: Boolean(document.querySelector(".connection-pill.connected")),
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
 function appendSummary(report) {
   const lines = [
     "## Live app test — GapGPT / Gemini 2.5 Flash",
@@ -92,6 +110,9 @@ function appendSummary(report) {
   ];
   if (report.stage) lines.push(`- Stage: ${redact(report.stage)}`);
   if (report.loginTransport) lines.push(`- Teacher login transport: ${report.loginTransport}`);
+  if (report.seededExamPersisted !== undefined) lines.push(`- Disposable exam persisted: ${report.seededExamPersisted ? "yes" : "no"}`);
+  if (report.uiState) lines.push(`- Grading UI state: ${redact(JSON.stringify(report.uiState))}`);
+  if (report.browserErrors?.length) lines.push(`- Browser runtime errors: ${report.browserErrors.map(redact).join("; ")}`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -249,6 +270,10 @@ async function main() {
     report.stage = "authenticating the teacher through Nomreh's visible login form";
     page = await teacherContext.newPage();
     page.setDefaultTimeout(30_000);
+    page.on("pageerror", (error) => {
+      if (!Array.isArray(report.browserErrors)) report.browserErrors = [];
+      if (report.browserErrors.length < 5) report.browserErrors.push(error.message);
+    });
     await page.goto(`${BASE_URL}/login?next=%2Fgrading`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.getByLabel("نام کاربری", { exact: true }).fill(TEACHER_USERNAME);
     await page.getByLabel("رمز عبور", { exact: true }).fill(TEACHER_PASSWORD);
@@ -330,11 +355,22 @@ async function main() {
       else await sleep(500);
     }
     if (!saved) throw new Error("The temporary exam could not be saved after workspace revision conflicts.");
+    const savedWorkspace = await browserApi(page, "/api/workspace");
+    if (!savedWorkspace.ok) throw new Error(`Verifying the temporary exam save failed (HTTP ${savedWorkspace.status}).`);
+    report.seededExamPersisted = Boolean(savedWorkspace.payload.data?.exams?.some((item) => item.id === examId));
+    assert.equal(report.seededExamPersisted, true, "the temporary exam must be present in the teacher's saved workspace before opening the UI");
 
     report.stage = "opening step 2 of the real question-and-answer-key upload UI";
     await page.goto(`${BASE_URL}/grading?exam=${encodeURIComponent(examId)}&step=2`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await page.locator(".question-source-importer").waitFor({ state: "visible", timeout: 120_000 });
+    await page.locator(".grading-wizard-page").waitFor({ state: "visible", timeout: 60_000 });
     await page.locator(".connection-pill.connected").waitFor({ state: "visible", timeout: 60_000 });
+    await page.waitForFunction((examTitle) => {
+      const activeStep = document.querySelector(".wizard-step.active strong")?.textContent?.trim();
+      const renderedTitle = document.querySelector(".wizard-heading h2")?.textContent?.trim();
+      return activeStep === "سؤال‌ها و بارم" && renderedTitle === examTitle;
+    }, exam.title, { timeout: 120_000 });
+    report.uiState = await browserUiState(page);
+    await page.locator(".question-source-importer").waitFor({ state: "visible", timeout: 60_000 });
 
     // Use the actual combined upload control; do not call the import API directly.
     report.stage = "uploading the main-branch PDF with the combined-source button";
@@ -416,6 +452,7 @@ async function main() {
     }
   } catch (error) {
     if (report.status === "not run") report.status = "failed";
+    if (page && !report.uiState) report.uiState = await browserUiState(page);
     report.reason = error instanceof Error ? error.message : String(error);
     process.exitCode = 1;
   } finally {
