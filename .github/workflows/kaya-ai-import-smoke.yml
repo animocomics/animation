@@ -70,7 +70,7 @@ jobs:
         env:
           KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
           NOMREH_LIVE_PROVIDER: kaya
-          NOMREH_LIVE_MODEL: deepseek/deepseek-v4.1-flash
+          NOMREH_LIVE_MODEL: google/gemini-2.5-flash
           NOMREH_ADMIN_USERNAME: live-admin
           NOMREH_ADMIN_PASSWORD: LiveTestAdmin123
           NOMREH_TEACHER_USERNAME: live-teacher

@@ -6,12 +6,14 @@ import { FALLBACK_MODEL_OPTIONS, RECOMMENDED_MODELS, SUPPORTS_ACCOUNT_MODEL_DISC
 import { isProviderHostname } from "../lib/server/provider-network";
 import { PROVIDER_IDS } from "../lib/provider-catalog";
 import { PROVIDER_TRAITS, isChatCompletionsProvider, providerByteLimit, providerNeedsPdfRaster } from "../lib/server/provider-traits";
+import { visionVerdict } from "../lib/server/vision-capability";
 
 const root = path.resolve(__dirname, "..");
 
-test("Kaya AI is a first-class provider with a verified default model", () => {
-  assert.equal(RECOMMENDED_MODELS.kaya, "deepseek/deepseek-v4.1-flash");
+test("Kaya AI defaults to a catalogue-listed vision model for page imports", () => {
+  assert.equal(RECOMMENDED_MODELS.kaya, "google/gemini-2.5-flash");
   assert.ok(FALLBACK_MODEL_OPTIONS.kaya.includes(RECOMMENDED_MODELS.kaya));
+  assert.equal(visionVerdict(RECOMMENDED_MODELS.kaya), "yes");
   assert.equal(SUPPORTS_ACCOUNT_MODEL_DISCOVERY.kaya, true);
 });
 
@@ -373,7 +375,7 @@ test("the live Kaya PDF smoke uses only its Actions secret and checks document-r
   assert.ok(smoke.includes("report.questionCount !== report.expectedQuestionCount"));
   assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
   assert.ok(workflow.includes("NOMREH_LIVE_PROVIDER: kaya"));
-  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: deepseek/deepseek-v4.1-flash"));
+  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: google/gemini-2.5-flash"));
   assert.match(workflow, /workflow_dispatch:/);
 });
 
