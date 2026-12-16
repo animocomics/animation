@@ -768,6 +768,82 @@ function topLevelArrayStart(text: string, property: string): number | null {
   return null;
 }
 
+/** Read a complete top-level scalar even when the JSON object is cut off later. */
+function topLevelJsonScalar(text: string, property: string): unknown {
+  const rootStart = text.indexOf("{");
+  if (rootStart < 0) return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let stringStart = -1;
+  for (let at = rootStart; at < text.length; at += 1) {
+    const ch = text[at];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') {
+        inString = false;
+        if (depth === 1) {
+          let key: unknown;
+          try { key = JSON.parse(text.slice(stringStart, at + 1)); } catch { key = undefined; }
+          if (key !== property) continue;
+
+          let cursor = at + 1;
+          while (/\s/.test(text[cursor] || "")) cursor += 1;
+          if (text[cursor] !== ":") continue;
+          cursor += 1;
+          while (/\s/.test(text[cursor] || "")) cursor += 1;
+          const valueStart = cursor;
+
+          if (text[cursor] === '"') {
+            cursor += 1;
+            let valueEscaped = false;
+            let closed = false;
+            while (cursor < text.length) {
+              const valueChar = text[cursor];
+              if (valueEscaped) valueEscaped = false;
+              else if (valueChar === "\\") valueEscaped = true;
+              else if (valueChar === '"') {
+                cursor += 1;
+                closed = true;
+                break;
+              }
+              cursor += 1;
+            }
+            if (!closed) return undefined;
+          } else {
+            while (cursor < text.length && text[cursor] !== "," && text[cursor] !== "}") cursor += 1;
+          }
+
+          const token = text.slice(valueStart, cursor).trim();
+          let boundary = cursor;
+          while (/\s/.test(text[boundary] || "")) boundary += 1;
+          // A number cut in the middle can still parse ("2" from a truncated "20").
+          // Only trust it once the top-level delimiter confirms the scalar ended.
+          if (text[boundary] !== "," && text[boundary] !== "}") return undefined;
+          try {
+            const value = JSON.parse(token) as unknown;
+            return value !== null && typeof value === "object" ? undefined : value;
+          } catch {
+            return undefined;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stringStart = at;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth <= 0) return undefined;
+    }
+  }
+  return undefined;
+}
+
 type CompleteArrayScan = { items: unknown[]; malformedItems: number };
 
 /** Read only complete, independently parseable values from a possibly cut-off JSON array. */
@@ -838,10 +914,11 @@ function recoverMalformedQuestionImport(
   const arrayStart = topLevelArrayStart(text, "questions");
   const scan = arrayStart === null ? { items: [], malformedItems: 0 } : completeJsonArrayItems(text, arrayStart);
   if (!input.allowEmptyQuestionBatch && scan.items.length === 0) return null;
+  const expectedQuestionCount = topLevelJsonScalar(text, "expectedQuestionCount");
   const safeFinishReason = finishReason && /^[a-z0-9_-]{1,32}$/i.test(finishReason) ? ` (finish_reason=${finishReason})` : "";
   const baseWarning = `پاسخ JSON مدل کامل نبود${safeFinishReason}؛ فقط سؤال‌های کامل و قابل‌اعتبارسنجی نگه داشته می‌شوند و باقی خروجی کنار گذاشته شد. سؤال‌ها را با PDF اصلی تطبیق دهید.`;
   const result = salvageQuestionImport(
-    { questions: scan.items, warnings: [baseWarning, ...(scan.malformedItems ? [`${scan.malformedItems} ردیف JSON ناقص یا خراب کنار گذاشته شد.`] : [])] },
+    { questions: scan.items, warnings: [baseWarning, ...(scan.malformedItems ? [`${scan.malformedItems} ردیف JSON ناقص یا خراب کنار گذاشته شد.`] : [])], expectedQuestionCount },
     { allowEmptyBatch: input.allowEmptyQuestionBatch },
   );
   if (!result.result) return null;

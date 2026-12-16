@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildGradingPrompt, callProvider, ProviderError } from "../lib/server/providers";
+import { normalizeImportedQuestions } from "../lib/server/question-import-schema";
 import type { GradeApiRequest, ProviderId } from "../lib/types";
 
 const modelResult = {
@@ -39,6 +40,7 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
 
 test("question import uses a separate strict schema and no-guessing instructions", async () => {
   const extracted = {
+    expectedQuestionCount: 1,
     questions: [{ number: 1, type: "short_answer", prompt: "صورت خوانده‌شده", maxScore: 2, answer: "کلید خوانده‌شده", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
     warnings: [],
   };
@@ -47,12 +49,16 @@ test("question import uses a separate strict schema and no-guessing instructions
     const body = JSON.parse(String(init.body));
     assert.equal(body.text.format.name, "nomreh_question_import");
     assert.equal(body.text.format.strict, true);
-    assert.match(body.instructions, /حدس/);
+    assert.match(body.instructions, /expectedQuestionCount.*پیش از questions/);
+    assert.equal(body.text.format.schema.required[0], "expectedQuestionCount");
+    assert.equal(Object.keys(body.text.format.schema.properties)[0], "expectedQuestionCount");
+    assert.deepEqual(body.text.format.schema.properties.expectedQuestionCount.type, ["integer", "null"]);
     assert.equal(body.text.format.schema.properties.questions.type, "array");
     return Response.json({ output_text: JSON.stringify(extracted) });
   }, async () => {
     const response = await callProvider({ provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "prompt", files: files.slice(0, 1), task: "question-import" });
     assert.equal(response.result.questions[0].prompt, "صورت خوانده‌شده");
+    assert.equal(response.result.expectedQuestionCount, 1);
   });
 });
 
@@ -298,6 +304,22 @@ test("a truncated GapGPT import preserves only complete validated question objec
     assert.equal(response.result.questions[0].answer, "پاسخ کامل");
     assert.ok(response.result.warnings.some((warning) => warning.includes("finish_reason=length") && warning.includes("1 سؤال")));
     assert.ok(response.result.warnings.some((warning) => warning.includes("ناقص یا خراب کنار گذاشته شد")));
+  });
+});
+
+test("a truncated import keeps the early total count and warns about questions missing from the draft", async () => {
+  const question = { number: 1, type: "short_answer", prompt: "سؤال کامل", maxScore: 2, answer: "پاسخ کامل", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] };
+  // The count comes first so it survives even when generation stops in the middle of questions.
+  const truncated = `{"expectedQuestionCount":3,"questions":[${JSON.stringify(question)},{"number":2,"type":"essay","prompt":"بخش ناتمام`;
+  await mockFetch(() => Response.json({ choices: [{ message: { content: truncated }, finish_reason: "length" }] }), async () => {
+    const response = await callProvider({
+      provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1),
+      task: "question-import",
+    });
+    assert.equal(response.result.expectedQuestionCount, 3);
+    assert.deepEqual(response.result.questions.map((item) => item.prompt), ["سؤال کامل"]);
+    const draft = normalizeImportedQuestions(response.result);
+    assert.ok(draft.warnings.some((warning) => warning.includes("3 سؤال") && warning.includes("2 سؤال")));
   });
 });
 
