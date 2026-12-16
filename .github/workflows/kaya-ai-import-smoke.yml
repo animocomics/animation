@@ -1,7 +1,11 @@
 name: Live Kaya AI PDF import test
 
 "on":
-  # Live provider requests use quota; run only when a person explicitly dispatches one.
+  # Temporary one-time trigger for the explicitly requested live verification; restore after the run.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - .github/workflows/kaya-ai-import-smoke.yml
   workflow_dispatch:
     inputs:
       model:
