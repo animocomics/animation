@@ -241,6 +241,75 @@ test("Gemini legacy model IDs keep a compatible config without Gemini 3 thinking
   });
 });
 
+test("GapGPT imports recover JSON wrapped in reasoning tags, prose, and a Markdown fence", async () => {
+  const extracted = {
+    questions: [{ number: 1, type: "short_answer", prompt: "صورت خوانده‌شده", maxScore: 2, answer: "کلید خوانده‌شده", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  };
+  await mockFetch((url, init) => {
+    assert.equal(url, "https://api.gapgpt.ir/v1/chat/completions");
+    const body = JSON.parse(String(init.body));
+    assert.deepEqual(body.response_format, { type: "json_object" });
+    const content = "<think>reasoning that is not part of the answer</think>\nHere is the requested JSON:\n```json\n" + JSON.stringify(extracted) + "\n```";
+    return Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
+  }, async () => {
+    const response = await callProvider({ provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1), task: "question-import" });
+    assert.equal(response.result.questions.length, 1);
+    assert.equal(response.result.questions[0].answer, "کلید خوانده‌شده");
+  });
+});
+
+test("a truncated GapGPT import preserves only complete validated question objects", async () => {
+  const question = { number: 1, type: "short_answer", prompt: "سؤال کامل", maxScore: 2, answer: "پاسخ کامل", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] };
+  const truncated = `{"questions":[${JSON.stringify(question)},{"number":2,"type":"essay","prompt":"بخش ناتمام`;
+  await mockFetch(() => Response.json({ choices: [{ message: { content: truncated }, finish_reason: "length" }] }), async () => {
+    const response = await callProvider({
+      provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1),
+      task: "question-import", allowEmptyQuestionBatch: true,
+    });
+    assert.deepEqual(response.result.questions.map((item) => item.prompt), ["سؤال کامل"]);
+    assert.equal(response.result.questions[0].answer, "پاسخ کامل");
+    assert.ok(response.result.warnings.some((warning) => warning.includes("finish_reason=length") && warning.includes("1 سؤال")));
+    assert.ok(response.result.warnings.some((warning) => warning.includes("ناقص یا خراب کنار گذاشته شد")));
+  });
+});
+
+test("malformed imports recover adjacent complete question objects when a comma is missing", async () => {
+  const questions = [1, 2].map((number) => ({
+    number, type: "short_answer", prompt: `سؤال ${number}`, maxScore: 1, answer: `پاسخ ${number}`,
+    options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [],
+  }));
+  const content = `{"questions":[${JSON.stringify(questions[0])}${JSON.stringify(questions[1])}],"warnings":[]}`;
+  await mockFetch(() => Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] }), async () => {
+    const response = await callProvider({
+      provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1),
+      task: "question-import", allowEmptyQuestionBatch: true,
+    });
+    assert.deepEqual(response.result.questions.map((item) => item.prompt), ["سؤال 1", "سؤال 2"]);
+    assert.ok(response.result.warnings.some((warning) => warning.includes("2 سؤال کامل")));
+  });
+});
+
+test("malformed imports never extract a fake questions array from a JSON string", async () => {
+  const fakeEnvelope = JSON.stringify(JSON.stringify({
+    questions: [{ number: 1, type: "short_answer", prompt: "ساختگی", maxScore: 2, answer: "ساختگی", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  }));
+  const truncated = `{"note":${fakeEnvelope}`;
+  await mockFetch(() => Response.json({ choices: [{ message: { content: truncated }, finish_reason: "length" }] }), async () => {
+    const tolerant = await callProvider({
+      provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1),
+      task: "question-import", allowEmptyQuestionBatch: true,
+    });
+    assert.deepEqual(tolerant.result.questions, []);
+    assert.ok(tolerant.result.warnings.some((warning) => warning.includes("هیچ سؤالی از این دسته حدس زده نشد")));
+    await assert.rejects(
+      callProvider({ provider: "gapgpt", model: "gemini-2.5-flash", apiKey: "secret-gapgpt", prompt: "prompt", files: files.slice(0, 1), task: "question-import" }),
+      (error) => error instanceof ProviderError && error.reason === "invalid-json",
+    );
+  });
+});
+
 test("provider errors and malformed model output never become grades", async () => {
   for (const [provider, payload] of [["openai", { error: { message: "bad key" } }], ["gemini", { candidates: [{ content: { parts: [{ text: "not-json" }] } }] }], ["zai", { choices: [{ message: { content: "not-json" } }] }], ["minimax", { choices: [{ message: { content: "not-json" } }] }], ["mistral", { choices: [{ message: { content: "not-json" } }] }], ["inkling", { content: [{ type: "text", text: "not-json" }] }]] as Array<[ProviderId, unknown]>) {
     await mockFetch(() => Response.json(payload, { status: provider === "openai" ? 401 : 200 }), async () => {

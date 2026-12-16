@@ -667,11 +667,190 @@ async function responseJson(response: Response, provider: string): Promise<Recor
 }
 
 function cleanJsonText(value: string): string {
-  const trimmed = value.trim();
+  let trimmed = value.trim();
+  // Some OpenAI-compatible gateways place Gemini's private reasoning in message.content
+  // instead of the separate reasoning field. Remove only a leading wrapper; never edit
+  // text inside the JSON, where the same characters may be part of an answer.
+  while (true) {
+    const reasoning = /^<think(?:\s[^>]*)?>[\s\S]*?<\/think>\s*/i.exec(trimmed);
+    if (!reasoning) break;
+    trimmed = trimmed.slice(reasoning[0].length).trimStart();
+  }
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  if (fenced) return fenced[1].trim();
   if (trimmed.startsWith("```")) {
     return trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   }
   return trimmed;
+}
+
+/** Return complete outer JSON objects, respecting quotes and backslash escapes. */
+function completeJsonObjects(text: string): string[] {
+  const objects: string[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  for (let at = 0; at < text.length; at += 1) {
+    const ch = text[at];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth === 0) start = at;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        objects.push(text.slice(start, at + 1));
+        start = -1;
+      }
+    }
+  }
+  return objects;
+}
+
+function expectedProviderJsonRoot(task?: ProviderTask): string | undefined {
+  if (task === "question-import" || task === "grading" || task === undefined) return "questions";
+  if (task === "answer-key-import") return "answers";
+  if (task === "kb-research") return "labels";
+  if (task === "reading-review") return "fixes";
+  if (task === "vision-test") return "digit";
+  return undefined;
+}
+
+/** Find a named array on the response envelope, not inside a question's text. */
+function topLevelArrayStart(text: string, property: string): number | null {
+  const rootStart = text.indexOf("{");
+  if (rootStart < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let stringStart = -1;
+  for (let at = rootStart; at < text.length; at += 1) {
+    const ch = text[at];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') {
+        inString = false;
+        if (depth === 1) {
+          let key: unknown;
+          try { key = JSON.parse(text.slice(stringStart, at + 1)); } catch { key = undefined; }
+          if (key === property) {
+            let cursor = at + 1;
+            while (/\s/.test(text[cursor] || "")) cursor += 1;
+            if (text[cursor] !== ":") continue;
+            cursor += 1;
+            while (/\s/.test(text[cursor] || "")) cursor += 1;
+            if (text[cursor] === "[") return cursor + 1;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stringStart = at;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth <= 0) return null;
+    }
+  }
+  return null;
+}
+
+type CompleteArrayScan = { items: unknown[]; malformedItems: number };
+
+/** Read only complete, independently parseable values from a possibly cut-off JSON array. */
+function completeJsonArrayItems(text: string, start: number): CompleteArrayScan {
+  const items: unknown[] = [];
+  let malformedItems = 0;
+  let itemStart = start;
+  let objectDepth = 0;
+  let nestedArrayDepth = 0;
+  let inString = false;
+  let escaped = false;
+  const readItem = (end: number) => {
+    const raw = text.slice(itemStart, end).trim();
+    if (!raw) return;
+    try {
+      if (items.length < 200) items.push(JSON.parse(raw));
+      else malformedItems += 1;
+    } catch {
+      malformedItems += 1;
+    }
+  };
+
+  for (let at = start; at < text.length; at += 1) {
+    const ch = text[at];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" && objectDepth === 0 && nestedArrayDepth === 0) {
+      // If the model omitted a comma between two complete question objects, preserve
+      // the first object rather than letting the second one make it unreachable.
+      if (text.slice(itemStart, at).trim()) {
+        readItem(at);
+        itemStart = at;
+      }
+      objectDepth = 1;
+    } else if (ch === "{") objectDepth += 1;
+    else if (ch === "}" && objectDepth > 0) {
+      objectDepth -= 1;
+      if (objectDepth === 0 && nestedArrayDepth === 0) {
+        readItem(at + 1);
+        itemStart = at + 1;
+      }
+    } else if (ch === "[") nestedArrayDepth += 1;
+    else if (ch === "]") {
+      if (objectDepth === 0 && nestedArrayDepth === 0) {
+        readItem(at);
+        return { items, malformedItems };
+      }
+      if (nestedArrayDepth > 0) nestedArrayDepth -= 1;
+    } else if (ch === "," && objectDepth === 0 && nestedArrayDepth === 0) {
+      readItem(at);
+      itemStart = at + 1;
+    }
+  }
+  if (text.slice(itemStart).trim()) malformedItems += 1;
+  return { items, malformedItems };
+}
+
+function recoverMalformedQuestionImport(
+  text: string,
+  input: ProviderCallInput,
+  finishReason?: string,
+): QuestionImportResult | null {
+  const arrayStart = topLevelArrayStart(text, "questions");
+  const scan = arrayStart === null ? { items: [], malformedItems: 0 } : completeJsonArrayItems(text, arrayStart);
+  if (!input.allowEmptyQuestionBatch && scan.items.length === 0) return null;
+  const safeFinishReason = finishReason && /^[a-z0-9_-]{1,32}$/i.test(finishReason) ? ` (finish_reason=${finishReason})` : "";
+  const baseWarning = `پاسخ JSON مدل کامل نبود${safeFinishReason}؛ فقط سؤال‌های کامل و قابل‌اعتبارسنجی نگه داشته می‌شوند و باقی خروجی کنار گذاشته شد. سؤال‌ها را با PDF اصلی تطبیق دهید.`;
+  const result = salvageQuestionImport(
+    { questions: scan.items, warnings: [baseWarning, ...(scan.malformedItems ? [`${scan.malformedItems} ردیف JSON ناقص یا خراب کنار گذاشته شد.`] : [])] },
+    { allowEmptyBatch: input.allowEmptyQuestionBatch },
+  );
+  if (!result.result) return null;
+  const retained = result.result.questions.length;
+  const recoveryWarning = retained
+    ? `پاسخ JSON مدل کامل نبود${safeFinishReason}؛ ${retained} سؤال کامل و قابل‌اعتبارسنجی حفظ شد؛ بخش ناقص یا خراب کنار گذاشته شد. سؤال‌ها را با PDF اصلی تطبیق دهید.`
+    : `پاسخ JSON مدل کامل یا قابل‌خواندن نبود${safeFinishReason}؛ هیچ سؤالی از این دسته حدس زده نشد و این دسته خالی ماند.`;
+  return {
+    ...result.result,
+    warnings: result.result.warnings.map((warning) => warning === baseWarning ? recoveryWarning : warning),
+  };
 }
 
 function normalizeVisionTestDigit(value: string): string {
@@ -682,17 +861,56 @@ function normalizeVisionTestDigit(value: string): string {
   });
 }
 
-function parseProviderResult(input: ProviderCallInput, value: string): ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult {
+function parseProviderResult(
+  input: ProviderCallInput,
+  value: string,
+  options: { finishReason?: string } = {},
+): ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult {
+  const cleaned = cleanJsonText(value);
   let parsed: unknown;
+  let parsedJson = false;
   try {
-    parsed = JSON.parse(cleanJsonText(value));
+    parsed = JSON.parse(cleaned);
+    parsedJson = true;
   } catch {
-    const message = input.task === "vision-test"
-      ? "مدل در آزمون تصویر، پاسخ JSON معتبر برنگرداند."
-      : isImportTask(input.task)
-        ? "خروجی مدل JSON معتبر نبود؛ پیش‌نویس سؤال یا کلید ساخته نشد."
-        : "خروجی مدل JSON معتبر نبود؛ لطفاً تصحیح این برگه را دوباره اجرا کنید.";
-    throw new ProviderError(message, input.task === "vision-test" ? 400 : 502, input.task === "vision-test" ? "vision-probe-failed" : undefined);
+    // Some gateways prepend prose or reasoning tags even when JSON mode was requested.
+    // Accept only a complete outer JSON object with the task's expected root key.
+    const root = expectedProviderJsonRoot(input.task);
+    if (root) {
+      for (const candidate of completeJsonObjects(cleaned).reverse()) {
+        try {
+          const value = JSON.parse(candidate) as unknown;
+          if (value && typeof value === "object" && !Array.isArray(value) && Object.prototype.hasOwnProperty.call(value, root)) {
+            parsed = value;
+            parsedJson = true;
+            break;
+          }
+        } catch {
+          // A wrapper may contain a non-JSON brace block before the actual response.
+        }
+      }
+    }
+
+    if (!parsedJson && input.task === "question-import") {
+      const recovered = recoverMalformedQuestionImport(cleaned, input, options.finishReason);
+      if (recovered) return recovered;
+    }
+    if (!parsedJson && (input.task === undefined || input.task === "grading")) {
+      const recovered = salvageGradingAnswer(cleaned);
+      if (recovered) {
+        console.log(`grading answer truncated: ${recovered.saved} question(s) survived`);
+        return recovered.result;
+      }
+    }
+    if (!parsedJson) {
+      const message = input.task === "vision-test"
+        ? "مدل در آزمون تصویر، پاسخ JSON معتبر برنگرداند."
+        : isImportTask(input.task)
+          ? "خروجی مدل JSON معتبر نبود؛ پیش‌نویس سؤال یا کلید ساخته نشد."
+          : "خروجی مدل JSON معتبر نبود؛ لطفاً تصحیح این برگه را دوباره اجرا کنید.";
+      const reason = input.task === "vision-test" ? "vision-probe-failed" : "invalid-json";
+      throw new ProviderError(message, input.task === "vision-test" ? 400 : 502, reason);
+    }
   }
 
   if (input.task === "vision-test") {
@@ -1378,7 +1596,7 @@ async function callKayaModel(
     );
   }
   const usage = payload.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
-  const result = parseProviderResult(input, outputText);
+  const result = parseProviderResult(input, outputText, { finishReason: choices?.[0]?.finish_reason });
   // ModelResult has no free-text operational field, so a substitution is marked
   // inside the summary with an explicit system prefix. It must never look like
   // the model's own wording, and it must never alter a score or rubric.

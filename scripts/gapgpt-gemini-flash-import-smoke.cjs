@@ -134,8 +134,9 @@ function appendSummary(report) {
   if (report.uploadedFileName) lines.push(`- File selected in the real upload UI: \`${redact(report.uploadedFileName)}\` (${redact(report.uploadedSourceKind || "role unknown")})`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
-  if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a non-empty answer key: ${report.questionsWithAnswer}/${report.questionCount}`);
+  if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a non-empty answer key: ${report.questionsWithAnswer}/${report.questionCount} (${report.answerCoveragePercent}%; missing: ${report.questionsMissingAnswer})`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
+  if (report.malformedJsonBatchCount !== undefined) lines.push(`- Malformed/truncated JSON batches recovered: ${report.malformedJsonBatchCount}; empty batches: ${report.emptyBatchCount}`);
   if (report.elapsedSeconds !== undefined) lines.push(`- Elapsed: ${report.elapsedSeconds}s`);
   if (report.teacherError) lines.push(`- Teacher-safe result: ${redact(report.teacherError)}`);
   if (report.diagnostic) lines.push(`- Redacted administrator diagnostic: ${redact(report.diagnostic)}`);
@@ -499,7 +500,14 @@ async function main() {
     report.questionsWithAnswer = Array.isArray(job.questions)
       ? job.questions.filter((question) => typeof question.answer === "string" && question.answer.trim().length > 0).length
       : 0;
-    report.warningCount = Array.isArray(job.warnings) ? job.warnings.length : 0;
+    const warnings = Array.isArray(job.warnings) ? job.warnings.filter((warning) => typeof warning === "string") : [];
+    report.warningCount = warnings.length;
+    report.questionsMissingAnswer = Math.max(0, report.questionCount - report.questionsWithAnswer);
+    report.answerCoveragePercent = report.questionCount
+      ? Math.round((report.questionsWithAnswer / report.questionCount) * 100)
+      : 0;
+    report.malformedJsonBatchCount = warnings.filter((warning) => warning.includes("پاسخ JSON مدل کامل نبود")).length;
+    report.emptyBatchCount = warnings.filter((warning) => warning.includes("این دسته سؤال کامل و قابل استفاده‌ای برنگرداند")).length;
 
     // Refuse to publish any diagnostic if the provider echoed the credential despite the
     // server-side scrubber. The action log and step summary must never contain the key.
