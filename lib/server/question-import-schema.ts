@@ -450,3 +450,13 @@ export function importNotesOf(question: Question): string[] {
 export function buildQuestionImportPrompt(manifest: string): string {
   return `همهٔ صفحه‌های پیوست، یک سند آزمون هستند. آن‌ها را یک‌جا و به‌ترتیب بخوان و در یک خروجی، صورت و گزینه‌های هر سؤال، پاسخ مرجعِ واقعاً دیده‌شده، نمرهٔ صریح و بارم تفصیلیِ واقعاً چاپ‌شده را ثبت کن.\n\nفهرست فایل‌ها و نقش مشخص‌شده توسط معلم:\n${manifest}\n\nفایل‌های «سؤال و کلید با هم» هر دو بخش را دارند. در فایل‌های «فقط سؤال» پاسخ مرجع نساز و در فایل‌های «فقط کلید» سؤال تازه نساز؛ تطبیق فقط با شماره و مدرک روشن انجام شود. در فهرست، file شمارهٔ پیوست نهایی و sourceFile شمارهٔ برگهٔ اصلی است؛ صفحات تبدیل‌شدهٔ یک PDF نقش همان sourceFile را دارند.\n\nاگر صفحه‌ای ناخوانا یا تطبیق سؤال و کلید مبهم است، همان سؤال را complete=false و دارای issues کن؛ هیچ پاسخ، نمره یا معیار احتمالی نساز. خروجی نهایی باید فقط JSON Schema داده‌شده باشد.`;
 }
+
+/** A bounded continuation prompt for question numbers omitted by a truncated whole-document read. */
+export function buildQuestionImportRepairPrompt(
+  manifest: string,
+  expectedQuestionCount: number,
+  questionNumbers: number[],
+): string {
+  const numbers = [...new Set(questionNumbers)].sort((left, right) => left - right);
+  return `${buildQuestionImportPrompt(manifest)}\n\nاین تماس، بازیابی هدفمند پس از ناقص‌ماندن JSON قبلی است و همهٔ صفحه‌های سند همچنان پیوست‌اند. دستور ویژهٔ این تماس بر درخواست «همهٔ سؤال‌ها» در بالا اولویت دارد: فقط سؤال‌هایی را برگردان که شمارهٔ چاپ‌شده‌شان دقیقاً یکی از این شماره‌هاست: ${numbers.join("، ")}؛ هیچ شمارهٔ دیگری را تکرار نکن. اگر شماره‌ای از این فهرست در تصویرها واقعاً وجود دارد اما خوانا نیست، همان سؤال را با همان number، complete=false و توضیح issue برگردان؛ اگر شواهدش در صفحه‌ها نیست، چیزی نساز. مقدار expectedQuestionCount باید ${expectedQuestionCount} بماند، چون کل صفحه‌های سند حاضرند. سؤال‌های هر شماره را کوتاه و وفادار به برگه ثبت کن و فقط JSON مطابق Schema برگردان.`;
+}

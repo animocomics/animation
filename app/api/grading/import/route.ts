@@ -13,13 +13,14 @@ import { readUserFile } from "@/lib/server/file-storage";
 import { preparePageImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses } from "@/lib/server/provider-import-batches";
+import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, recoverMissingQuestionImportResponses } from "@/lib/server/provider-import-batches";
 import { callBudget } from "@/lib/server/context-budget";
 import { planProviderFileBatchRun, runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "@/lib/server/providers";
 import { PdfTextReadError, readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
 import {
   buildQuestionImportPrompt,
+  buildQuestionImportRepairPrompt,
   importNotesOf,
   normalizeImportedQuestions,
   QuestionImportValidationError,
@@ -386,8 +387,65 @@ export async function POST(request: Request) {
             files: batchFiles,
           }),
         });
+        const initialExpectedQuestionCount = batchRun.batches.length === 1
+          ? batchRun.responses[0]?.result.expectedQuestionCount
+          : undefined;
+        const recoveryCallLimit = Math.max(0, Math.min(8, totalCallBudget - batchRun.batches.length));
+        const recovery = batchRun.batches.length === 1 && initialExpectedQuestionCount !== undefined
+          ? await recoverMissingQuestionImportResponses(batchRun.responses[0], {
+              maxAdditionalCalls: recoveryCallLimit,
+              intervalMs: callBudget(process.env, config.provider).intervalMs,
+              onStep: ({ questionNumbers, callNumber }) => {
+                setImportStep(
+                  started.job.id,
+                  `در حال تکمیل هدفمند سؤال‌های ${questionNumbers.join("، ")} از ${initialExpectedQuestionCount}`,
+                );
+                logImport(`question recovery ${callNumber}: targets ${questionNumbers.join(",")}`);
+              },
+              call: (questionNumbers) => {
+                providerCallStarted = true;
+                return callProvider({
+                  ...config,
+                  task: "question-import",
+                  allowEmptyQuestionBatch: true,
+                  prompt: `${buildQuestionImportRepairPrompt(JSON.stringify(manifest), initialExpectedQuestionCount, questionNumbers)}${textSupplement}`,
+                  files: providerFiles,
+                }).then((response) => {
+                  providerCallsSucceeded += 1;
+                  return response;
+                });
+              },
+            })
+          : undefined;
+        const questionResponses = recovery?.responses ?? batchRun.responses;
+        const recoveryWarnings: string[] = [];
+        if (recovery?.missingQuestionNumbers.length) {
+          const recoveredCount = recovery.recoveredQuestionNumbers.filter((number) =>
+            recovery.missingQuestionNumbers.includes(number),
+          ).length;
+          recoveryWarnings.push(
+            `بازیابی هدفمند سؤال‌ها: ${recoveredCount} از ${recovery.missingQuestionNumbers.length} شمارهٔ جاافتاده در ${recovery.attemptedCalls} تماس تکمیلی برگردانده شد.`,
+          );
+          if (recovery.failure) {
+            const safeFailure = recovery.failure instanceof ProviderError
+              ? teacherSafeError(recovery.failure).error
+              : "سرویس‌دهنده در درخواست تکمیلی پاسخ معتبر نداد.";
+            recoveryWarnings.push(`بازیابی هدفمند متوقف شد؛ پیش‌نویس اولیه حفظ شد. ${safeFailure}`);
+          }
+          if (recovery.unresolvedQuestionNumbers.length) {
+            recoveryWarnings.push(`شمارهٔ سؤال‌های ${recovery.unresolvedQuestionNumbers.join("، ")} پس از بازیابی هدفمند هنوز پاسخ معتبر ندارند؛ با برگهٔ اصلی تطبیق دهید.`);
+          }
+          if (recovery.unresolvedQuestionNumbers.length && recovery.attemptedCalls >= recoveryCallLimit) {
+            recoveryWarnings.push(`سقف بازیابی هدفمند (${recoveryCallLimit} تماس تکمیلی) یا سقف امن ${totalCallBudget} درخواست اجازهٔ تکمیل همهٔ شماره‌های جاافتاده را نداد؛ هیچ سؤال دیگری حدس زده نشد.`);
+          }
+        }
+
         setImportStep(started.job.id, "در حال ادغام پاسخ‌های همهٔ دسته‌ها و ساخت پیش‌نویس");
-        const response = mergeQuestionProviderResponses(batchRun.responses, providerFiles.length);
+        const response = mergeQuestionProviderResponses(questionResponses, providerFiles.length, {
+          addTransportBatchWarning: batchRun.batches.length > 1,
+          ...(initialExpectedQuestionCount === undefined ? {} : { expectedQuestionCount: initialExpectedQuestionCount }),
+        });
+        response.result.warnings = [...new Set([...response.result.warnings, ...recoveryWarnings])].slice(0, 100);
         const draft = normalizeImportedQuestions(response.result);
         // A question that was read but needs a human eye carries its own note. It is shown
         // as a warning beside that question, and stripped from the payload so the saved

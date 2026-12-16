@@ -1,6 +1,10 @@
 name: Live Kaya AI PDF import test
 
 "on":
+  # Temporary one-shot trigger for this verified recovery change; remove after the run.
+  push:
+    branches:
+      - arena/dfdcef22-animation
   # Live provider requests use quota; run only when a person explicitly dispatches one.
   workflow_dispatch:
     inputs:

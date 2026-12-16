@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses } from "../lib/server/provider-import-batches";
+import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, planQuestionImportRepairBatches, recoverMissingQuestionImportResponses } from "../lib/server/provider-import-batches";
 import type { AnswerKeyImportResult } from "../lib/server/answer-key-import-schema";
 import type { QuestionImportResult } from "../lib/server/question-import-schema";
 
@@ -57,6 +57,114 @@ test("a single question-import response retains the model's whole-document count
   const result: QuestionImportResult = { questions: [], warnings: [], expectedQuestionCount: 7 };
   const merged = mergeQuestionProviderResponses([{ result, usage: { inputTokens: 10, outputTokens: 2 } }], 0);
   assert.equal(merged.result.expectedQuestionCount, 7);
+});
+
+test("truncated whole-document imports plan bounded repairs for only missing printed question numbers", () => {
+  const question = (number: number): QuestionImportResult["questions"][number] => ({
+    number,
+    type: "short_answer",
+    prompt: `سؤال ${number}`,
+    maxScore: 1,
+    answer: "پاسخ",
+    options: [],
+    acceptedAnswers: [],
+    rubric: [],
+    complete: true,
+    issues: [],
+  });
+  const partial: QuestionImportResult = {
+    questions: [question(1), question(2)],
+    warnings: ["JSON ناقص"],
+    expectedQuestionCount: 10,
+  };
+  assert.deepEqual(planQuestionImportRepairBatches(partial), [[3, 4, 5, 6], [7, 8, 9, 10]]);
+  assert.deepEqual(planQuestionImportRepairBatches({ ...partial, expectedQuestionCount: undefined }), []);
+  assert.deepEqual(planQuestionImportRepairBatches({ ...partial, questions: [question(0)] }), [], "an unnumbered result is not repaired by guessing its printed number");
+  assert.deepEqual(planQuestionImportRepairBatches({ ...partial, questions: Array.from({ length: 10 }, (_, index) => question(index + 1)) }), []);
+});
+
+test("truncated imports retry only unresolved question numbers and narrow groups when a response is still short", async () => {
+  const question = (number: number): QuestionImportResult["questions"][number] => ({
+    number,
+    type: "short_answer",
+    prompt: `سؤال ${number}`,
+    maxScore: 1,
+    answer: "پاسخ",
+    options: [],
+    acceptedAnswers: [],
+    rubric: [],
+    complete: true,
+    issues: [],
+  });
+  const initial: QuestionImportResult = { questions: [question(1), question(2)], warnings: [], expectedQuestionCount: 6 };
+  const calls: number[][] = [];
+  const recovered = await recoverMissingQuestionImportResponses(
+    { result: initial, usage: { inputTokens: 100, outputTokens: 20 } },
+    {
+      maxAdditionalCalls: 4,
+      call: async (numbers) => {
+        calls.push(numbers);
+        return {
+          result: { questions: numbers.slice(0, 2).map(question), warnings: [] },
+          usage: { inputTokens: 50, outputTokens: 10 },
+        };
+      },
+    },
+  );
+  assert.deepEqual(calls, [[3, 4, 5, 6], [5, 6]]);
+  assert.deepEqual(recovered.recoveredQuestionNumbers, [3, 4, 5, 6]);
+  assert.deepEqual(recovered.unresolvedQuestionNumbers, []);
+  assert.equal(recovered.expectedQuestionCount, 6);
+  assert.equal(recovered.responses.length, 3);
+  assert.deepEqual(recovered.responses.at(-1)?.result.questions.map((item) => item.number), [5, 6]);
+});
+
+test("targeted recovery keeps unfinished targets visible when its call budget is exhausted", async () => {
+  const question = (number: number): QuestionImportResult["questions"][number] => ({
+    number,
+    type: "short_answer",
+    prompt: `سؤال ${number}`,
+    maxScore: 1,
+    answer: "پاسخ",
+    options: [],
+    acceptedAnswers: [],
+    rubric: [],
+    complete: true,
+    issues: [],
+  });
+  const recovered = await recoverMissingQuestionImportResponses(
+    { result: { questions: [question(1)], warnings: [], expectedQuestionCount: 5 }, usage: { inputTokens: 1, outputTokens: 1 } },
+    {
+      maxAdditionalCalls: 1,
+      call: async (numbers) => ({
+        result: { questions: [question(numbers[0])], warnings: [] },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }),
+    },
+  );
+  assert.equal(recovered.attemptedCalls, 1);
+  assert.deepEqual(recovered.recoveredQuestionNumbers, [2]);
+  assert.deepEqual(recovered.unresolvedQuestionNumbers, [3, 4, 5]);
+});
+
+test("targeted recovery retains the authoritative count without claiming repeated full-document reads were transport batches", () => {
+  const first: QuestionImportResult = {
+    questions: [{ number: 1, type: "short_answer", prompt: "سؤال اول", maxScore: 1, answer: "الف", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+    expectedQuestionCount: 2,
+  };
+  const recovered: QuestionImportResult = {
+    questions: [{ number: 2, type: "short_answer", prompt: "سؤال دوم", maxScore: 1, answer: "ب", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  };
+  const merged = mergeQuestionProviderResponses([
+    { result: first, usage: { inputTokens: 100, outputTokens: 10 } },
+    { result: recovered, usage: { inputTokens: 100, outputTokens: 10 } },
+  ], 5, { addTransportBatchWarning: false, expectedQuestionCount: 2 });
+  assert.deepEqual(merged.result.questions.map((question) => question.number), [1, 2]);
+  assert.equal(merged.result.expectedQuestionCount, 2);
+  assert.ok(!merged.result.warnings.some((warning) => warning.includes("2 درخواست")), "recovery calls are not transport batches");
+  assert.deepEqual(merged.usage, { inputTokens: 200, outputTokens: 20 });
 });
 
 test("answer-key batches prefer a complete observation and refuse conflicting keys", () => {

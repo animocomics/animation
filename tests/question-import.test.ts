@@ -4,6 +4,7 @@ import { MAX_FILE_SIZE_BYTES, MAX_FILE_BASE64_LENGTH } from "../lib/file-constra
 import { saveUserFile } from "../lib/server/file-storage";
 import {
   buildQuestionImportPrompt,
+  buildQuestionImportRepairPrompt,
   importNotesOf,
   QUESTION_IMPORT_SYSTEM_INSTRUCTIONS,
   normalizeImportedQuestions,
@@ -164,6 +165,14 @@ test("question import prompt carries explicit file roles and the storage limit i
   assert.match(prompt, /حدس|احتمالی/);
   assert.equal(MAX_FILE_SIZE_BYTES, 100 * 1024 * 1024);
   assert.ok(MAX_FILE_BASE64_LENGTH >= Math.ceil(MAX_FILE_SIZE_BYTES * 4 / 3));
+});
+
+test("question-import recovery prompt is constrained to missing numbers and keeps the whole-document count", () => {
+  const prompt = buildQuestionImportRepairPrompt("[{\"file\":1,\"role\":\"combined\"}]", 20, [7, 3, 7]);
+  assert.match(prompt, /فقط سؤال‌هایی/);
+  assert.match(prompt, /3، 7/);
+  assert.match(prompt, /هیچ شمارهٔ دیگری را تکرار نکن/);
+  assert.match(prompt, /expectedQuestionCount باید 20 بماند/);
 });
 
 test("server upload validation rejects a file above 100 MiB before storage", async () => {

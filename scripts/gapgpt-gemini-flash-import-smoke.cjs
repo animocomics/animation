@@ -153,6 +153,10 @@ function appendSummary(report) {
   if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a usable non-empty reference answer: ${report.questionsWithAnswer}/${report.questionCount} (${report.answerCoveragePercent}%; missing: ${report.questionsMissingAnswer})`);
   if (report.questionsWithMark !== undefined) lines.push(`- Questions with a positive numeric mark: ${report.questionsWithMark}/${report.questionCount} (${report.markCoveragePercent}%; total marks: ${report.totalMaxScore})`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
+  if (report.questionRecoverySummary) lines.push(`- Targeted question recovery: ${redact(report.questionRecoverySummary)}`);
+  if (report.inputTokens !== undefined || report.outputTokens !== undefined) {
+    lines.push(`- Provider usage: ${report.inputTokens ?? 0} input tokens; ${report.outputTokens ?? 0} output tokens`);
+  }
   if (report.malformedJsonBatchCount !== undefined) lines.push(`- Malformed/truncated question JSON batches recovered: ${report.malformedJsonBatchCount}; empty question batches: ${report.emptyBatchCount}`);
   if (report.malformedAnswerKeyBatchCount !== undefined) lines.push(`- Malformed/truncated answer-key JSON batches recovered: ${report.malformedAnswerKeyBatchCount}; empty answer-key batches: ${report.emptyAnswerKeyBatchCount}`);
   if (report.elapsedSeconds !== undefined) lines.push(`- Elapsed: ${report.elapsedSeconds}s`);
@@ -521,6 +525,8 @@ async function main() {
     report.expectedQuestionCount = Number.isInteger(job.expectedQuestionCount)
       ? job.expectedQuestionCount
       : undefined;
+    report.inputTokens = Number.isFinite(job.usage?.inputTokens) ? job.usage.inputTokens : undefined;
+    report.outputTokens = Number.isFinite(job.usage?.outputTokens) ? job.usage.outputTokens : undefined;
     report.questionsWithAnswer = Array.isArray(job.questions)
       ? job.questions.filter(isUsableAnswer).length
       : 0;
@@ -532,6 +538,7 @@ async function main() {
       : 0;
     const warnings = Array.isArray(job.warnings) ? job.warnings.filter((warning) => typeof warning === "string") : [];
     report.warningCount = warnings.length;
+    report.questionRecoverySummary = warnings.find((warning) => warning.startsWith("بازیابی هدفمند سؤال‌ها:"));
     report.questionsMissingAnswer = Math.max(0, report.questionCount - report.questionsWithAnswer);
     report.answerCoveragePercent = report.questionCount
       ? Math.round((report.questionsWithAnswer / report.questionCount) * 100)
