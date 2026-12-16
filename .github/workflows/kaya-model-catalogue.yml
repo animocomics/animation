@@ -1,12 +1,7 @@
 name: Kaya supported model catalogue
 
 "on":
-  # Temporary one-run trigger for the user's requested, non-generative catalogue lookup.
-  push:
-    branches: [arena/dfdcef22-animation]
-    paths:
-      - .github/workflows/kaya-model-catalogue.yml
-      - scripts/kaya-model-catalogue.cjs
+  # The catalogue check is safe, but still only runs on explicit request.
   workflow_dispatch:
 
 permissions:

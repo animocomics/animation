@@ -377,6 +377,7 @@ test("the Kaya catalogue reader sends only an authenticated GET and prints model
   assert.ok(workflow.includes("KAYA_CATALOGUE_REPORT_PATH"));
   assert.ok(workflow.includes("Publish the redacted model list to the check run"));
   assert.match(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /^\s*push:/m, "the catalogue GET must not run on every code push");
 });
 
 test("the live Kaya PDF smoke uses only its Actions secret and checks document-reported coverage", () => {
