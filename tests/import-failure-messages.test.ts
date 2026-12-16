@@ -50,12 +50,10 @@ test("combined PDF imports read full pages once for questions, answers and marks
   assert.match(importRoute, /task: "question-import"/, "the one question-import schema already carries answers, maxScore and rubric");
 });
 
-test("the live workflow has manual dispatch and labels any temporary push-triggered run as explicitly authorized", () => {
+test("the live provider smoke runs only by explicit manual dispatch, never on every code push", () => {
   const workflow = readFileSync(new URL("../.github/workflows/gapgpt-gemini-flash-import-smoke.yml", import.meta.url), "utf8");
   assert.match(workflow, /workflow_dispatch:/);
-  if (/^\s*push:/m.test(workflow)) {
-    assert.match(workflow, /one real PDF read because the user explicitly requested it/);
-  }
+  assert.doesNotMatch(workflow, /^\s*push:/m, "pushing code must not spend provider tokens automatically");
 });
 
 test("the live smoke checks the model-reported document count, not a hard-coded question total", () => {
