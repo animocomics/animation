@@ -131,6 +131,7 @@ function appendSummary(report) {
   if (report.browserNetworkErrors?.length) lines.push(`- Browser request failures: ${report.browserNetworkErrors.map(redact).join("; ")}`);
   if (report.browserHttpErrors?.length) lines.push(`- Browser/API HTTP errors: ${report.browserHttpErrors.map(redact).join("; ")}`);
   if (report.gradingWorkspaceResponses?.length) lines.push(`- Grading workspace reads: ${report.gradingWorkspaceResponses.map(redact).join("; ")}`);
+  if (report.uploadedFileName) lines.push(`- File selected in the real upload UI: \`${redact(report.uploadedFileName)}\` (${redact(report.uploadedSourceKind || "role unknown")})`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
@@ -443,7 +444,9 @@ async function main() {
     await page.locator(".question-source-file").first().waitFor({ state: "visible", timeout: 60_000 });
     const fileName = await page.locator(".question-source-file-name strong").first().innerText();
     assert.match(fileName, /امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 \+ پاسخ\.pdf/);
+    report.uploadedFileName = fileName;
     const selectedKind = await page.locator(".question-source-role select").first().inputValue();
+    report.uploadedSourceKind = selectedKind;
     assert.equal(selectedKind, "combined", "the file must be marked سؤال و کلید با هم");
 
     report.stage = "starting the combined questions-and-key import in the app";
