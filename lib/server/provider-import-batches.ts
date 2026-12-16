@@ -1,10 +1,31 @@
 import type { AnswerKeyImportResult } from "./answer-key-import-schema";
 import type { QuestionImportResult } from "./question-import-schema";
+import type { ProviderFileManifestEntry } from "./provider-file-batches";
 
 export type ImportProviderResponse<T> = {
   result: T;
   usage: { inputTokens: number; outputTokens: number };
 };
+
+/** Keep only files whose teacher-selected role includes a key; preserve order and source identity. */
+export function selectAnswerKeySources<T extends { data: string; name: string }>(
+  files: T[],
+  manifest: ProviderFileManifestEntry[],
+  sourceKinds: ReadonlyArray<"questions" | "answers" | "combined">,
+): { files: T[]; manifest: ProviderFileManifestEntry[] } {
+  if (files.length !== manifest.length) throw new Error("Prepared file count did not match the answer-key manifest.");
+  const selectedFiles: T[] = [];
+  const selectedManifest: ProviderFileManifestEntry[] = [];
+  for (const [index, file] of files.entries()) {
+    const sourceIndex = manifest[index].sourceFile - 1;
+    const kind = sourceKinds[sourceIndex];
+    if (!kind) throw new Error(`Answer-key manifest refers to missing source ${manifest[index].sourceFile}.`);
+    if (kind === "questions") continue;
+    selectedFiles.push(file);
+    selectedManifest.push({ ...manifest[index], file: selectedFiles.length });
+  }
+  return { files: selectedFiles, manifest: selectedManifest };
+}
 
 /** Combine partial question reads; the ordinary validator deduplicates only after checking each row. */
 export function mergeQuestionProviderResponses(
@@ -75,7 +96,9 @@ export function mergeAnswerKeyProviderResponses(
 
   const warnings = [...new Set(responses.flatMap((response) => response.result.warnings))];
   if (responses.length > 1) {
-    warnings.push(`همهٔ ${imageCount} تصویر کلید به‌ترتیب در ${responses.length} درخواست خوانده شدند؛ پاسخ‌های تکراری با هم سنجیده شدند و تعارض‌ها حدس زده نشدند.`);
+    warnings.push(imageCount
+      ? `همهٔ ${imageCount} تصویر کلید به‌ترتیب در ${responses.length} درخواست خوانده شدند؛ پاسخ‌های تکراری با هم سنجیده شدند و تعارض‌ها حدس زده نشدند.`
+      : `متن دقیق کلید در ${responses.length} درخواست خوانده شد؛ پاسخ‌های تکراری با هم سنجیده شدند و تعارض‌ها حدس زده نشدند.`);
   }
   const usage = responses.reduce((sum, response) => ({
     inputTokens: sum.inputTokens + response.usage.inputTokens,

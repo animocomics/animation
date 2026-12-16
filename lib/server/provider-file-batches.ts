@@ -116,28 +116,24 @@ export type ProviderBatchCallInput<T extends { data: string; name: string } = Pr
   batchCount: number;
 };
 
-/**
- * Build and run an ordered sequence of provider-sized calls.
- *
- * The configured call-count cap is checked against the complete plan before the first provider
- * request. A large PDF is either read in full within that cap or refused with an explicit message;
- * it is never truncated. Calls stay sequential, ordered, and report the exact batch that failed, so
- * an incomplete job is never returned as a finished draft.
- */
-export async function runProviderFileBatches<T>(options: {
+export type ProviderBatchPlanInput = {
   provider: ProviderId;
   files: ProviderVisionFile[];
   manifest: ProviderFileManifestEntry[];
-  buildPrompt: (manifest: ProviderFileManifestEntry[], batchIndex: number, batchCount: number) => string;
-  call: (input: ProviderBatchCallInput) => Promise<T>;
-  onStep?: (input: { batchIndex: number; batchCount: number; fileCount: number }) => void;
-  onCallStart?: () => void;
-  onCallSuccess?: () => void;
   maxFilesPerCall?: number;
   maxBytesPerCall?: number;
   maxCalls?: number;
   intervalMs?: number;
-}): Promise<{ batches: ProviderFileBatch[]; responses: T[] }> {
+};
+
+/** Plan and validate all provider calls without sending a request. */
+export function planProviderFileBatchRun(options: ProviderBatchPlanInput): {
+  batches: ProviderFileBatch[];
+  maxCalls: number;
+  maxFiles: number;
+  maxBytes: number;
+  intervalMs: number;
+} {
   const budget = callBudget(process.env, options.provider);
   const maxFiles = options.maxFilesPerCall ?? budget.maxFilesPerCall;
   const maxBytes = options.maxBytesPerCall ?? providerByteLimit(options.provider);
@@ -160,7 +156,7 @@ export async function runProviderFileBatches<T>(options: {
     if (error.reason === "manifest-mismatch") {
       throw new ProviderError("فهرست صفحه‌های آماده‌شده با تصاویر PDF هماهنگ نیست؛ هیچ تصویری برای خواندن ارسال نشد. دوباره فایل را بارگذاری کنید.", 500);
     }
-    throw new ProviderError("محدودیت دسته‌بندی تصاویر معتبر نیست؛ هیچ تصویری ارسال نشد. مدیر سامانه باید تنظیمات سرویس‌دهنده را بررسی کند.", 500);
+    throw new ProviderError("محدودیت دسته‌بندی تصاویر معتبر نیست؛ هیچ تصویری برای خواندن ارسال نشد. مدیر سامانه باید تنظیمات سرویس‌دهنده را بررسی کند.", 500);
   }
 
   if (batches.length > maxCalls) {
@@ -169,7 +165,32 @@ export async function runProviderFileBatches<T>(options: {
       413,
     );
   }
+  return { batches, maxCalls, maxFiles, maxBytes, intervalMs };
+}
 
+/**
+ * Build and run an ordered sequence of provider-sized calls.
+ *
+ * The configured call-count cap is checked against the complete plan before the first provider
+ * request. A large PDF is either read in full within that cap or refused with an explicit message;
+ * it is never truncated. Calls stay sequential, ordered, and report the exact batch that failed, so
+ * an incomplete job is never returned as a finished draft.
+ */
+export async function runProviderFileBatches<T>(options: {
+  provider: ProviderId;
+  files: ProviderVisionFile[];
+  manifest: ProviderFileManifestEntry[];
+  buildPrompt: (manifest: ProviderFileManifestEntry[], batchIndex: number, batchCount: number) => string;
+  call: (input: ProviderBatchCallInput) => Promise<T>;
+  onStep?: (input: { batchIndex: number; batchCount: number; fileCount: number }) => void;
+  onCallStart?: () => void;
+  onCallSuccess?: () => void;
+  maxFilesPerCall?: number;
+  maxBytesPerCall?: number;
+  maxCalls?: number;
+  intervalMs?: number;
+}): Promise<{ batches: ProviderFileBatch[]; responses: T[] }> {
+  const { batches, intervalMs } = planProviderFileBatchRun(options);
   const responses: T[] = [];
   for (const [batchIndex, batch] of batches.entries()) {
     if (batchIndex > 0 && intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, intervalMs));

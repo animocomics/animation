@@ -13,8 +13,9 @@ import { readUserFile } from "@/lib/server/file-storage";
 import { preparePageImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses } from "@/lib/server/provider-import-batches";
-import { runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
+import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, selectAnswerKeySources } from "@/lib/server/provider-import-batches";
+import { callBudget } from "@/lib/server/context-budget";
+import { planProviderFileBatchRun, runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "@/lib/server/providers";
 import { PdfTextReadError, readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
 import {
@@ -47,6 +48,8 @@ export const maxDuration = 600;
 type TextLayerPlan = {
   /** The exact characters, with a page marker per page, or "" when there are none to trust. */
   document: string;
+  /** Only pages whose characters are authoritative prose; formula pages must be read from their images. */
+  proseDocument: string;
   /** Pages whose characters are the reading. */
   prosePages: number[];
   /** Pages that must be looked at. */
@@ -100,6 +103,7 @@ async function pdfTextPlan(sources: Array<{ name: string; type: string; data: st
   );
   return {
     document: textAsDocument(assessment),
+    proseDocument: textAsDocument({ ...assessment, pages: assessment.pages.filter((page) => page.prose) }),
     prosePages: assessment.prosePages,
     formulaPages: assessment.formulaPages,
     scanned: assessment.prosePages.length === 0,
@@ -187,7 +191,7 @@ function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, bat
   if (batchCount <= 1) return "";
   const label = `دستهٔ ${batchIndex + 1} از ${batchCount}`;
   if (mode === "answer-key-only") {
-    return `\n\nاین فقط ${label} از تصاویر کلید است؛ همهٔ شماره‌های آزمون در نقشه آمده‌اند، اما فقط تصاویر همین دسته را می‌بینی. اگر مدرک پاسخ یک شماره در تصاویر همین دسته نیست، آن را complete=false و در issues «در این دسته دیده نشد» ثبت کن؛ پاسخ یا علامت را حدس نزن. دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
+    return `\n\nاین فقط ${label} از تصاویر کلید است؛ همهٔ شماره‌های آزمون در نقشه آمده‌اند، اما فقط تصاویر همین دسته را می‌بینی. فقط شماره‌هایی را در answers بیاور که مدرک پاسخشان در تصاویر همین دسته دیده می‌شود؛ شماره‌های بی‌مدرک را حذف کن تا خروجی کوتاه و دقیق بماند. برای مدرکِ حاضر اما مبهم، complete=false و علت را در issues بنویس. پاسخ یا علامت را حدس نزن؛ دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
   }
   return `\n\nاین فقط ${label} از تصاویر فایل است؛ همهٔ تصویرهای PDF در این تماس حاضر نیستند. فقط از تصویرهای همین دسته و${hasTextLayer ? " متن دقیق استخراج‌شده‌ای که در همین پیام آمده" : " شواهدی که واقعاً در همین پیام دیده می‌شود"} استفاده کن. دربارهٔ تصویر یا صفحهٔ غایب حدس نزن؛ اگر سؤال ناقص است complete=false و علت را در issues بنویس. expectedQuestionCount را حذف کن، چون این دسته تعداد کل سؤال‌های کل فایل را نشان نمی‌دهد. خروجی دسته‌ها بعداً با هم ادغام می‌شود.`;
 }
@@ -306,9 +310,10 @@ export async function POST(request: Request) {
             },
             onCallStart: () => { providerCallStarted = true; },
             onCallSuccess: () => { providerCallsSucceeded += 1; },
-            call: ({ files: batchFiles, prompt }) => callProvider({
+            call: ({ files: batchFiles, prompt, batchCount }) => callProvider({
               ...config,
               task: "answer-key-import",
+              allowEmptyAnswerKeyBatch: batchCount > 1,
               prompt,
               files: batchFiles,
             }),
@@ -344,10 +349,28 @@ export async function POST(request: Request) {
           logImport(`reading: prose=[${textLayer.prosePages.join("/")}] formula=[${textLayer.formulaPages.join("/")}], ${providerFiles.length} image part(s)`);
         }
 
+        const answerKeySources = selectAnswerKeySources(providerFiles, manifest, input.sources.map((source) => source.kind));
+        const answerKeyText = textLayer && input.sources[0]?.kind !== "questions" ? textLayer.proseDocument : "";
+        const shouldReadAnswerKey = input.sources.some((source) => source.kind !== "questions")
+          && (answerKeySources.files.length > 0 || Boolean(answerKeyText.trim()));
+        const totalCallBudget = callBudget(process.env, config.provider).maxCalls;
+        const questionPlan = planProviderFileBatchRun({ provider: config.provider, files: providerFiles, manifest });
+        const answerKeyPlan = shouldReadAnswerKey
+          ? planProviderFileBatchRun({ provider: config.provider, files: answerKeySources.files, manifest: answerKeySources.manifest })
+          : null;
+        const plannedCalls = questionPlan.batches.length + (answerKeyPlan?.batches.length ?? 0);
+        if (plannedCalls > totalCallBudget) {
+          throw new ProviderError(
+            `خواندن سؤال و کلید این فایل به ${plannedCalls} درخواست نیاز دارد، اما سقف امن فعلی ${totalCallBudget} است؛ پیش از ارسال هر صفحه متوقف شد و هیچ بخشی حذف نشد. فایل را کوچک‌تر کنید یا سقف درخواست‌های امن را افزایش دهید.`,
+            413,
+          );
+        }
+
         const batchRun = await runProviderFileBatches({
           provider: config.provider,
           files: providerFiles,
           manifest,
+          maxCalls: totalCallBudget - (answerKeyPlan?.batches.length ?? 0),
           buildPrompt: (batchManifest, batchIndex, batchCount) =>
             `${buildQuestionImportPrompt(JSON.stringify(batchManifest))}${textSupplement}${importBatchScopeNote("questions-and-key", batchIndex, batchCount, Boolean(textLayer))}`,
           onStep: ({ batchIndex, batchCount, fileCount }) => {
@@ -378,12 +401,71 @@ export async function POST(request: Request) {
         const questionNotes = draft.questions.flatMap((question) =>
           importNotesOf(question).map((note) => `سؤال ${question.number}: ${note}`),
         );
-        const questions = draft.questions.map((question) => {
+        let questions = draft.questions.map((question) => {
           if (!importNotesOf(question).length) return question;
           const { importNotes: _notes, ...rest } = question as typeof question & { importNotes?: string[] };
           return rest;
         });
-        finishImportJob(started.job.id, { questions, warnings: [...draft.warnings, ...questionNotes].slice(0, 40), usage: response.usage });
+        let warnings = [...draft.warnings, ...questionNotes];
+        let usage = response.usage;
+
+        if (shouldReadAnswerKey) {
+          const linkableQuestions = draft.questions.flatMap((question, index) => {
+            const sourceNumber = draft.sourceQuestionNumbers[index];
+            return sourceNumber === null ? [] : [{ question, sourceNumber }];
+          });
+          if (!linkableQuestions.length) {
+            warnings.unshift("شمارهٔ چاپی هیچ‌یک از سؤال‌های خوانده‌شده یکتا و روشن نبود؛ کلید به ردیف‌های نامطمئن وصل نشد.");
+          } else {
+            setImportStep(started.job.id, "در حال خواندن جداگانهٔ کلید از روی تصویر یا متن اصلی");
+            logImport(`answer-key pass: ${answerKeySources.files.length} image part(s), ${linkableQuestions.length} uniquely numbered question(s)`);
+            const answerBatchRun = await runProviderFileBatches({
+              provider: config.provider,
+              files: answerKeySources.files,
+              manifest: answerKeySources.manifest,
+              maxCalls: totalCallBudget - batchRun.batches.length,
+              buildPrompt: (batchManifest, batchIndex, batchCount) =>
+                `${buildAnswerKeyImportPrompt(
+                  JSON.stringify(batchManifest),
+                  linkableQuestions.map(({ question }) => question),
+                  {
+                    questionNumbers: linkableQuestions.map(({ sourceNumber }) => sourceNumber),
+                    textDocument: answerKeyText,
+                  },
+                )}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, false)}`,
+              onStep: ({ batchIndex, batchCount, fileCount }) => {
+                const prefix = batchCount > 1 ? `در حال خواندن اختصاصی کلید، دستهٔ ${batchIndex + 1} از ${batchCount}` : "در حال خواندن اختصاصی کلید";
+                setImportStep(started.job.id, batchCount > 1 ? `${prefix} (${fileCount} تصویر)` : prefix);
+                logImport(`combined answer-key batch ${batchIndex + 1}/${batchCount}: ${fileCount} image(s)`);
+              },
+              onCallStart: () => { providerCallStarted = true; },
+              onCallSuccess: () => { providerCallsSucceeded += 1; },
+              call: ({ files: batchFiles, prompt, batchCount }) => callProvider({
+                ...config,
+                task: "answer-key-import",
+                allowEmptyAnswerKeyBatch: batchCount > 1,
+                prompt,
+                files: batchFiles,
+              }),
+            });
+            setImportStep(started.job.id, "در حال تطبیق کلیدهای دیده‌شده با شمارهٔ چاپی سؤال‌ها");
+            const mergedKey = mergeAnswerKeyProviderResponses(answerBatchRun.responses, answerKeySources.files.length);
+            const appliedKey = applyImportedAnswerKey(mergedKey.result, questions, {
+              allowPartial: true,
+              sourceQuestionNumbers: draft.sourceQuestionNumbers,
+            });
+            questions = appliedKey.questions;
+            const answersFound = questions.filter((question) => question.answer.trim().length > 0).length;
+            const keyCoverage = `خواندن اختصاصی کلید: ${answersFound} پاسخ غیرخالی از ${questions.length} سؤال؛ موارد مبهم یا بی‌مدرک خالی ماندند تا حدس زده نشوند.`;
+            warnings = [keyCoverage, ...warnings, ...appliedKey.warnings];
+            usage = {
+              inputTokens: usage.inputTokens + mergedKey.usage.inputTokens,
+              outputTokens: usage.outputTokens + mergedKey.usage.outputTokens,
+            };
+          }
+        }
+
+        finishImportJob(started.job.id, { questions, warnings: [...new Set(warnings)].slice(0, 100), usage });
       } catch (error) {
         // Local parsing and batch planning are free. A refusal before the first successful
         // batch releases the claim; after any successful batch we keep it to prevent paying

@@ -97,6 +97,33 @@ test("separate answer-key import uses its strict schema and filled-mark instruct
   });
 });
 
+test("answer-key import salvages complete rows from truncated JSON and carries an empty batch", async () => {
+  const bodies = [
+    { output_text: '{"answers":[{"questionNumber":1,"answer":"پاسخ اول","selectedOptions":[],"complete":true,"issues":[]},{"questionNumber":2,"answer":"پاسخ ناقص"', usage: { input_tokens: 20, output_tokens: 10 } },
+    { output_text: JSON.stringify({ answers: [], warnings: [] }) },
+    { output_text: JSON.stringify({ answers: [], warnings: [] }) },
+  ];
+  await mockFetch((url) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    return Response.json(bodies.shift());
+  }, async () => {
+    const input = { provider: "openai" as const, model: "gpt-4.1", apiKey: "secret-openai", prompt: "key batch", files: files.slice(0, 1), task: "answer-key-import" as const };
+    const recovered = await callProvider({ ...input, allowEmptyAnswerKeyBatch: true });
+    assert.deepEqual(recovered.result.answers.map((answer) => answer.questionNumber), [1]);
+    assert.ok(recovered.result.warnings.some((warning) => warning.includes("JSON کلید کامل نبود")));
+
+    const emptyBatch = await callProvider({ ...input, allowEmptyAnswerKeyBatch: true });
+    assert.deepEqual(emptyBatch.result.answers, []);
+    assert.ok(emptyBatch.result.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
+
+    await assert.rejects(
+      callProvider(input),
+      (error) => error instanceof ProviderError && error.status === 502,
+      "a single empty answer-key call remains a real failure",
+    );
+  });
+});
+
 test("DeepSeek adapter uses its Responses endpoint and accepts image content", async () => {
   await mockFetch((url, init) => {
     assert.equal(url, "https://api.deepseek.com/responses");

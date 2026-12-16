@@ -276,7 +276,7 @@ function rubricFor(question: QuestionImportResult["questions"][number], warnings
  * duplicate number — is dropped and reported by number.
  */
 export function normalizeImportedQuestions(result: QuestionImportResult):
-  { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }> } {
+  { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }>; sourceQuestionNumbers: Array<number | null> } {
   const warnings = result.warnings.map((warning) => warning.trim()).filter(Boolean).slice(0, 30);
   const dropped: Array<{ number: number; reasons: string[] }> = [];
   const missingKeys: number[] = [];
@@ -406,9 +406,13 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
   }
 
   const finalWarnings = [...new Set(warnings)].slice(0, 30);
+  const sourceQuestionNumbers = kept.map(({ draft }) =>
+    draft.number > 0 && !duplicateNumbers.includes(draft.number) ? draft.number : null,
+  );
   return {
     warnings: finalWarnings,
     dropped,
+    sourceQuestionNumbers,
     questions: kept.map((item, index) => {
       const type = item.draft.type as QuestionType;
       const question: Question & { importNotes?: string[] } = {

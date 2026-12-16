@@ -19,6 +19,8 @@ const ROOT = path.resolve(__dirname, "..");
 const BASE_URL = (process.env.NOMREH_LIVE_BASE_URL || "http://127.0.0.1:3187").replace(/\/+$/, "");
 const PROVIDER = "gapgpt";
 const MODEL = "gemini-2.5-flash";
+const EXPECTED_QUESTION_COUNT = 20;
+const MIN_ANSWER_COVERAGE_PERCENT = 100;
 const PDF_NAME = "امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf";
 const API_KEY = process.env.GAPGPT_API_KEY || "";
 const ADMIN_USERNAME = process.env.NOMREH_ADMIN_USERNAME || "live-admin";
@@ -42,6 +44,11 @@ function redact(value) {
     .replace(/\s{2,}/g, " ")
     .trim()
     .slice(0, 600);
+}
+
+function isUsableAnswer(question) {
+  const answer = typeof question?.answer === "string" ? question.answer.trim() : "";
+  return Boolean(answer) && !/(?:ناخوانا|نامشخص|unreadable|illegible|unclear)/i.test(answer);
 }
 
 function sleep(ms) {
@@ -113,6 +120,7 @@ function appendSummary(report) {
     "## Live app test — GapGPT / Gemini 2.5 Flash",
     "",
     `- Provider/model: \`${PROVIDER}\` / \`${MODEL}\``,
+    `- Acceptance target: exactly ${EXPECTED_QUESTION_COUNT} questions; ${MIN_ANSWER_COVERAGE_PERCENT}% usable non-empty reference-answer coverage`,
     `- Secret available to the runner: **${report.secretPresent ? "yes (value hidden)" : "no"}**`,
     `- PDF: \`${PDF_NAME}\` from \`origin/main\``,
     ...(report.pdfSha256 ? [`- PDF SHA-256: \`${report.pdfSha256}\``] : []),
@@ -134,9 +142,10 @@ function appendSummary(report) {
   if (report.uploadedFileName) lines.push(`- File selected in the real upload UI: \`${redact(report.uploadedFileName)}\` (${redact(report.uploadedSourceKind || "role unknown")})`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
-  if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a non-empty answer key: ${report.questionsWithAnswer}/${report.questionCount} (${report.answerCoveragePercent}%; missing: ${report.questionsMissingAnswer})`);
+  if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a usable non-empty reference answer: ${report.questionsWithAnswer}/${report.questionCount} (${report.answerCoveragePercent}%; missing: ${report.questionsMissingAnswer})`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
-  if (report.malformedJsonBatchCount !== undefined) lines.push(`- Malformed/truncated JSON batches recovered: ${report.malformedJsonBatchCount}; empty batches: ${report.emptyBatchCount}`);
+  if (report.malformedJsonBatchCount !== undefined) lines.push(`- Malformed/truncated question JSON batches recovered: ${report.malformedJsonBatchCount}; empty question batches: ${report.emptyBatchCount}`);
+  if (report.malformedAnswerKeyBatchCount !== undefined) lines.push(`- Malformed/truncated answer-key JSON batches recovered: ${report.malformedAnswerKeyBatchCount}; empty answer-key batches: ${report.emptyAnswerKeyBatchCount}`);
   if (report.elapsedSeconds !== undefined) lines.push(`- Elapsed: ${report.elapsedSeconds}s`);
   if (report.teacherError) lines.push(`- Teacher-safe result: ${redact(report.teacherError)}`);
   if (report.diagnostic) lines.push(`- Redacted administrator diagnostic: ${redact(report.diagnostic)}`);
@@ -498,7 +507,7 @@ async function main() {
     report.diagnostic = job.diagnostic || undefined;
     report.questionCount = Array.isArray(job.questions) ? job.questions.length : 0;
     report.questionsWithAnswer = Array.isArray(job.questions)
-      ? job.questions.filter((question) => typeof question.answer === "string" && question.answer.trim().length > 0).length
+      ? job.questions.filter(isUsableAnswer).length
       : 0;
     const warnings = Array.isArray(job.warnings) ? job.warnings.filter((warning) => typeof warning === "string") : [];
     report.warningCount = warnings.length;
@@ -508,6 +517,8 @@ async function main() {
       : 0;
     report.malformedJsonBatchCount = warnings.filter((warning) => warning.includes("پاسخ JSON مدل کامل نبود")).length;
     report.emptyBatchCount = warnings.filter((warning) => warning.includes("این دسته سؤال کامل و قابل استفاده‌ای برنگرداند")).length;
+    report.malformedAnswerKeyBatchCount = warnings.filter((warning) => warning.includes("پاسخ JSON کلید کامل نبود")).length;
+    report.emptyAnswerKeyBatchCount = warnings.filter((warning) => warning.includes("این دسته مدرک کلید کامل و قابل‌اعتباری برنگرداند")).length;
 
     // Refuse to publish any diagnostic if the provider echoed the credential despite the
     // server-side scrubber. The action log and step summary must never contain the key.
@@ -517,9 +528,13 @@ async function main() {
     }
 
     if (job.status === "done" && report.questionCount > 0) {
-      if (report.questionsWithAnswer < 1) {
-        report.status = "failed — draft has no answer key";
-        throw new Error("The app returned questions but no non-empty answer key; the combined-source import did not meet the smoke-test requirement.");
+      if (report.questionCount !== EXPECTED_QUESTION_COUNT) {
+        report.status = "failed — incomplete question coverage";
+        throw new Error(`The PDF contains ${EXPECTED_QUESTION_COUNT} numbered questions, but the draft returned ${report.questionCount}; the UI import must not pass with missing or extra rows.`);
+      }
+      if (report.answerCoveragePercent < MIN_ANSWER_COVERAGE_PERCENT) {
+        report.status = "failed — incomplete answer-key coverage";
+        throw new Error(`Only ${report.questionsWithAnswer}/${report.questionCount} questions have usable non-empty reference answers; required ${MIN_ANSWER_COVERAGE_PERCENT}% coverage. The combined-source import did not meet the accuracy requirement.`);
       }
       report.stage = "verifying that the real app displayed the imported draft for teacher review";
       await page.locator(".imported-questions-review").waitFor({ state: "visible", timeout: 60_000 });

@@ -37,6 +37,18 @@ test("question and key imports get a pollable job before PDF text extraction and
   assert.match(importRoute, /runProviderFileBatches\(/, "the provider call must be split by its per-request file limit");
 });
 
+test("combined sources run a dedicated key read after question extraction, with source-number linking and a full-job call preflight", () => {
+  const questionCall = importRoute.indexOf('task: "question-import"');
+  const answerKeyCall = importRoute.indexOf('task: "answer-key-import"', questionCall);
+  const preflight = importRoute.indexOf("if (plannedCalls > totalCallBudget)");
+  const questionPlan = importRoute.indexOf("const questionPlan = planProviderFileBatchRun");
+  assert.ok(questionPlan >= 0 && preflight > questionPlan && preflight < questionCall, "both phases must fit the safety window before any paid call begins");
+  assert.ok(questionCall >= 0 && answerKeyCall > questionCall, "the key task must run after questions exist");
+  assert.match(importRoute, /selectAnswerKeySources\(/, "question-only files must not be sent to the dedicated key reader");
+  assert.match(importRoute, /sourceQuestionNumbers: draft\.sourceQuestionNumbers/, "renumbered draft rows must link using the printed question number");
+  assert.match(importRoute, /allowPartial: true/, "a partly readable key must remain a reviewable draft, not discard the readable questions");
+});
+
 test("a scan's missing text layer is logged as an expected local-raster fallback, not an error", () => {
   assert.match(importRoute, /pdf scan detected:/);
   assert.match(importRoute, /local rasterization and vision path selected/);

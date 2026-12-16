@@ -34,11 +34,38 @@ test("question import keeps a readable draft editable and marks a system fallbac
   const draft = normalizeImportedQuestions(completeImport());
   assert.equal(draft.questions.length, 1);
   assert.equal(draft.questions[0].number, 1);
+  assert.deepEqual(draft.sourceQuestionNumbers, [1], "the printed question number remains available for a later dedicated key pass");
   assert.equal(draft.questions[0].maxScore, 2);
   assert.equal(draft.questions[0].rubric[0].points, 2);
   assert.match(draft.questions[0].rubric[0].description, /پیش‌فرض سیستم/);
   assert.ok(draft.warnings.some((warning) => warning.includes("بارم تفصیلی")));
   assert.ok(draft.questions[0].id.startsWith("question_"));
+});
+
+test("draft rows keep their unique printed numbers even when the UI numbering becomes sequential", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [
+      { number: 1, type: "short_answer", prompt: "سؤال یک", maxScore: 1, answer: "پاسخ یک", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+      { number: 3, type: "short_answer", prompt: "سؤال سه", maxScore: 1, answer: "پاسخ سه", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+    ],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.deepEqual(draft.questions.map((question) => question.number), [1, 2]);
+  assert.deepEqual(draft.sourceQuestionNumbers, [1, 3], "a missing source question must not shift a later answer key onto the wrong row");
+});
+
+test("duplicate or unreadable printed numbers are marked un-linkable instead of guessed", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [
+      { number: 1, type: "short_answer", prompt: "سؤال یک", maxScore: 1, answer: "پاسخ یک", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+      { number: 1, type: "short_answer", prompt: "سؤال دوم با شمارهٔ تکراری", maxScore: 1, answer: "پاسخ دوم", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+      { number: 0, type: "short_answer", prompt: "شماره ناخوانا", maxScore: 1, answer: "پاسخ", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+    ],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.deepEqual(draft.sourceQuestionNumbers, [null, null, null]);
 });
 
 test("a question the model flagged incomplete is kept with its note when nothing crucial is missing", () => {

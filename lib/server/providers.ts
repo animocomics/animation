@@ -1,5 +1,5 @@
 import { gradingJsonSchema, modelResultSchema, questionResultSchema, type ModelResult } from "./grading-schema";
-import { ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS, answerKeyImportJsonSchema, answerKeyImportResultSchema, type AnswerKeyImportResult } from "./answer-key-import-schema";
+import { ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS, answerKeyImportJsonSchema, salvageAnswerKeyImport, type AnswerKeyImportResult } from "./answer-key-import-schema";
 import { QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, questionImportJsonSchema, questionImportResultSchema, salvageQuestionImport, type QuestionImportResult } from "./question-import-schema";
 import type { GradeApiRequest, ProviderId } from "../types";
 import { openRouterFallbacksFor, RECOMMENDED_MODELS } from "../provider-catalog";
@@ -45,6 +45,8 @@ interface ProviderCallInput {
   task?: ProviderTask;
   /** A multi-image transport slice may legitimately contribute no usable question on its own. */
   allowEmptyQuestionBatch?: boolean;
+  /** An answer-key image slice may legitimately contain no key row; other slices are merged later. */
+  allowEmptyAnswerKeyBatch?: boolean;
   /** Source address and host override for the Kaya request only. */
   egress?: KayaEgressConfig;
 }
@@ -853,6 +855,30 @@ function recoverMalformedQuestionImport(
   };
 }
 
+function recoverMalformedAnswerKeyImport(
+  text: string,
+  input: ProviderCallInput,
+  finishReason?: string,
+): AnswerKeyImportResult | null {
+  const arrayStart = topLevelArrayStart(text, "answers");
+  const scan = arrayStart === null ? { items: [], malformedItems: 0 } : completeJsonArrayItems(text, arrayStart);
+  const safeFinishReason = finishReason && /^[a-z0-9_-]{1,32}$/i.test(finishReason) ? ` (finish_reason=${finishReason})` : "";
+  const baseWarning = `پاسخ JSON کلید کامل نبود${safeFinishReason}؛ فقط ردیف‌های کامل و قابل‌اعتبارسنجی نگه داشته می‌شوند و بخش ناقص یا خراب کنار گذاشته شد.`;
+  const salvaged = salvageAnswerKeyImport(
+    { answers: scan.items, warnings: [baseWarning, ...(scan.malformedItems ? [`${scan.malformedItems} ردیف JSON کلید ناقص یا خراب کنار گذاشته شد.`] : [])] },
+    { allowEmptyBatch: input.allowEmptyAnswerKeyBatch },
+  );
+  if (!salvaged.result) return null;
+  const retained = salvaged.result.answers.length;
+  const recoveryWarning = retained
+    ? `پاسخ JSON کلید کامل نبود${safeFinishReason}؛ ${retained} ردیف کلید کامل و قابل‌اعتبارسنجی حفظ شد؛ بخش ناقص یا خراب کنار گذاشته شد.`
+    : `پاسخ JSON کلید کامل یا قابل‌خواندن نبود${safeFinishReason}؛ هیچ کلیدی از این دسته حدس زده نشد.`;
+  return {
+    ...salvaged.result,
+    warnings: salvaged.result.warnings.map((warning) => warning === baseWarning ? recoveryWarning : warning),
+  };
+}
+
 function normalizeVisionTestDigit(value: string): string {
   return value.replace(/[۰-۹٠-٩]/g, (digit) => {
     const code = digit.charCodeAt(0);
@@ -893,6 +919,10 @@ function parseProviderResult(
 
     if (!parsedJson && input.task === "question-import") {
       const recovered = recoverMalformedQuestionImport(cleaned, input, options.finishReason);
+      if (recovered) return recovered;
+    }
+    if (!parsedJson && input.task === "answer-key-import") {
+      const recovered = recoverMalformedAnswerKeyImport(cleaned, input, options.finishReason);
       if (recovered) return recovered;
     }
     if (!parsedJson && (input.task === undefined || input.task === "grading")) {
@@ -936,8 +966,15 @@ function parseProviderResult(
     return salvaged.result;
   }
 
+  if (input.task === "answer-key-import") {
+    const salvaged = salvageAnswerKeyImport(parsed, { allowEmptyBatch: input.allowEmptyAnswerKeyBatch });
+    if (!salvaged.result) {
+      throw new ProviderError("ساختار کلید مدل کامل نبود؛ هیچ ردیف کلید قابل‌اعتبارسنجی برنگشت.", 502);
+    }
+    return salvaged.result;
+  }
+
   try {
-    if (input.task === "answer-key-import") return answerKeyImportResultSchema.parse(parsed);
     return modelResultSchema.parse(parsed);
   } catch {
     if (!isImportTask(input.task)) {

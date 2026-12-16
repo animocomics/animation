@@ -11,7 +11,10 @@ name: Live GapGPT Gemini 2.5 Flash import test
       - app/api/grading/import/route.ts
       - lib/server/providers.ts
       - lib/server/question-import-schema.ts
+      - lib/server/answer-key-import-schema.ts
       - lib/server/provider-import-batches.ts
+      - lib/server/provider-file-batches.ts
+      - lib/server/context-budget.ts
       - lib/server/pdf-vision.ts
       - lib/server/pdf-text-reader.ts
   workflow_dispatch:
