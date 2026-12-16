@@ -43,6 +43,8 @@ interface ProviderCallInput {
   prompt: string;
   files: GradeApiRequest["files"];
   task?: ProviderTask;
+  /** A multi-image transport slice may legitimately contribute no usable question on its own. */
+  allowEmptyQuestionBatch?: boolean;
   /** Source address and host override for the Kaya request only. */
   egress?: KayaEgressConfig;
 }
@@ -706,7 +708,7 @@ function parseProviderResult(input: ProviderCallInput, value: string): ModelResu
     // Keep every question that is sound instead of discarding the whole answer over
     // one bad row. The tokens are already spent; throwing the good questions away
     // means the operator pays again to read the same sheet.
-    const salvaged = salvageQuestionImport(parsed);
+    const salvaged = salvageQuestionImport(parsed, { allowEmptyBatch: input.allowEmptyQuestionBatch });
     if (!salvaged.result) {
       throw new ProviderError(
         "مدل هیچ سؤال کاملی از این برگه برنگرداند. یک‌بار دیگر نفرستید؛ فایل واضح‌تر (یا تصویر به‌جای PDF اسکن‌شده) بفرستید و همان برگه را دوباره بخوانید.",

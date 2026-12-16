@@ -36,6 +36,23 @@ test("question batches merge all questions, add a coverage warning, and do not s
   assert.deepEqual(merged.usage, { inputTokens: 300, outputTokens: 30 });
 });
 
+test("an empty transport batch does not erase questions returned by the other batches", () => {
+  const complete: QuestionImportResult = {
+    questions: [{ number: 1, type: "short_answer", prompt: "صورت سؤال خوانده‌شده", maxScore: 1, answer: "کلید خوانده‌شده", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  };
+  const empty: QuestionImportResult = {
+    questions: [],
+    warnings: ["این دسته سؤال کامل و قابل استفاده‌ای برنگرداند؛ چیزی از آن حدس زده نشد و دسته‌های دیگر جداگانه ادغام می‌شوند."],
+  };
+  const merged = mergeQuestionProviderResponses([
+    { result: complete, usage: { inputTokens: 100, outputTokens: 10 } },
+    { result: empty, usage: { inputTokens: 80, outputTokens: 3 } },
+  ], 6);
+  assert.deepEqual(merged.result.questions.map((question) => question.prompt), ["صورت سؤال خوانده‌شده"]);
+  assert.ok(merged.result.warnings.some((warning) => warning.includes("این دسته سؤال کامل")));
+});
+
 test("a single question-import response retains the model's whole-document count", () => {
   const result: QuestionImportResult = { questions: [], warnings: [], expectedQuestionCount: 7 };
   const merged = mergeQuestionProviderResponses([{ result, usage: { inputTokens: 10, outputTokens: 2 } }], 0);

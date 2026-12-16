@@ -9,6 +9,7 @@ import {
   normalizeImportedQuestions,
   QuestionImportValidationError,
   questionImportResultSchema,
+  salvageQuestionImport,
 } from "../lib/server/question-import-schema";
 
 function completeImport() {
@@ -51,6 +52,23 @@ test("a question the model flagged incomplete is kept with its note when nothing
   assert.deepEqual(result.dropped, []);
   assert.ok(result.warnings.some((warning) => warning.includes("کلید سؤال‌های 1")), "a missing key is named as a warning");
   assert.deepEqual(importNotesOf(result.questions[0]), ["پاسخ مرجع خوانده نشد و باید دستی نوشته شود", "کلید در تصویر بریده شده است."]);
+});
+
+test("an empty or unusable transport batch is surfaced as a warning only when other batches can contribute", () => {
+  const empty = { questions: [], warnings: [] };
+  assert.equal(salvageQuestionImport(empty).result?.questions.length, 0, "a valid single-call empty result remains empty for the final validator");
+  const emptyBatch = salvageQuestionImport(empty, { allowEmptyBatch: true });
+  assert.deepEqual(emptyBatch.result?.questions, []);
+  assert.ok(emptyBatch.result?.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
+  assert.throws(() => normalizeImportedQuestions(emptyBatch.result!), QuestionImportValidationError, "an all-empty document still cannot become a draft");
+
+  const invalidBatch = salvageQuestionImport({
+    questions: [{ number: 1, type: "unknown", prompt: "", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [] }],
+    warnings: [],
+  }, { allowEmptyBatch: true });
+  assert.deepEqual(invalidBatch.result?.questions, []);
+  assert.ok(invalidBatch.result?.warnings.some((warning) => warning.includes("1 ردیف نامعتبر")));
+  assert.equal(salvageQuestionImport({ questions: [{ type: "unknown" }], warnings: [] }).result, null, "single-call imports keep their strict failure behavior");
 });
 
 test("contradictory extraction is dropped by number and the sound questions survive", () => {

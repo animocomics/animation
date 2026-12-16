@@ -361,9 +361,10 @@ export async function POST(request: Request) {
           },
           onCallStart: () => { providerCallStarted = true; },
           onCallSuccess: () => { providerCallsSucceeded += 1; },
-          call: ({ files: batchFiles, prompt }) => callProvider({
+          call: ({ files: batchFiles, prompt, batchCount }) => callProvider({
             ...config,
             task: "question-import",
+            allowEmptyQuestionBatch: batchCount > 1,
             prompt,
             files: batchFiles,
           }),

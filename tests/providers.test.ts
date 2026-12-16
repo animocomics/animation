@@ -56,6 +56,27 @@ test("question import uses a separate strict schema and no-guessing instructions
   });
 });
 
+test("a multi-image import may carry an unusable transport batch forward as a visible warning", async () => {
+  const invalidBatch = {
+    questions: [{ number: 1, type: "unknown", prompt: "", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [] }],
+    warnings: [],
+  };
+  await mockFetch((url) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    return Response.json({ output_text: JSON.stringify(invalidBatch) });
+  }, async () => {
+    const input = { provider: "openai" as const, model: "gpt-4.1", apiKey: "secret-openai", prompt: "batch prompt", files: files.slice(0, 1), task: "question-import" as const };
+    const tolerant = await callProvider({ ...input, allowEmptyQuestionBatch: true });
+    assert.deepEqual(tolerant.result.questions, []);
+    assert.ok(tolerant.result.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
+    await assert.rejects(
+      callProvider(input),
+      (error) => error instanceof ProviderError && error.status === 422,
+      "a single-call import remains strict when no other batch can supply questions",
+    );
+  });
+});
+
 test("separate answer-key import uses its strict schema and filled-mark instructions", async () => {
   const extracted = {
     answers: [{ questionNumber: 1, answer: "", selectedOptions: [2], complete: true, issues: [] }],

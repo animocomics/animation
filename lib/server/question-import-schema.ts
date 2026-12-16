@@ -98,15 +98,33 @@ export type QuestionImportResult = z.infer<typeof questionImportResultSchema>;
  *
  * So: validate the answer as a whole first; if that fails, validate question by
  * question and keep the ones that are sound. The questions that are dropped are
- * reported by number, never silently ignored, and the caller still refuses to build
- * a draft when nothing usable came back.
+ * reported by number, never silently ignored. In a multi-image import, one transport
+ * slice may contain no usable question; it is carried as a visible warning so later
+ * slices still contribute. The final document is still refused if nothing usable survives.
  */
-export function salvageQuestionImport(raw: unknown): { result: QuestionImportResult | null; dropped: number[]; total: number } {
+export function salvageQuestionImport(
+  raw: unknown,
+  options: { allowEmptyBatch?: boolean } = {},
+): { result: QuestionImportResult | null; dropped: number[]; total: number } {
+  const emptyBatchWarning = "این دسته سؤال کامل و قابل استفاده‌ای برنگرداند؛ چیزی از آن حدس زده نشد و دسته‌های دیگر جداگانه ادغام می‌شوند.";
   const whole = questionImportResultSchema.safeParse(raw);
-  if (whole.success) return { result: whole.data, dropped: [], total: whole.data.questions.length };
+  if (whole.success) {
+    if (options.allowEmptyBatch && whole.data.questions.length === 0) {
+      return {
+        result: { ...whole.data, warnings: [...whole.data.warnings, emptyBatchWarning].slice(0, 100) },
+        dropped: [],
+        total: 0,
+      };
+    }
+    return { result: whole.data, dropped: [], total: whole.data.questions.length };
+  }
 
   const container = raw as { questions?: unknown; warnings?: unknown } | null;
-  if (!container || !Array.isArray(container.questions)) return { result: null, dropped: [], total: 0 };
+  if (!container || !Array.isArray(container.questions)) {
+    return options.allowEmptyBatch
+      ? { result: { questions: [], warnings: [emptyBatchWarning] }, dropped: [], total: 0 }
+      : { result: null, dropped: [], total: 0 };
+  }
 
   const kept: QuestionImportResult["questions"] = [];
   const dropped: number[] = [];
@@ -115,7 +133,21 @@ export function salvageQuestionImport(raw: unknown): { result: QuestionImportRes
     if (one.success) kept.push(one.data);
     else dropped.push(index + 1);
   });
-  if (!kept.length) return { result: null, dropped, total: container.questions.length };
+  if (!kept.length) {
+    if (!options.allowEmptyBatch) return { result: null, dropped, total: container.questions.length };
+    const sourceWarnings = Array.isArray(container.warnings)
+      ? list(text(1500), 100).safeParse(container.warnings)
+      : null;
+    const warnings = sourceWarnings?.success ? sourceWarnings.data : [];
+    return {
+      result: {
+        questions: [],
+        warnings: [...warnings, `${emptyBatchWarning}${container.questions.length ? ` (${container.questions.length} ردیف نامعتبر کنار گذاشته شد)` : ""}`].slice(0, 100),
+      },
+      dropped,
+      total: container.questions.length,
+    };
+  }
 
   const warnings = Array.isArray(container.warnings) ? container.warnings : [];
   return {
