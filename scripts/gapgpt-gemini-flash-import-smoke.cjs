@@ -134,6 +134,7 @@ function appendSummary(report) {
   if (report.uploadedFileName) lines.push(`- File selected in the real upload UI: \`${redact(report.uploadedFileName)}\` (${redact(report.uploadedSourceKind || "role unknown")})`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
+  if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a non-empty answer key: ${report.questionsWithAnswer}/${report.questionCount}`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
   if (report.elapsedSeconds !== undefined) lines.push(`- Elapsed: ${report.elapsedSeconds}s`);
   if (report.teacherError) lines.push(`- Teacher-safe result: ${redact(report.teacherError)}`);
@@ -495,6 +496,9 @@ async function main() {
     report.teacherError = job.error || undefined;
     report.diagnostic = job.diagnostic || undefined;
     report.questionCount = Array.isArray(job.questions) ? job.questions.length : 0;
+    report.questionsWithAnswer = Array.isArray(job.questions)
+      ? job.questions.filter((question) => typeof question.answer === "string" && question.answer.trim().length > 0).length
+      : 0;
     report.warningCount = Array.isArray(job.warnings) ? job.warnings.length : 0;
 
     // Refuse to publish any diagnostic if the provider echoed the credential despite the
@@ -505,6 +509,10 @@ async function main() {
     }
 
     if (job.status === "done" && report.questionCount > 0) {
+      if (report.questionsWithAnswer < 1) {
+        report.status = "failed — draft has no answer key";
+        throw new Error("The app returned questions but no non-empty answer key; the combined-source import did not meet the smoke-test requirement.");
+      }
       report.stage = "verifying that the real app displayed the imported draft for teacher review";
       await page.locator(".imported-questions-review").waitFor({ state: "visible", timeout: 60_000 });
       report.status = "passed";
