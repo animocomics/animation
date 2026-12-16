@@ -366,6 +366,17 @@ test("the Kaya deep test is runnable from the panel console", () => {
   }
 });
 
+test("the Kaya catalogue reader sends only an authenticated GET and prints model IDs, never response bodies", () => {
+  const script = fs.readFileSync(path.join(root, "scripts/kaya-model-catalogue.cjs"), "utf8");
+  const workflow = fs.readFileSync(path.join(root, ".github/workflows/kaya-model-catalogue.yml"), "utf8");
+  assert.ok(script.includes("KAYAAI_API_KEY"));
+  assert.ok(script.includes('method: "GET"'));
+  assert.ok(!script.includes('method: "POST"'));
+  assert.ok(script.includes("response body withheld"));
+  assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
+  assert.match(workflow, /workflow_dispatch:/);
+});
+
 test("the live Kaya PDF smoke uses only its Actions secret and checks document-reported coverage", () => {
   const smoke = fs.readFileSync(path.join(root, "scripts/gapgpt-gemini-flash-import-smoke.cjs"), "utf8");
   const workflow = fs.readFileSync(path.join(root, ".github/workflows/kaya-ai-import-smoke.yml"), "utf8");

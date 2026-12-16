@@ -1,0 +1,33 @@
+name: Kaya supported model catalogue
+
+"on":
+  # Temporary one-run trigger for the user's requested, non-generative catalogue lookup.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - .github/workflows/kaya-model-catalogue.yml
+      - scripts/kaya-model-catalogue.cjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kaya-model-catalogue
+  cancel-in-progress: false
+
+jobs:
+  catalogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch Kaya's model catalogue only (no prompt or document)
+        env:
+          KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+        run: node scripts/kaya-model-catalogue.cjs
