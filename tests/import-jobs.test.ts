@@ -70,10 +70,11 @@ test("polling reports the step and the elapsed seconds while work continues", ()
 test("a finished job hands back the draft on a later poll, however long the model took", () => {
   resetImportJobs();
   const { job } = startImportJob("k", 1_000);
-  finishImportJob(job.id, { questions: [{ number: 1 }], warnings: ["کلید سؤال ۱ خوانده نشد"] }, 1_000 + 185_000);
+  finishImportJob(job.id, { questions: [{ number: 1 }], expectedQuestionCount: 1, warnings: ["کلید سؤال ۱ خوانده نشد"] }, 1_000 + 185_000);
   const snapshot = describeImportJob(getImportJob(job.id)!, 1_000 + 200_000);
   assert.equal(snapshot.status, "done");
   assert.deepEqual(snapshot.questions, [{ number: 1 }]);
+  assert.equal(snapshot.expectedQuestionCount, 1, "the dynamic whole-document count must survive polling");
   assert.equal(snapshot.elapsedSeconds, 185);
 });
 

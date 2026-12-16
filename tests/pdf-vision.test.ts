@@ -209,6 +209,20 @@ test("former page-count environment settings cannot truncate or reject PDF rende
   }
 });
 
+test("a five-page combined PDF stays at one full-page image per page and fits one GapGPT request", async () => {
+  const prepared = await preparePageImages(await makePdf(5), {
+    provider: "gapgpt",
+    maxParts: 1,
+    lineParts: 1,
+  });
+  assert.equal(prepared.length, 5, "combined reading must not multiply the five PDF pages into line crops");
+  assert.deepEqual(prepared.map((file) => Number(/صفحه (\d+)/.exec(file.name)?.[1])), [1, 2, 3, 4, 5]);
+  const manifest = prepared.map((file, index) => ({ file: index + 1, sourceFile: 1, name: file.name, role: "سؤال و کلید با هم" }));
+  const batches = planProviderFileBatches(prepared, manifest, { maxFiles: 5, maxBytes: 24 * 1024 * 1024 });
+  assert.equal(batches.length, 1, "five original pages fit GapGPT's five-image cap without an extra key pass");
+  assert.equal(batches[0].files.length, 5);
+});
+
 test("a dense five-page scan shares the image-part budget without dropping any PDF page", async () => {
   const prepared = await preparePageImages(await makeDenseScanPdf(5), {
     provider: "deepseek",

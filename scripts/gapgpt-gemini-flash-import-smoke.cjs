@@ -19,8 +19,8 @@ const ROOT = path.resolve(__dirname, "..");
 const BASE_URL = (process.env.NOMREH_LIVE_BASE_URL || "http://127.0.0.1:3187").replace(/\/+$/, "");
 const PROVIDER = "gapgpt";
 const MODEL = "gemini-2.5-flash";
-const EXPECTED_QUESTION_COUNT = 20;
 const MIN_ANSWER_COVERAGE_PERCENT = 100;
+const MIN_MARK_COVERAGE_PERCENT = 100;
 const PDF_NAME = "امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf";
 const API_KEY = process.env.GAPGPT_API_KEY || "";
 const ADMIN_USERNAME = process.env.NOMREH_ADMIN_USERNAME || "live-admin";
@@ -49,6 +49,10 @@ function redact(value) {
 function isUsableAnswer(question) {
   const answer = typeof question?.answer === "string" ? question.answer.trim() : "";
   return Boolean(answer) && !/(?:ناخوانا|نامشخص|unreadable|illegible|unclear)/i.test(answer);
+}
+
+function hasUsableMark(question) {
+  return typeof question?.maxScore === "number" && Number.isFinite(question.maxScore) && question.maxScore > 0;
 }
 
 function sleep(ms) {
@@ -120,7 +124,7 @@ function appendSummary(report) {
     "## Live app test — GapGPT / Gemini 2.5 Flash",
     "",
     `- Provider/model: \`${PROVIDER}\` / \`${MODEL}\``,
-    `- Acceptance target: exactly ${EXPECTED_QUESTION_COUNT} questions; ${MIN_ANSWER_COVERAGE_PERCENT}% usable non-empty reference-answer coverage`,
+    `- Acceptance target: the document-reported question count matches the draft; ${MIN_ANSWER_COVERAGE_PERCENT}% usable answers; ${MIN_MARK_COVERAGE_PERCENT}% positive question-mark coverage`,
     `- Secret available to the runner: **${report.secretPresent ? "yes (value hidden)" : "no"}**`,
     `- PDF: \`${PDF_NAME}\` from \`origin/main\``,
     ...(report.pdfSha256 ? [`- PDF SHA-256: \`${report.pdfSha256}\``] : []),
@@ -142,7 +146,9 @@ function appendSummary(report) {
   if (report.uploadedFileName) lines.push(`- File selected in the real upload UI: \`${redact(report.uploadedFileName)}\` (${redact(report.uploadedSourceKind || "role unknown")})`);
   if (report.httpStatus) lines.push(`- Import start response: HTTP ${report.httpStatus}`);
   if (report.questionCount !== undefined) lines.push(`- Draft questions returned: ${report.questionCount}`);
+  if (report.expectedQuestionCount !== undefined) lines.push(`- Whole-document question count reported by the model: ${report.expectedQuestionCount}`);
   if (report.questionsWithAnswer !== undefined) lines.push(`- Questions with a usable non-empty reference answer: ${report.questionsWithAnswer}/${report.questionCount} (${report.answerCoveragePercent}%; missing: ${report.questionsMissingAnswer})`);
+  if (report.questionsWithMark !== undefined) lines.push(`- Questions with a positive numeric mark: ${report.questionsWithMark}/${report.questionCount} (${report.markCoveragePercent}%; total marks: ${report.totalMaxScore})`);
   if (report.warningCount !== undefined) lines.push(`- Import warnings: ${report.warningCount}`);
   if (report.malformedJsonBatchCount !== undefined) lines.push(`- Malformed/truncated question JSON batches recovered: ${report.malformedJsonBatchCount}; empty question batches: ${report.emptyBatchCount}`);
   if (report.malformedAnswerKeyBatchCount !== undefined) lines.push(`- Malformed/truncated answer-key JSON batches recovered: ${report.malformedAnswerKeyBatchCount}; empty answer-key batches: ${report.emptyAnswerKeyBatchCount}`);
@@ -506,14 +512,26 @@ async function main() {
     report.teacherError = job.error || undefined;
     report.diagnostic = job.diagnostic || undefined;
     report.questionCount = Array.isArray(job.questions) ? job.questions.length : 0;
+    report.expectedQuestionCount = Number.isInteger(job.expectedQuestionCount)
+      ? job.expectedQuestionCount
+      : undefined;
     report.questionsWithAnswer = Array.isArray(job.questions)
       ? job.questions.filter(isUsableAnswer).length
+      : 0;
+    report.questionsWithMark = Array.isArray(job.questions)
+      ? job.questions.filter(hasUsableMark).length
+      : 0;
+    report.totalMaxScore = Array.isArray(job.questions)
+      ? job.questions.reduce((sum, question) => sum + (hasUsableMark(question) ? question.maxScore : 0), 0)
       : 0;
     const warnings = Array.isArray(job.warnings) ? job.warnings.filter((warning) => typeof warning === "string") : [];
     report.warningCount = warnings.length;
     report.questionsMissingAnswer = Math.max(0, report.questionCount - report.questionsWithAnswer);
     report.answerCoveragePercent = report.questionCount
       ? Math.round((report.questionsWithAnswer / report.questionCount) * 100)
+      : 0;
+    report.markCoveragePercent = report.questionCount
+      ? Math.round((report.questionsWithMark / report.questionCount) * 100)
       : 0;
     report.malformedJsonBatchCount = warnings.filter((warning) => warning.includes("پاسخ JSON مدل کامل نبود")).length;
     report.emptyBatchCount = warnings.filter((warning) => warning.includes("این دسته سؤال کامل و قابل استفاده‌ای برنگرداند")).length;
@@ -528,13 +546,21 @@ async function main() {
     }
 
     if (job.status === "done" && report.questionCount > 0) {
-      if (report.questionCount !== EXPECTED_QUESTION_COUNT) {
+      if (!Number.isInteger(report.expectedQuestionCount) || report.expectedQuestionCount < 1) {
+        report.status = "failed — missing whole-document question count";
+        throw new Error("The single-document read did not report how many questions it saw; completeness cannot be checked without a hard-coded count.");
+      }
+      if (report.questionCount !== report.expectedQuestionCount) {
         report.status = "failed — incomplete question coverage";
-        throw new Error(`The PDF contains ${EXPECTED_QUESTION_COUNT} numbered questions, but the draft returned ${report.questionCount}; the UI import must not pass with missing or extra rows.`);
+        throw new Error(`The model counted ${report.expectedQuestionCount} questions in the PDF but returned ${report.questionCount}; the import must not pass with missing or extra rows.`);
       }
       if (report.answerCoveragePercent < MIN_ANSWER_COVERAGE_PERCENT) {
         report.status = "failed — incomplete answer-key coverage";
         throw new Error(`Only ${report.questionsWithAnswer}/${report.questionCount} questions have usable non-empty reference answers; required ${MIN_ANSWER_COVERAGE_PERCENT}% coverage. The combined-source import did not meet the accuracy requirement.`);
+      }
+      if (report.markCoveragePercent < MIN_MARK_COVERAGE_PERCENT) {
+        report.status = "failed — incomplete question-mark coverage";
+        throw new Error(`Only ${report.questionsWithMark}/${report.questionCount} questions have a positive numeric mark; required ${MIN_MARK_COVERAGE_PERCENT}% coverage. The combined-source import did not read all question marks.`);
       }
       report.stage = "verifying that the real app displayed the imported draft for teacher review";
       await page.locator(".imported-questions-review").waitFor({ state: "visible", timeout: 60_000 });

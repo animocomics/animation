@@ -1,27 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, selectAnswerKeySources } from "../lib/server/provider-import-batches";
+import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses } from "../lib/server/provider-import-batches";
 import type { AnswerKeyImportResult } from "../lib/server/answer-key-import-schema";
 import type { QuestionImportResult } from "../lib/server/question-import-schema";
-
-test("the dedicated key pass includes answer-only and combined sources, never question-only sources", () => {
-  const files = [
-    { name: "questions.pdf — page 1.jpg", data: "q1" },
-    { name: "combined.pdf — page 1.jpg", data: "c1" },
-    { name: "answers.pdf — page 1.jpg", data: "a1" },
-    { name: "questions.pdf — page 2.jpg", data: "q2" },
-  ];
-  const manifest = files.map((file, index) => ({
-    file: index + 1,
-    sourceFile: index === 0 || index === 3 ? 1 : index === 1 ? 2 : 3,
-    name: file.name,
-    role: "teacher selected",
-  }));
-  const selected = selectAnswerKeySources(files, manifest, ["questions", "combined", "answers"]);
-  assert.deepEqual(selected.files.map((file) => file.data), ["c1", "a1"]);
-  assert.deepEqual(selected.manifest.map((entry) => [entry.file, entry.sourceFile]), [[1, 2], [2, 3]]);
-  assert.throws(() => selectAnswerKeySources(files, manifest.slice(0, 1), ["questions"]), /count did not match/);
-});
 
 function answerResult(overrides: Partial<AnswerKeyImportResult["answers"][number]> & { questionNumber: number }): AnswerKeyImportResult["answers"][number] {
   return {

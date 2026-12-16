@@ -8,6 +8,7 @@ import {
   QUESTION_IMPORT_SYSTEM_INSTRUCTIONS,
   normalizeImportedQuestions,
   QuestionImportValidationError,
+  questionImportJsonSchema,
   questionImportResultSchema,
   salvageQuestionImport,
 } from "../lib/server/question-import-schema";
@@ -34,12 +35,25 @@ test("question import keeps a readable draft editable and marks a system fallbac
   const draft = normalizeImportedQuestions(completeImport());
   assert.equal(draft.questions.length, 1);
   assert.equal(draft.questions[0].number, 1);
-  assert.deepEqual(draft.sourceQuestionNumbers, [1], "the printed question number remains available for a later dedicated key pass");
+  assert.deepEqual(draft.sourceQuestionNumbers, [1], "the printed question number stays available for review and separate-key workflows");
   assert.equal(draft.questions[0].maxScore, 2);
   assert.equal(draft.questions[0].rubric[0].points, 2);
   assert.match(draft.questions[0].rubric[0].description, /پیش‌فرض سیستم/);
   assert.ok(draft.warnings.some((warning) => warning.includes("بارم تفصیلی")));
   assert.ok(draft.questions[0].id.startsWith("question_"));
+});
+
+test("one combined-document result carries question text, printed answer, explicit score and rubric together", () => {
+  const result = completeImport();
+  assert.equal(result.questions[0].prompt, "تعریف سلول را بنویسید.");
+  assert.equal(result.questions[0].answer, "سلول واحد ساختاری و عملکردی جانداران است.");
+  assert.equal(result.questions[0].maxScore, 2);
+  const required = questionImportJsonSchema.properties.questions.items.required;
+  assert.ok(required.includes("answer"));
+  assert.ok(required.includes("maxScore"));
+  assert.ok(required.includes("rubric"));
+  assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /نمرهٔ صریح/);
+  assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /بارم تفصیلی/);
 });
 
 test("draft rows keep their unique printed numbers even when the UI numbering becomes sequential", () => {
@@ -143,7 +157,11 @@ test("question import prompt carries explicit file roles and the storage limit i
   const prompt = buildQuestionImportPrompt(JSON.stringify([{ file: 1, role: "فقط سؤال" }, { file: 2, role: "فقط کلید/پاسخ معلم" }]));
   assert.match(prompt, /فقط سؤال/);
   assert.match(prompt, /فقط کلید/);
-  assert.match(prompt, /حدس/);
+  assert.match(prompt, /یک سند آزمون/);
+  assert.match(prompt, /پاسخ مرجع/);
+  assert.match(prompt, /نمرهٔ صریح/);
+  assert.match(prompt, /بارم تفصیلی/);
+  assert.match(prompt, /حدس|احتمالی/);
   assert.equal(MAX_FILE_SIZE_BYTES, 100 * 1024 * 1024);
   assert.ok(MAX_FILE_BASE64_LENGTH >= Math.ceil(MAX_FILE_SIZE_BYTES * 4 / 3));
 });

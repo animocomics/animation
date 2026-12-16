@@ -1,20 +1,17 @@
 name: Live GapGPT Gemini 2.5 Flash import test
 
 "on":
-  # This one live request is intentional: it runs when the exact test harness arrives on
-  # this branch, and can also be re-run manually after changing the Actions secret.
+  # This commit intentionally runs one real PDF read because the user explicitly requested it.
+  # Restore manual-only triggering immediately after that run to prevent future automatic spend.
   push:
     branches: [arena/dfdcef22-animation]
     paths:
       - .github/workflows/gapgpt-gemini-flash-import-smoke.yml
       - scripts/gapgpt-gemini-flash-import-smoke.cjs
       - app/api/grading/import/route.ts
-      - lib/server/providers.ts
+      - lib/server/import-jobs.ts
       - lib/server/question-import-schema.ts
-      - lib/server/answer-key-import-schema.ts
-      - lib/server/provider-import-batches.ts
       - lib/server/provider-file-batches.ts
-      - lib/server/context-budget.ts
       - lib/server/pdf-vision.ts
       - lib/server/pdf-text-reader.ts
   workflow_dispatch:

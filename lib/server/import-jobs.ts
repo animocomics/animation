@@ -22,6 +22,8 @@ export type ImportJobStatus = "working" | "done" | "failed";
 
 export type ImportJobResult = {
   questions?: unknown[];
+  /** Whole-document count reported by a single complete question-import response. */
+  expectedQuestionCount?: number;
   warnings?: string[];
   usage?: unknown;
   /** Grading returns a finished result instead of a draft; one reader, both shapes. */
@@ -160,6 +162,7 @@ export function describeImportJob(
     elapsedSeconds,
     kind: job.kind,
     questions: job.result?.questions,
+    expectedQuestionCount: job.result?.expectedQuestionCount,
     warnings: job.result?.warnings,
     usage: job.result?.usage,
     result: job.result?.result,

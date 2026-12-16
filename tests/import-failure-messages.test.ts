@@ -37,16 +37,32 @@ test("question and key imports get a pollable job before PDF text extraction and
   assert.match(importRoute, /runProviderFileBatches\(/, "the provider call must be split by its per-request file limit");
 });
 
-test("combined sources run a dedicated key read after question extraction, with source-number linking and a full-job call preflight", () => {
+test("combined PDF imports read full pages once for questions, answers and marks, with a preflight before the provider call", () => {
   const questionCall = importRoute.indexOf('task: "question-import"');
-  const answerKeyCall = importRoute.indexOf('task: "answer-key-import"', questionCall);
-  const preflight = importRoute.indexOf("if (plannedCalls > totalCallBudget)");
+  const preflight = importRoute.indexOf("if (questionPlan.batches.length > totalCallBudget)");
   const questionPlan = importRoute.indexOf("const questionPlan = planProviderFileBatchRun");
-  assert.ok(questionPlan >= 0 && preflight > questionPlan && preflight < questionCall, "both phases must fit the safety window before any paid call begins");
-  assert.ok(questionCall >= 0 && answerKeyCall > questionCall, "the key task must run after questions exist");
-  assert.match(importRoute, /selectAnswerKeySources\(/, "question-only files must not be sent to the dedicated key reader");
-  assert.match(importRoute, /sourceQuestionNumbers: draft\.sourceQuestionNumbers/, "renumbered draft rows must link using the printed question number");
-  assert.match(importRoute, /allowPartial: true/, "a partly readable key must remain a reviewable draft, not discard the readable questions");
+  assert.ok(questionPlan >= 0 && preflight > questionPlan && preflight < questionCall, "the complete one-pass plan must fit the safety window before any paid call begins");
+  assert.match(importRoute, /const fullPageRead = input\.mode === "questions-and-key"/, "combined imports must keep each original PDF page intact");
+  assert.match(importRoute, /maxPartsPerSource = fullPageRead \? 1/);
+  assert.match(importRoute, /linePartsPerSource = fullPageRead \? 1/);
+  assert.doesNotMatch(importRoute, /selectAnswerKeySources\(/, "combined sources must not send the whole PDF through a second key-only pass");
+  assert.equal((importRoute.match(/task: "answer-key-import"/g) ?? []).length, 1, "the separate key path remains only for answer-key-only imports");
+  assert.match(importRoute, /task: "question-import"/, "the one question-import schema already carries answers, maxScore and rubric");
+});
+
+test("the live workflow has manual dispatch and labels any temporary push-triggered run as explicitly authorized", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/gapgpt-gemini-flash-import-smoke.yml", import.meta.url), "utf8");
+  assert.match(workflow, /workflow_dispatch:/);
+  if (/^\s*push:/m.test(workflow)) {
+    assert.match(workflow, /one real PDF read because the user explicitly requested it/);
+  }
+});
+
+test("the live smoke checks the model-reported document count, not a hard-coded question total", () => {
+  const smoke = readFileSync(new URL("../scripts/gapgpt-gemini-flash-import-smoke.cjs", import.meta.url), "utf8");
+  assert.doesNotMatch(smoke, /EXPECTED_QUESTION_COUNT|exactly 20/i);
+  assert.match(smoke, /report\.expectedQuestionCount/);
+  assert.match(smoke, /report\.questionCount !== report\.expectedQuestionCount/);
 });
 
 test("a scan's missing text layer is logged as an expected local-raster fallback, not an error", () => {
