@@ -365,6 +365,18 @@ test("the Kaya deep test is runnable from the panel console", () => {
   }
 });
 
+test("the live Kaya PDF smoke uses only its Actions secret and checks document-reported coverage", () => {
+  const smoke = fs.readFileSync(path.join(root, "scripts/gapgpt-gemini-flash-import-smoke.cjs"), "utf8");
+  const workflow = fs.readFileSync(path.join(root, ".github/workflows/kaya-ai-import-smoke.yml"), "utf8");
+  assert.ok(smoke.includes('kaya: "KAYAAI_API_KEY"'));
+  assert.ok(smoke.includes("delete appEnv.KAYAAI_API_KEY"));
+  assert.ok(smoke.includes("report.questionCount !== report.expectedQuestionCount"));
+  assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
+  assert.ok(workflow.includes("NOMREH_LIVE_PROVIDER: kaya"));
+  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: deepseek/deepseek-v4.1-flash"));
+  assert.match(workflow, /workflow_dispatch:/);
+});
+
 test("the panel can test the real key without a console", () => {
   // The operator has no shell, only the Plesk npm box, and that box rejected every
   // command that was not `npm run <script>`. A test that lives in the panel needs

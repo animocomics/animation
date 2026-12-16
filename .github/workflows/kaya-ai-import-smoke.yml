@@ -1,0 +1,113 @@
+name: Live Kaya AI PDF import test
+
+"on":
+  # One explicitly authorized live read for this branch; restore to manual-only immediately afterward.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - .github/workflows/kaya-ai-import-smoke.yml
+      - scripts/gapgpt-gemini-flash-import-smoke.cjs
+      - app/api/grading/import/route.ts
+      - lib/server/import-jobs.ts
+      - lib/server/question-import-schema.ts
+      - lib/server/provider-file-batches.ts
+      - lib/server/pdf-vision.ts
+      - lib/server/pdf-text-reader.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: kaya-ai-live-import
+  cancel-in-progress: false
+
+jobs:
+  live-kaya-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check that the requested secret is present (never print its value)
+        env:
+          KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KAYAAI_API_KEY:-}" ]; then
+            echo "::error::Secret KAYAAI_API_KEY is not available to this workflow. No provider request was made."
+            exit 1
+          fi
+          echo "KAYAAI_API_KEY is available to the runner; its value is hidden."
+      - name: Install the application
+        run: npm ci --no-audit --no-fund
+      - name: Build the production app for the real upload UI test
+        run: |
+          npm run build:source
+          npm run build:assets
+      - name: Install Chromium for the real upload UI test
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Fetch the named PDF from main without adding it to this branch
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin main
+          pdf_name='امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf'
+          pdf_path="$RUNNER_TEMP/$pdf_name"
+          git cat-file -e "origin/main:$pdf_name"
+          git show "origin/main:$pdf_name" > "$pdf_path"
+          test -s "$pdf_path"
+          printf 'NOMREH_TEST_PDF_PATH=%s\n' "$pdf_path" >> "$GITHUB_ENV"
+          echo "Fetched the requested PDF from origin/main; the file is not published as a workflow artifact."
+      - name: Upload the combined PDF in the real app and run Kaya AI
+        env:
+          KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+          NOMREH_LIVE_PROVIDER: kaya
+          NOMREH_LIVE_MODEL: deepseek/deepseek-v4.1-flash
+          NOMREH_ADMIN_USERNAME: live-admin
+          NOMREH_ADMIN_PASSWORD: LiveTestAdmin123
+          NOMREH_TEACHER_USERNAME: live-teacher
+          NOMREH_TEACHER_PASSWORD: LiveTestTeacher123
+          NOMREH_LIVE_BASE_URL: http://127.0.0.1:3187
+          NOMREH_LIVE_REPORT_PATH: ${{ runner.temp }}/kaya-live-import.md
+        run: node scripts/gapgpt-gemini-flash-import-smoke.cjs --pdf "$NOMREH_TEST_PDF_PATH"
+      - name: Publish the redacted result to the check run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_PATH: ${{ runner.temp }}/kaya-live-import.md
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$REPORT_PATH" ]; then
+            printf 'The live test did not produce a report; no diagnostic content is available.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -n "${KAYAAI_API_KEY:-}" ] && grep -Fq -- "$KAYAAI_API_KEY" "$REPORT_PATH"; then
+            printf 'The report contained the configured credential and was withheld.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          check_id=$(gh api "repos/$GH_REPOSITORY/commits/$GH_SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "live-kaya-import")] | max_by(.started_at).id' 2>/dev/null || true)
+          if [ -z "$check_id" ]; then
+            echo "A redacted report was written to the job summary; no matching check run was found."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["REPORT_PATH"]).read_text()
+          Path(os.path.join(os.environ["RUNNER_TEMP"], "kaya-check-output.json")).write_text(json.dumps({
+              "output": {"title": "Live Kaya AI PDF import result", "summary": report}
+          }))
+          PY
+          gh api --method PATCH "repos/$GH_REPOSITORY/check-runs/$check_id" --input "$RUNNER_TEMP/kaya-check-output.json" >/dev/null
+          echo "Published only the redacted report to the check run."

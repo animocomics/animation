@@ -3,8 +3,8 @@
 
 /*
  * A one-run, real-app acceptance test for the exact question-and-answer-key upload path.
- * The API key is supplied only through GAPGPT_API_KEY, saved through Nomreh's admin API,
- * and is never printed. The document is supplied as --pdf and is uploaded by the browser
+ * Provider/model/key are selected by environment; credentials are saved only through
+ * Nomreh's admin API and never printed. The document is supplied as --pdf and uploaded
  * through the same combined-file control a teacher uses.
  */
 const assert = require("node:assert/strict");
@@ -17,12 +17,15 @@ const { chromium } = require("playwright");
 
 const ROOT = path.resolve(__dirname, "..");
 const BASE_URL = (process.env.NOMREH_LIVE_BASE_URL || "http://127.0.0.1:3187").replace(/\/+$/, "");
-const PROVIDER = "gapgpt";
-const MODEL = "gemini-2.5-flash";
+const PROVIDER = process.env.NOMREH_LIVE_PROVIDER || "gapgpt";
+const MODEL = process.env.NOMREH_LIVE_MODEL || (PROVIDER === "kaya" ? "deepseek/deepseek-v4.1-flash" : "gemini-2.5-flash");
+const PROVIDER_LABELS = { gapgpt: "GapGPT", kaya: "Kaya AI" };
+const PROVIDER_LABEL = PROVIDER_LABELS[PROVIDER] || PROVIDER;
+const API_KEY_ENV = { gapgpt: "GAPGPT_API_KEY", kaya: "KAYAAI_API_KEY" }[PROVIDER] || "";
 const MIN_ANSWER_COVERAGE_PERCENT = 100;
 const MIN_MARK_COVERAGE_PERCENT = 100;
 const PDF_NAME = "امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf";
-const API_KEY = process.env.GAPGPT_API_KEY || "";
+const API_KEY = API_KEY_ENV ? process.env[API_KEY_ENV] || "" : "";
 const ADMIN_USERNAME = process.env.NOMREH_ADMIN_USERNAME || "live-admin";
 const ADMIN_PASSWORD = process.env.NOMREH_ADMIN_PASSWORD || "LiveTestAdmin123";
 const TEACHER_USERNAME = process.env.NOMREH_TEACHER_USERNAME || "live-teacher";
@@ -121,7 +124,7 @@ async function browserUiState(page) {
 
 function appendSummary(report) {
   const lines = [
-    "## Live app test — GapGPT / Gemini 2.5 Flash",
+    `## Live app test — ${PROVIDER_LABEL} / ${MODEL}`,
     "",
     `- Provider/model: \`${PROVIDER}\` / \`${MODEL}\``,
     `- Acceptance target: the document-reported question count matches the draft; ${MIN_ANSWER_COVERAGE_PERCENT}% usable answers; ${MIN_MARK_COVERAGE_PERCENT}% positive question-mark coverage`,
@@ -247,21 +250,23 @@ async function main() {
 
   try {
     report.stage = "checking the configured Actions secret";
+    if (!API_KEY_ENV) throw new Error(`Unsupported live provider: ${PROVIDER}.`);
     if (!API_KEY) {
       report.status = "blocked — missing secret";
-      throw new Error("The GitHub Actions secret Gapgpt_api_key was not provided as GAPGPT_API_KEY; no provider request was made.");
+      throw new Error(`The GitHub Actions secret for ${API_KEY_ENV} was not provided; no provider request was made.`);
     }
     if (API_KEY.length < 12) throw new Error("The configured API key is shorter than the app's minimum accepted length; no provider request was made.");
     report.stage = "validating the requested PDF";
     const pdfPath = parsePdfArgument();
     report.pdfSha256 = createHash("sha256").update(readFileSync(pdfPath)).digest("hex");
-    dataDir = mkdtempSync(path.join(os.tmpdir(), "nomreh-gapgpt-live-"));
+    dataDir = mkdtempSync(path.join(os.tmpdir(), `nomreh-${PROVIDER}-live-`));
 
     report.stage = "starting the isolated Nomreh app";
     const appEnv = { ...process.env };
     // The web process only needs the encrypted key saved through /api/provider; do not
     // inherit the Actions secret into its environment or child process.
     delete appEnv.GAPGPT_API_KEY;
+    delete appEnv.KAYAAI_API_KEY;
     Object.assign(appEnv, {
       NODE_ENV: "production",
       NOMREH_COOKIE_SECURE: "0",
@@ -295,14 +300,14 @@ async function main() {
     const adminUser = await responseJson(adminLogin, "Administrator login");
     assert.equal(adminUser.user?.role, "admin", "the seeded administrator account must authenticate as admin");
 
-    report.stage = "saving GapGPT and Gemini 2.5 Flash through the admin app API";
+    report.stage = `saving ${PROVIDER_LABEL} and ${MODEL} through the admin app API`;
     const saveProvider = await adminContext.request.post(`${BASE_URL}/api/provider`, {
       data: { provider: PROVIDER, model: MODEL, apiKey: API_KEY },
       timeout: 30_000,
     });
     const providerPayload = await responseJson(saveProvider, "Saving the selected provider/model in Nomreh");
-    assert.equal(providerPayload.status?.provider, PROVIDER, "Nomreh must store GapGPT as the provider");
-    assert.equal(providerPayload.status?.model, MODEL, "Nomreh must store the exact Gemini 2.5 Flash model");
+    assert.equal(providerPayload.status?.provider, PROVIDER, `Nomreh must store ${PROVIDER_LABEL} as the provider`);
+    assert.equal(providerPayload.status?.model, MODEL, `Nomreh must store the exact ${MODEL} model`);
     assert.equal(providerPayload.status?.configured, true, "Nomreh must be able to decrypt the saved API key");
 
     report.stage = "authenticating the teacher through Nomreh's visible login form";
