@@ -55,9 +55,11 @@ jobs:
           set -euo pipefail
           git fetch --depth=1 origin main
           pdf_name='امتحان نهایی فیزیک 3 دوازدهم تجربی دی 97 + پاسخ.pdf'
+          pdf_path="$RUNNER_TEMP/$pdf_name"
           git cat-file -e "origin/main:$pdf_name"
-          git show "origin/main:$pdf_name" > "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
-          test -s "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
+          git show "origin/main:$pdf_name" > "$pdf_path"
+          test -s "$pdf_path"
+          printf 'NOMREH_TEST_PDF_PATH=%s\n' "$pdf_path" >> "$GITHUB_ENV"
           echo "Fetched the requested PDF from origin/main; the file is not published as a workflow artifact."
       - name: Upload as combined questions and answer key in the app, then run Gemini 2.5 Flash
         env:
@@ -68,7 +70,7 @@ jobs:
           NOMREH_TEACHER_PASSWORD: LiveTestTeacher123
           NOMREH_LIVE_BASE_URL: http://127.0.0.1:3187
           NOMREH_LIVE_REPORT_PATH: ${{ runner.temp }}/gapgpt-live-import.md
-        run: node scripts/gapgpt-gemini-flash-import-smoke.cjs --pdf "$RUNNER_TEMP/physics-final-1397-answer-key.pdf"
+        run: node scripts/gapgpt-gemini-flash-import-smoke.cjs --pdf "$NOMREH_TEST_PDF_PATH"
       - name: Publish the redacted result to the check run
         if: always()
         env:
