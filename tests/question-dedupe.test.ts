@@ -69,5 +69,6 @@ test("a real import collapses the duplicate and says so, without losing others",
   assert.equal(result.questions.length, 2);
   assert.deepEqual(result.questions.map((question) => question.prompt), [Q1, Q3]);
   assert.equal(result.questions[0].answer, "الف", "the copy with the key survives");
+  assert.deepEqual(result.deduplicatedQuestionNumbers, [2], "retain the source number of a duplicate for targeted recovery/diagnostics");
   assert.ok(result.warnings.some((warning) => warning.includes("هم‌پوشان")));
 });

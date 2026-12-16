@@ -1,7 +1,7 @@
 name: Live Kaya AI PDF import test
 
 "on":
-  # Temporary one-shot trigger for this verified recovery change; remove after the run.
+  # Temporary one-shot trigger for this post-normalization recovery check; remove after the run.
   push:
     branches:
       - arena/dfdcef22-animation

@@ -129,6 +129,7 @@ test("contradictory extraction is dropped by number and the sound questions surv
   // how a readable question disappears from a two-question sheet.
   assert.deepEqual(result.questions.map((question) => question.prompt), ["تعریف سلول", "گزینهٔ ناخوانا"]);
   assert.deepEqual(result.dropped.map((item) => item.number), [2]);
+  assert.deepEqual(result.droppedSourceQuestionNumbers, [2], "keep the original printed number for a safe targeted repair");
   assert.match(result.dropped[0].reasons[0], /جمع بارم/);
   assert.ok(result.warnings.some((warning) => warning.includes("سؤال‌های 2")));
   assert.ok(importNotesOf(result.questions[1]).some((note) => note.includes("ناخوانا")), "the unreadable option is named as a note");

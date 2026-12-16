@@ -279,9 +279,10 @@ function rubricFor(question: QuestionImportResult["questions"][number], warnings
  * duplicate number — is dropped and reported by number.
  */
 export function normalizeImportedQuestions(result: QuestionImportResult):
-  { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }>; sourceQuestionNumbers: Array<number | null> } {
+  { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }>; droppedSourceQuestionNumbers: number[]; sourceQuestionNumbers: Array<number | null>; deduplicatedQuestionNumbers: number[] } {
   const warnings = result.warnings.map((warning) => warning.trim()).filter(Boolean).slice(0, 30);
   const dropped: Array<{ number: number; reasons: string[] }> = [];
+  const droppedSourceQuestionNumbers: number[] = [];
   const missingKeys: number[] = [];
   const sorted = [...result.questions].sort((left, right) => left.number - right.number);
 
@@ -360,7 +361,11 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
       rubric = rubricFor({ ...question, number }, warnings);
     }
 
-    if (reasons.length) { dropped.push({ number, reasons }); continue; }
+    if (reasons.length) {
+      dropped.push({ number, reasons });
+      if (question.number > 0) droppedSourceQuestionNumbers.push(question.number);
+      continue;
+    }
     if (!question.complete) notes.push(...question.issues.map((issue) => issue.trim()).filter(Boolean));
     kept.push({ draft: question, questions: notes, rubric });
   }
@@ -368,6 +373,9 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
   // Overlapping bands return the same question twice; collapse those before anything
   // else looks at the list, so a seven-question sheet cannot arrive as nine rows.
   const deduped = dedupeQuestions(kept.map((item) => ({ ...item, prompt: item.draft.prompt, answer: item.draft.answer })));
+  const deduplicatedQuestionNumbers = [...new Set(
+    deduped.groups.flatMap((group) => group.dropped.map((item) => item.draft.number).filter((number) => number > 0)),
+  )];
   if (deduped.groups.length) {
     const removed = deduped.groups.reduce((sum, group) => sum + group.dropped.length, 0);
     kept.length = 0;
@@ -415,7 +423,9 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
   return {
     warnings: finalWarnings,
     dropped,
+    droppedSourceQuestionNumbers: [...new Set(droppedSourceQuestionNumbers)],
     sourceQuestionNumbers,
+    deduplicatedQuestionNumbers,
     questions: kept.map((item, index) => {
       const type = item.draft.type as QuestionType;
       const question: Question & { importNotes?: string[] } = {

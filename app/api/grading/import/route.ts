@@ -390,7 +390,20 @@ export async function POST(request: Request) {
         const initialExpectedQuestionCount = batchRun.batches.length === 1
           ? batchRun.responses[0]?.result.expectedQuestionCount
           : undefined;
-        const recoveryCallLimit = Math.max(0, Math.min(8, totalCallBudget - batchRun.batches.length));
+        const recoveryCallLimit = Math.max(0, Math.min(12, totalCallBudget - batchRun.batches.length));
+        const targetedRecoveryCall = (expectedQuestionCount: number, questionNumbers: number[]) => {
+          providerCallStarted = true;
+          return callProvider({
+            ...config,
+            task: "question-import",
+            allowEmptyQuestionBatch: true,
+            prompt: `${buildQuestionImportRepairPrompt(JSON.stringify(manifest), expectedQuestionCount, questionNumbers)}${textSupplement}`,
+            files: providerFiles,
+          }).then((repairResponse) => {
+            providerCallsSucceeded += 1;
+            return repairResponse;
+          });
+        };
         const recovery = batchRun.batches.length === 1 && initialExpectedQuestionCount !== undefined
           ? await recoverMissingQuestionImportResponses(batchRun.responses[0], {
               maxAdditionalCalls: recoveryCallLimit,
@@ -402,22 +415,10 @@ export async function POST(request: Request) {
                 );
                 logImport(`question recovery ${callNumber}: targets ${questionNumbers.join(",")}`);
               },
-              call: (questionNumbers) => {
-                providerCallStarted = true;
-                return callProvider({
-                  ...config,
-                  task: "question-import",
-                  allowEmptyQuestionBatch: true,
-                  prompt: `${buildQuestionImportRepairPrompt(JSON.stringify(manifest), initialExpectedQuestionCount, questionNumbers)}${textSupplement}`,
-                  files: providerFiles,
-                }).then((response) => {
-                  providerCallsSucceeded += 1;
-                  return response;
-                });
-              },
+              call: (questionNumbers) => targetedRecoveryCall(initialExpectedQuestionCount, questionNumbers),
             })
           : undefined;
-        const questionResponses = recovery?.responses ?? batchRun.responses;
+        const questionResponses = [...(recovery?.responses ?? batchRun.responses)];
         const recoveryWarnings: string[] = [];
         if (recovery?.missingQuestionNumbers.length) {
           const recoveredCount = recovery.recoveredQuestionNumbers.filter((number) =>
@@ -432,21 +433,122 @@ export async function POST(request: Request) {
               : "سرویس‌دهنده در درخواست تکمیلی پاسخ معتبر نداد.";
             recoveryWarnings.push(`بازیابی هدفمند متوقف شد؛ پیش‌نویس اولیه حفظ شد. ${safeFailure}`);
           }
-          if (recovery.unresolvedQuestionNumbers.length) {
-            recoveryWarnings.push(`شمارهٔ سؤال‌های ${recovery.unresolvedQuestionNumbers.join("، ")} پس از بازیابی هدفمند هنوز پاسخ معتبر ندارند؛ با برگهٔ اصلی تطبیق دهید.`);
-          }
-          if (recovery.unresolvedQuestionNumbers.length && recovery.attemptedCalls >= recoveryCallLimit) {
-            recoveryWarnings.push(`سقف بازیابی هدفمند (${recoveryCallLimit} تماس تکمیلی) یا سقف امن ${totalCallBudget} درخواست اجازهٔ تکمیل همهٔ شماره‌های جاافتاده را نداد؛ هیچ سؤال دیگری حدس زده نشد.`);
-          }
         }
 
         setImportStep(started.job.id, "در حال ادغام پاسخ‌های همهٔ دسته‌ها و ساخت پیش‌نویس");
-        const response = mergeQuestionProviderResponses(questionResponses, providerFiles.length, {
-          addTransportBatchWarning: batchRun.batches.length > 1,
-          ...(initialExpectedQuestionCount === undefined ? {} : { expectedQuestionCount: initialExpectedQuestionCount }),
-        });
-        response.result.warnings = [...new Set([...response.result.warnings, ...recoveryWarnings])].slice(0, 100);
-        const draft = normalizeImportedQuestions(response.result);
+        const mergeQuestionResponses = (responses = questionResponses) => {
+          const merged = mergeQuestionProviderResponses(responses, providerFiles.length, {
+            addTransportBatchWarning: batchRun.batches.length > 1,
+            ...(initialExpectedQuestionCount === undefined ? {} : { expectedQuestionCount: initialExpectedQuestionCount }),
+          });
+          merged.result.warnings = [...new Set([...merged.result.warnings, ...recoveryWarnings])].slice(0, 100);
+          return merged;
+        };
+        let response = mergeQuestionResponses();
+        let draft = normalizeImportedQuestions(response.result);
+        const recoveryCallsUsed = recovery?.attemptedCalls ?? 0;
+
+        /*
+         * A structurally valid JSON row can still be refused by the draft normaliser (for example,
+         * an impossible rubric total) or collapsed as a duplicate. Repair those source numbers too;
+         * otherwise the recovery loop could report success while the teacher still gets fewer rows.
+         */
+        if (
+          initialExpectedQuestionCount !== undefined
+          && draft.questions.length < initialExpectedQuestionCount
+          && recoveryCallsUsed < recoveryCallLimit
+        ) {
+          const rawNumbers = new Set(response.result.questions.map((question) => question.number));
+          const absentFromModel = Array.from(
+            { length: initialExpectedQuestionCount },
+            (_, index) => index + 1,
+          ).filter((number) => !rawNumbers.has(number));
+          const requestedAgain = [...new Set([
+            ...absentFromModel,
+            ...draft.droppedSourceQuestionNumbers,
+            ...draft.deduplicatedQuestionNumbers,
+          ])].filter((number) =>
+            Number.isInteger(number) && number >= 1 && number <= initialExpectedQuestionCount,
+          );
+
+          if (requestedAgain.length) {
+            const targetSet = new Set(requestedAgain);
+            const repairSeed = {
+              result: {
+                ...response.result,
+                questions: response.result.questions.filter((question) => !targetSet.has(question.number)),
+              },
+              usage: { inputTokens: 0, outputTokens: 0 },
+            };
+            const followUp = await recoverMissingQuestionImportResponses(repairSeed, {
+              maxAdditionalCalls: recoveryCallLimit - recoveryCallsUsed,
+              intervalMs: callBudget(process.env, config.provider).intervalMs,
+              onStep: ({ questionNumbers, callNumber }) => {
+                const overallCall = recoveryCallsUsed + callNumber;
+                setImportStep(
+                  started.job.id,
+                  `در حال اصلاح سؤال‌های نهایی ${questionNumbers.join("، ")} (${overallCall}/${recoveryCallLimit})`,
+                );
+                logImport(`post-normalization recovery ${overallCall}: targets ${questionNumbers.join(",")}`);
+              },
+              call: (questionNumbers) => targetedRecoveryCall(initialExpectedQuestionCount, questionNumbers),
+            });
+            const followUpResponses = followUp.responses.slice(1);
+            if (followUp.attemptedCalls > 0) {
+              const candidateResponses = questionResponses.map((existing) => ({
+                ...existing,
+                result: {
+                  ...existing.result,
+                  questions: existing.result.questions.filter((question) => !targetSet.has(question.number)),
+                },
+              }));
+              candidateResponses.push(...followUpResponses);
+              const candidateMerged = mergeQuestionResponses(candidateResponses);
+              const candidateDraft = normalizeImportedQuestions(candidateMerged.result);
+              if (candidateDraft.questions.length > draft.questions.length) {
+                questionResponses.splice(0, questionResponses.length, ...candidateResponses);
+                response = candidateMerged;
+                draft = candidateDraft;
+              } else {
+                // Keep the already-usable extraction if a retry did not improve the actual draft,
+                // but still account for every provider token and warning from the retry.
+                questionResponses.push(...followUpResponses.map((retry) => ({
+                  ...retry,
+                  result: { ...retry.result, questions: [] },
+                })));
+                response = mergeQuestionResponses();
+                draft = normalizeImportedQuestions(response.result);
+              }
+            }
+            if (followUp.missingQuestionNumbers.length) {
+              const recoveredCount = followUp.recoveredQuestionNumbers.filter((number) =>
+                followUp.missingQuestionNumbers.includes(number),
+              ).length;
+              recoveryWarnings.push(
+                `پس از بررسی پیش‌نویس، ${recoveredCount} از ${followUp.missingQuestionNumbers.length} شمارهٔ ردشده یا جاافتاده در ${followUp.attemptedCalls} تماس تکمیلی بازخوانی شد.`,
+              );
+            }
+            if (followUp.failure) {
+              const safeFailure = followUp.failure instanceof ProviderError
+                ? teacherSafeError(followUp.failure).error
+                : "سرویس‌دهنده در بازخوانی تکمیلی پاسخ معتبر نداد.";
+              recoveryWarnings.push(`بازخوانی سؤال‌های ردشده متوقف شد؛ پیش‌نویس قبلی حفظ شد. ${safeFailure}`);
+            }
+            if (followUp.unresolvedQuestionNumbers.length) {
+              recoveryWarnings.push(`شمارهٔ سؤال‌های ${followUp.unresolvedQuestionNumbers.join("، ")} پس از بازخوانی هنوز پاسخ معتبر ندارند.`);
+            }
+            response = mergeQuestionResponses();
+            draft = normalizeImportedQuestions(response.result);
+          }
+        }
+        if (initialExpectedQuestionCount !== undefined && draft.questions.length < initialExpectedQuestionCount) {
+          recoveryWarnings.push(
+            `پس از بازیابی هدفمند، پیش‌نویس نهایی ${draft.questions.length} از ${initialExpectedQuestionCount} سؤال را دارد؛ شمارش کامل تأیید نشد.`,
+          );
+          response = mergeQuestionResponses();
+          draft = normalizeImportedQuestions(response.result);
+        }
+
         // A question that was read but needs a human eye carries its own note. It is shown
         // as a warning beside that question, and stripped from the payload so the saved
         // exam keeps exactly the shape the rest of the app validates.
