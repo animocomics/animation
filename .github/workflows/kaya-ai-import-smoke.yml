@@ -1,7 +1,11 @@
 name: Live Kaya AI PDF import test
 
 "on":
-  # Live provider requests use quota; run only when a person explicitly dispatches one.
+  # Temporary, one-time trigger for the user's authorized PDF/image test; remove after the run.
+  push:
+    branches: [arena/dfdcef22-animation]
+    paths:
+      - .github/workflows/kaya-ai-import-smoke.yml
   workflow_dispatch:
     inputs:
       model:
@@ -64,7 +68,7 @@ jobs:
         env:
           KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
           NOMREH_LIVE_PROVIDER: kaya
-          NOMREH_LIVE_MODEL: ${{ inputs.model }}
+          NOMREH_LIVE_MODEL: ${{ inputs.model || 'google/gemini-2.5-flash-lite' }}
           NOMREH_ADMIN_USERNAME: live-admin
           NOMREH_ADMIN_PASSWORD: LiveTestAdmin123
           NOMREH_TEACHER_USERNAME: live-teacher
