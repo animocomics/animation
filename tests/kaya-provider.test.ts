@@ -388,7 +388,7 @@ test("the live Kaya PDF smoke uses only its Actions secret and checks document-r
   assert.ok(smoke.includes("report.questionCount !== report.expectedQuestionCount"));
   assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
   assert.ok(workflow.includes("NOMREH_LIVE_PROVIDER: kaya"));
-  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: ${{ inputs.model }}"));
+  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: ${{ inputs.model || 'google/gemini-2.5-flash-lite' }}"));
   assert.ok(workflow.includes("Kaya vision-capable model ID from the account catalogue"));
   assert.match(workflow, /workflow_dispatch:/);
   assert.doesNotMatch(workflow, /^\s*push:/m, "the live provider call must never run automatically on pushes");
