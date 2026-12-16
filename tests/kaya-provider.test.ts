@@ -10,10 +10,9 @@ import { visionVerdict } from "../lib/server/vision-capability";
 
 const root = path.resolve(__dirname, "..");
 
-test("Kaya AI defaults to a catalogue-listed vision model for page imports", () => {
-  assert.equal(RECOMMENDED_MODELS.kaya, "google/gemini-2.5-flash");
-  assert.ok(FALLBACK_MODEL_OPTIONS.kaya.includes(RECOMMENDED_MODELS.kaya));
-  assert.equal(visionVerdict(RECOMMENDED_MODELS.kaya), "yes");
+test("Kaya does not default to a text-only or key-unsupported model", () => {
+  assert.equal(RECOMMENDED_MODELS.kaya, "", "Kaya model access is key-specific; require the admin to choose from account discovery");
+  assert.ok(FALLBACK_MODEL_OPTIONS.kaya.some((model) => visionVerdict(model) === "yes"), "the model picker must offer known vision-capable candidates");
   assert.equal(SUPPORTS_ACCOUNT_MODEL_DISCOVERY.kaya, true);
 });
 
@@ -375,8 +374,10 @@ test("the live Kaya PDF smoke uses only its Actions secret and checks document-r
   assert.ok(smoke.includes("report.questionCount !== report.expectedQuestionCount"));
   assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
   assert.ok(workflow.includes("NOMREH_LIVE_PROVIDER: kaya"));
-  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: google/gemini-2.5-flash"));
+  assert.ok(workflow.includes("NOMREH_LIVE_MODEL: ${{ inputs.model }}"));
+  assert.ok(workflow.includes("Kaya vision-capable model ID from the account catalogue"));
   assert.match(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /^\s*push:/m, "the live provider call must never run automatically on pushes");
 });
 
 test("the panel can test the real key without a console", () => {

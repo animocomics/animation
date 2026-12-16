@@ -18,7 +18,7 @@ const { chromium } = require("playwright");
 const ROOT = path.resolve(__dirname, "..");
 const BASE_URL = (process.env.NOMREH_LIVE_BASE_URL || "http://127.0.0.1:3187").replace(/\/+$/, "");
 const PROVIDER = process.env.NOMREH_LIVE_PROVIDER || "gapgpt";
-const MODEL = process.env.NOMREH_LIVE_MODEL || (PROVIDER === "kaya" ? "google/gemini-2.5-flash" : "gemini-2.5-flash");
+const MODEL = process.env.NOMREH_LIVE_MODEL || (PROVIDER === "kaya" ? "" : "gemini-2.5-flash");
 const PROVIDER_LABELS = { gapgpt: "GapGPT", kaya: "Kaya AI" };
 const PROVIDER_LABEL = PROVIDER_LABELS[PROVIDER] || PROVIDER;
 const API_KEY_ENV = { gapgpt: "GAPGPT_API_KEY", kaya: "KAYAAI_API_KEY" }[PROVIDER] || "";
@@ -256,6 +256,7 @@ async function main() {
       throw new Error(`The GitHub Actions secret for ${API_KEY_ENV} was not provided; no provider request was made.`);
     }
     if (API_KEY.length < 12) throw new Error("The configured API key is shorter than the app's minimum accepted length; no provider request was made.");
+    if (!MODEL.trim()) throw new Error(`A model ID must be selected for ${PROVIDER_LABEL}; no provider request was made.`);
     report.stage = "validating the requested PDF";
     const pdfPath = parsePdfArgument();
     report.pdfSha256 = createHash("sha256").update(readFileSync(pdfPath)).digest("hex");

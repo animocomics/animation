@@ -1,19 +1,13 @@
 name: Live Kaya AI PDF import test
 
 "on":
-  # One explicitly authorized live read for this branch; restore to manual-only immediately afterward.
-  push:
-    branches: [arena/dfdcef22-animation]
-    paths:
-      - .github/workflows/kaya-ai-import-smoke.yml
-      - scripts/gapgpt-gemini-flash-import-smoke.cjs
-      - app/api/grading/import/route.ts
-      - lib/server/import-jobs.ts
-      - lib/server/question-import-schema.ts
-      - lib/server/provider-file-batches.ts
-      - lib/server/pdf-vision.ts
-      - lib/server/pdf-text-reader.ts
+  # Live provider requests use quota; run only when a person explicitly dispatches one.
   workflow_dispatch:
+    inputs:
+      model:
+        description: "Kaya vision-capable model ID from the account catalogue"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -70,7 +64,7 @@ jobs:
         env:
           KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
           NOMREH_LIVE_PROVIDER: kaya
-          NOMREH_LIVE_MODEL: google/gemini-2.5-flash
+          NOMREH_LIVE_MODEL: ${{ inputs.model }}
           NOMREH_ADMIN_USERNAME: live-admin
           NOMREH_ADMIN_PASSWORD: LiveTestAdmin123
           NOMREH_TEACHER_USERNAME: live-teacher

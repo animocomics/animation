@@ -113,8 +113,8 @@ export const RECOMMENDED_MODELS: Record<ProviderId, string> = {
   minimax: "MiniMax-M3.1-Flash",
   inkling: "thinkingmachines/Inkling-Small:peft:262144:sampling-nvfp4",
   mistral: "mistral-large-4",
-  // Kaya's DeepSeek IDs are text-only; default to a catalogue model that can see PDF page images.
-  kaya: "google/gemini-2.5-flash",
+  // Model access is key-specific; require the admin to discover/select a vision model for Kaya.
+  kaya: "",
   // A general vision model that is reliable on Persian handwriting; the operator
   // can switch to a cheaper Flash model from the same page once grading is proven.
   gapgpt: "gemini-2.5-pro",
