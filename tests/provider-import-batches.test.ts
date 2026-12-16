@@ -119,6 +119,36 @@ test("truncated imports retry only unresolved question numbers and narrow groups
   assert.deepEqual(recovered.responses.at(-1)?.result.questions.map((item) => item.number), [5, 6]);
 });
 
+test("targeted question recovery can isolate each missing source row into a one-question repair", async () => {
+  const question = (number: number): QuestionImportResult["questions"][number] => ({
+    number,
+    type: "short_answer",
+    prompt: `سؤال ${number}`,
+    maxScore: 1,
+    answer: "پاسخ",
+    options: [],
+    acceptedAnswers: [],
+    rubric: [],
+    complete: true,
+    issues: [],
+  });
+  const calls: number[][] = [];
+  const recovered = await recoverMissingQuestionImportResponses(
+    { result: { questions: [question(1)], warnings: [], expectedQuestionCount: 4 }, usage: { inputTokens: 1, outputTokens: 1 } },
+    {
+      maxAdditionalCalls: 3,
+      maxQuestionsPerCall: 1,
+      call: async (numbers) => {
+        calls.push(numbers);
+        return { result: { questions: numbers.map(question), warnings: [] }, usage: { inputTokens: 1, outputTokens: 1 } };
+      },
+    },
+  );
+  assert.deepEqual(calls, [[2], [3], [4]]);
+  assert.deepEqual(recovered.recoveredQuestionNumbers, [2, 3, 4]);
+  assert.deepEqual(recovered.unresolvedQuestionNumbers, []);
+});
+
 test("targeted recovery keeps unfinished targets visible when its call budget is exhausted", async () => {
   const question = (number: number): QuestionImportResult["questions"][number] => ({
     number,

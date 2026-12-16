@@ -390,7 +390,10 @@ export async function POST(request: Request) {
         const initialExpectedQuestionCount = batchRun.batches.length === 1
           ? batchRun.responses[0]?.result.expectedQuestionCount
           : undefined;
-        const recoveryCallLimit = Math.max(0, Math.min(12, totalCallBudget - batchRun.batches.length));
+        // Keep recovery responses small enough that a long answer key cannot truncate a
+        // multi-question repair again. The per-request provider schema is unchanged; only
+        // the requested printed question number is narrowed to one at a time.
+        const recoveryCallLimit = Math.max(0, Math.min(24, totalCallBudget - batchRun.batches.length));
         const targetedRecoveryCall = (expectedQuestionCount: number, questionNumbers: number[]) => {
           providerCallStarted = true;
           return callProvider({
@@ -407,6 +410,7 @@ export async function POST(request: Request) {
         const recovery = batchRun.batches.length === 1 && initialExpectedQuestionCount !== undefined
           ? await recoverMissingQuestionImportResponses(batchRun.responses[0], {
               maxAdditionalCalls: recoveryCallLimit,
+              maxQuestionsPerCall: 1,
               intervalMs: callBudget(process.env, config.provider).intervalMs,
               onStep: ({ questionNumbers, callNumber }) => {
                 setImportStep(
@@ -482,6 +486,7 @@ export async function POST(request: Request) {
             };
             const followUp = await recoverMissingQuestionImportResponses(repairSeed, {
               maxAdditionalCalls: recoveryCallLimit - recoveryCallsUsed,
+              maxQuestionsPerCall: 1,
               intervalMs: callBudget(process.env, config.provider).intervalMs,
               onStep: ({ questionNumbers, callNumber }) => {
                 const overallCall = recoveryCallsUsed + callNumber;

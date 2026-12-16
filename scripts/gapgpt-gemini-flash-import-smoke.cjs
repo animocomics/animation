@@ -539,7 +539,11 @@ async function main() {
     const warnings = Array.isArray(job.warnings) ? job.warnings.filter((warning) => typeof warning === "string") : [];
     report.warningCount = warnings.length;
     report.questionRecoverySummary = warnings.filter((warning) =>
-      warning.startsWith("بازیابی هدفمند سؤال‌ها:") || warning.startsWith("پس از بررسی پیش‌نویس,"),
+      warning.startsWith("بازیابی هدفمند سؤال‌ها:")
+      || warning.startsWith("پس از بررسی پیش‌نویس,")
+      || warning.startsWith("بازیابی هدفمند متوقف شد؛")
+      || warning.startsWith("بازخوانی سؤال‌های ردشده متوقف شد؛")
+      || warning.startsWith("شمارهٔ سؤال‌های "),
     ).join("; ");
     report.questionsMissingAnswer = Math.max(0, report.questionCount - report.questionsWithAnswer);
     report.answerCoveragePercent = report.questionCount
