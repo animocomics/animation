@@ -25,6 +25,7 @@ function publish(lines) {
   const text = `${lines.join("\n")}\n`;
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+  if (process.env.KAYA_CATALOGUE_REPORT_PATH) fs.appendFileSync(process.env.KAYA_CATALOGUE_REPORT_PATH, `${text}\n`);
 }
 
 async function main() {

@@ -374,6 +374,8 @@ test("the Kaya catalogue reader sends only an authenticated GET and prints model
   assert.ok(!script.includes('method: "POST"'));
   assert.ok(script.includes("response body withheld"));
   assert.ok(workflow.includes("secrets.KAYAAI_API_KEY"));
+  assert.ok(workflow.includes("KAYA_CATALOGUE_REPORT_PATH"));
+  assert.ok(workflow.includes("Publish the redacted model list to the check run"));
   assert.match(workflow, /workflow_dispatch:/);
 });
 

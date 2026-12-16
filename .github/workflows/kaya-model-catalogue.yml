@@ -11,6 +11,7 @@ name: Kaya supported model catalogue
 
 permissions:
   contents: read
+  checks: write
 
 concurrency:
   group: kaya-model-catalogue
@@ -30,4 +31,38 @@ jobs:
       - name: Fetch Kaya's model catalogue only (no prompt or document)
         env:
           KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+          KAYA_CATALOGUE_REPORT_PATH: ${{ runner.temp }}/kaya-model-catalogue.md
         run: node scripts/kaya-model-catalogue.cjs
+      - name: Publish the redacted model list to the check run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          REPORT_PATH: ${{ runner.temp }}/kaya-model-catalogue.md
+          KAYAAI_API_KEY: ${{ secrets.KAYAAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$REPORT_PATH" ]; then
+            printf 'No catalogue report was produced.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -n "${KAYAAI_API_KEY:-}" ] && grep -Fq -- "$KAYAAI_API_KEY" "$REPORT_PATH"; then
+            printf 'The report contained the configured credential and was withheld.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          check_id=$(gh api "repos/$GH_REPOSITORY/commits/$GH_SHA/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "catalogue")] | max_by(.started_at).id' 2>/dev/null || true)
+          if [ -z "$check_id" ]; then
+            echo "A redacted report is in the job summary; no matching check run was found."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["REPORT_PATH"]).read_text()
+          Path(os.path.join(os.environ["RUNNER_TEMP"], "kaya-catalogue-check-output.json")).write_text(json.dumps({
+              "output": {"title": "Kaya supported model catalogue", "summary": report}
+          }))
+          PY
+          gh api --method PATCH "repos/$GH_REPOSITORY/check-runs/$check_id" --input "$RUNNER_TEMP/kaya-catalogue-check-output.json" >/dev/null
+          echo "Published only the model IDs and redacted status."
