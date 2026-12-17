@@ -52,7 +52,7 @@ base64 -w0 release.jks   # همین را در ANDROID_KEYSTORE_BASE64 بگذار
 | | |
 | --- | --- |
 | فایل | `nomreh-<version>.apk` در ریلیز `nomreh-android` |
-| بسته | `ir.nomreh.app` · نسخه `1.0.0` (versionCode 1) |
+| بسته | `ir.nomreh.app` · نسخه `1.0.1` (versionCode 2) |
 | حداقل اندروید | API 24 (اندروید ۷) |
 | هدف | API 36 |
 | مجوزها | فقط `INTERNET` |
