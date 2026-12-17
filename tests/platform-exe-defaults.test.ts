@@ -38,6 +38,11 @@ test("the next Windows EXE seeds the same three account names and roles as the s
   assert.match(releaseNotes, /app-1\.0\.2/);
 });
 
+test("publishing the verified public EXE can be explicitly requested by a marked current-branch push", () => {
+  const workflow = read(".github/workflows/platform-exe.yml");
+  assert.match(workflow, /github\.event_name == 'push' && contains\(github\.event\.head_commit\.message, '\[publish-platform-release\]'\)/);
+});
+
 test("a replacement EXE cannot reuse an old extraction with the same semantic version", () => {
   const launcher = read("tools/platform-exe/platform.cjs");
   const proof = read("tools/platform-exe/prove.cjs");
