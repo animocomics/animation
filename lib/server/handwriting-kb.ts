@@ -648,7 +648,9 @@ function note(level: "info" | "warn" | "error", message: string) {
  * A network that terminates TLS at a proxy makes Node refuse the certificate chain
  * (UNABLE_TO_VERIFY_LEAF_SIGNATURE) while the same URL answers `curl` with 200. `curl` is
  * present on Windows 10 1803+, macOS and modern Linux, so it is a fallback rather than an
- * instruction to the operator to change their network.
+ * instruction to the operator to change their network. Android apps do not ship a system shell or
+ * curl; there the failure stays a direct Node fetch error instead of trying to spawn a command that
+ * cannot exist in the app sandbox.
  */
 async function fetchText(url: string, headers: Record<string, string>, githubToken = ""): Promise<string> {
   const withAuth: Record<string, string> = { "User-Agent": "nomreh-knowledge-base", ...headers, ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}) };
@@ -659,7 +661,7 @@ async function fetchText(url: string, headers: Record<string, string>, githubTok
     return await response.text();
   } catch (error) {
     const message = String((error as Error).message || error);
-    if (!/HTTP \d+/.test(message)) {
+    if (!/HTTP \d+/.test(message) && process.env.NOMREH_ANDROID !== "1") {
       const { execFile } = await import("child_process");
       const text = await new Promise<string>((resolve, reject) => {
         execFile("curl", ["-sS", "-L", "--max-time", "45", ...Object.entries(withAuth).flatMap(([name, value]) => ["-H", `${name}: ${value}`]), url], { maxBuffer: 80 * 1024 * 1024, timeout: 60000 }, (curlError, stdout) => {

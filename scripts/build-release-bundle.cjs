@@ -136,7 +136,12 @@ function packApp() {
    * or nginx serves them. This deployment has neither configured by this bundle, so they travel
    * inside the tree the standalone server already expects.
    */
+  // This script may follow `build:assets`, which already copied both trees. Remove the old
+  // destinations before copying so `cp -r source existing-dir` cannot create static/static or
+  // public/public on repeated builds (those duplicate files ship in both the Plesk archive and APK).
+  fs.rmSync(path.join(STANDALONE, ".next", "static"), { recursive: true, force: true });
   execFileSync("cp", ["-r", path.join(ROOT, ".next", "static"), path.join(STANDALONE, ".next", "static")], { stdio: "inherit" });
+  fs.rmSync(path.join(STANDALONE, "public"), { recursive: true, force: true });
   execFileSync("cp", ["-r", path.join(ROOT, "public"), path.join(STANDALONE, "public")], { stdio: "inherit" });
 
   /*

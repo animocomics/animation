@@ -73,6 +73,27 @@ async function inspectResolv(): Promise<HostInspection["resolvConf"]> {
 }
 
 export async function inspectHost(): Promise<HostInspection> {
+  // The standalone Android APK is the app's own host. Android intentionally hides process,
+  // firewall and resolver internals from ordinary apps, and no systemctl/iptables commands exist.
+  // Do not turn those expected sandbox restrictions into a false diagnosis that the user's network
+  // is broken; the adjacent provider probes test the actual HTTPS paths from this phone.
+  if (process.env.NOMREH_ANDROID === "1") {
+    return {
+      resolvConf: { path: "شبکهٔ اندروید (محدود به sandbox برنامه)", nameservers: [], raw: [] },
+      listeners: [],
+      processes: [],
+      tunDevices: [],
+      firewallRules: [],
+      services: [],
+      lines: [
+        { label: "سرور نمره", value: "داخل APK روی 127.0.0.1 اجرا می‌شود؛ سرور جداگانه لازم نیست", ok: true },
+        { label: "شبکهٔ گوشی", value: "برای سنجش دسترسی، آزمون HTTPS سرویس‌دهنده در تنظیمات را اجرا کنید", ok: null },
+      ],
+      verdict: "این نصب مستقل روی Android اجرا می‌شود. Android جزئیات DNS، فرایندها و فایروال سیستم را به برنامه نمی‌دهد؛ خطاهای AI را با «آزمایش اتصال» همان سرویس‌دهنده بررسی کنید.",
+      suggestions: [],
+    };
+  }
+
   const [resolvConf, ssOut, netstatOut, psOut, ipLinkOut, iptablesOut, nftOut] = await Promise.all([
     inspectResolv(),
     run("ss", ["-lntup"]),

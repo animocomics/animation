@@ -2,26 +2,24 @@
 /**
  * Prove the APK before it is published.
  *
- * An Android artefact is easy to produce and hard to check without a phone, and the failure that
- * matters is not "gradle exited non-zero" — it is "gradle succeeded and the app opens to a white
- * page" or "the file will not install". Both are checked here, from the archive itself, with the same
- * tools a device's package installer uses:
+ * The APK must contain more than a launcher page: it must carry the production server, all API
+ * routes, Android Node.js runtime, native canvas renderer, local boot screen and Android install
+ * metadata. This reads the compressed server tarball from inside the APK and checks those bytes as
+ * well as the package and signature.
  *
- *   aapt2    reads the archive the way the installer does: package name, version, launcher activity
- *            and permissions. A missing INTERNET permission means the app cannot reach the server.
- *   apksigner verifies the signature, because an unsigned release build is rejected at install time
- *            with a message that says nothing about the cause.
- *   unzip    reads assets/public/index.html, which is the page the app itself owns. If it is absent,
- *            the WebView loads nothing.
+ * Exit code 0 only when every full-platform and installability check passes. Run with
+ * --print-badging or --print-cert to get one report on its own, which is how the release notes are written.
  *
- * Exit code 0 only when all of them pass. Run with --print-badging or --print-cert to get one of the
- * two reports on its own, which is how the release notes are written.
+ *   aapt2    reads the package name, version, launcher activity and INTERNET permission.
+ *   unzip    reads the assets and native libraries the phone will actually install.
+ *   apksigner verifies the release signature.
  *
  *   node tools/android/prove.cjs [--apk path] [--print-badging|--print-cert]
  */
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const zlib = require("node:zlib");
 
 const ROOT = path.join(__dirname, "..", "..");
 const argv = process.argv.slice(2);
@@ -66,6 +64,76 @@ function run(command, args) {
 function listEntries(apk) {
   // `unzip -l` rather than a zip library: the point is to read the same bytes the installer will.
   return run("unzip", ["-Z1", apk]).split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+/** Read and validate the gzip/ustar payload that the phone's JNI runtime extracts. */
+function serverArchive(apk) {
+  const compressed = execFileSync("unzip", ["-p", apk, "assets/nomreh-server.tar.gz"], {
+    maxBuffer: 384 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const tar = zlib.gunzipSync(compressed, { maxOutputLength: 1024 * 1024 * 1024 });
+  const files = new Set();
+  let offset = 0;
+  let unpackedBytes = 0;
+  let endMarker = -1;
+  const readField = (block, start, length) => {
+    const end = block.indexOf(0, start);
+    const limit = end === -1 || end >= start + length ? start + length : end;
+    return block.toString("utf8", start, limit).trim();
+  };
+  const readOctal = (block, start, length) => {
+    const raw = block.toString("ascii", start, start + length).replace(/\0.*$/, "").trim();
+    return raw ? parseInt(raw, 8) : 0;
+  };
+  while (offset < tar.length) {
+    if (offset + 512 > tar.length) throw new Error("truncated embedded server archive header");
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) {
+      endMarker = offset;
+      break;
+    }
+    const name = readField(header, 0, 100);
+    const prefix = readField(header, 345, 155);
+    const relative = prefix ? `${prefix}/${name}` : name;
+    const size = readOctal(header, 124, 12);
+    const type = String.fromCharCode(header[156]);
+    const expectedChecksum = readOctal(header, 148, 8);
+    let actualChecksum = 0;
+    for (let index = 0; index < header.length; index += 1) actualChecksum += index >= 148 && index < 156 ? 32 : header[index];
+    if (!relative || !Number.isSafeInteger(size) || size < 0 || (type !== "0" && type !== "5" && type !== "\0")) {
+      throw new Error(`unexpected entry in the embedded server archive: ${relative || "empty"}`);
+    }
+    if (relative.startsWith("/") || relative.includes("\\") || relative.split("/").some((part) => part === ".." || part === ".")) {
+      throw new Error(`unsafe path in the embedded server archive: ${relative}`);
+    }
+    if (expectedChecksum !== actualChecksum) throw new Error(`invalid tar header checksum: ${relative}`);
+    if (type !== "5") files.add(relative);
+    unpackedBytes += size;
+    offset += 512 + size + ((512 - (size % 512)) % 512);
+    if (offset > tar.length) throw new Error(`truncated embedded server file: ${relative}`);
+  }
+  if (endMarker < 0 || tar.length - endMarker < 1024 || !tar.subarray(endMarker).every((byte) => byte === 0)) {
+    throw new Error("the embedded server tar archive has no complete zero-block trailer");
+  }
+  return { files, unpackedBytes, compressedBytes: compressed.length };
+}
+
+function sourceApiRoutes() {
+  const root = path.join(ROOT, "app", "api");
+  const routes = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(absolute);
+      else if (entry.isFile() && entry.name === "route.ts") {
+        routes.push(path.relative(ROOT, absolute).replace(/\.ts$/, ".js").split(path.sep).join("/"));
+      }
+    }
+  };
+  if (!fs.existsSync(root)) throw new Error("source app/api directory is missing");
+  walk(root);
+  return routes.sort();
 }
 
 /** One line for the summary heading, before the table. */
@@ -114,14 +182,62 @@ function main() {
 
   const size = fs.statSync(apk).size;
 
-  /* The page the app itself owns. Without it the WebView has nothing to show. */
+  /* The boot screen is local; the actual product is a separate full server payload in the APK. */
   const entries = listEntries(apk);
   const page = entries.find((entry) => /^assets\/public\/index\.html$/.test(entry));
-  if (page) pass("the app carries its own page", "assets/public/index.html");
-  else fail("the app carries its own page", "assets/public/index.html is missing: the WebView would open to a white screen");
+  if (page) pass("the APK carries its offline startup page", "assets/public/index.html");
+  else fail("the APK carries its offline startup page", "assets/public/index.html is missing");
   const config = entries.find((entry) => /^assets\/capacitor\.config\.json$/.test(entry));
   if (config) pass("the Capacitor config is inside the archive", "assets/capacitor.config.json");
   else fail("the Capacitor config is inside the archive", "assets/capacitor.config.json is missing");
+
+  const requiredNativeLibraries = [
+    "lib/arm64-v8a/libnode.so",
+    "lib/arm64-v8a/libnomreh_node_bridge.so",
+  ];
+  for (const nativeLibrary of requiredNativeLibraries) {
+    if (entries.includes(nativeLibrary)) pass("embedded Android runtime library", nativeLibrary);
+    else fail("embedded Android runtime library", `${nativeLibrary} is missing; this APK would not contain its on-device backend`);
+  }
+  if (entries.includes("assets/licenses/Node.txt")) pass("Node.js license is included", "assets/licenses/Node.txt");
+  else fail("Node.js license is included", "assets/licenses/Node.txt is missing from the APK");
+  if (entries.includes("assets/licenses/Node-Android-Build-Helpers.txt")) pass("Android runtime build-helper license is included", "assets/licenses/Node-Android-Build-Helpers.txt");
+  else fail("Android runtime build-helper license is included", "assets/licenses/Node-Android-Build-Helpers.txt is missing from the APK");
+
+  let payload = null;
+  if (entries.includes("assets/nomreh-server.tar.gz")) {
+    try {
+      payload = serverArchive(apk);
+      pass("the complete production server is packaged", `${payload.files.size} files, ${(payload.unpackedBytes / 1024 / 1024).toFixed(1)} MB unpacked`);
+    } catch (error) {
+      fail("the complete production server is packaged", String(error.message || error));
+    }
+  } else {
+    fail("the complete production server is packaged", "assets/nomreh-server.tar.gz is missing; an address-only shell is not the requested app");
+  }
+  if (payload) {
+    const required = [
+      "server.js",
+      "node_modules/next/package.json",
+      ".next/BUILD_ID",
+      "node_modules/@napi-rs/canvas-android-arm64/skia.android-arm64.node",
+      "data/lexicon/fa-words.txt",
+    ];
+    for (const name of required) {
+      if (payload.files.has(name)) pass("server payload component", name);
+      else fail("server payload component", `${name} is missing from the embedded server`);
+    }
+    const expectedApiRoutes = sourceApiRoutes().map((name) => `.next/server/${name}`);
+    const missingApiRoutes = expectedApiRoutes.filter((name) => !payload.files.has(name));
+    if (expectedApiRoutes.length >= 10 && missingApiRoutes.length === 0) {
+      pass("every source API route is included", `${expectedApiRoutes.length}/${expectedApiRoutes.length} compiled route handlers`);
+    } else {
+      fail("every source API route is included", `${missingApiRoutes.length}/${expectedApiRoutes.length} source route handlers missing: ${missingApiRoutes.slice(0, 4).join(", ") || "source route inventory unexpectedly small"}`);
+    }
+    const platformBinaries = [...payload.files].filter((name) => /node_modules\/@napi-rs\/canvas-(?:darwin|freebsd|linux|win32)-/.test(name));
+    if (!platformBinaries.length) pass("native canvas payload targets Android only", "no Linux/Windows/macOS renderer was bundled");
+    else fail("native canvas payload targets Android only", `foreign renderer(s): ${platformBinaries.slice(0, 3).join(", ")}`);
+  }
 
   /* The manifest, read the way the installer reads it. */
   if (!aapt2) {
@@ -142,10 +258,10 @@ function main() {
     else fail("version", "no versionName in the manifest");
     if (hasLauncher) pass("launcher activity", /launchable-activity: name='([^']+)'/.exec(badging)[1]);
     else fail("launcher activity", "the app has no MAIN/LAUNCHER activity, so it cannot be started");
-    if (hasInternet) pass("INTERNET permission", "the app can reach the school's server");
-    else fail("INTERNET permission", "without it the app cannot reach any server");
-    if (Number(minSdk) >= 24) pass("minimum Android version", `API ${minSdk} (Android 7.0)`);
-    else fail("minimum Android version", `API ${minSdk} is below 24, which Capacitor 8 does not support`);
+    if (hasInternet) pass("INTERNET permission", "the on-device backend can call the selected AI provider");
+    else fail("INTERNET permission", "the app needs INTERNET to use remote AI providers");
+    if (Number(minSdk) === 26) pass("minimum Android version", `API ${minSdk} (Android 8.0)`);
+    else fail("minimum Android version", `expected API 26 for the embedded Node runtime, got '${minSdk || "none"}'`);
     if (/application: label='([^']+)'/.test(badging)) pass("application label", /application: label='([^']+)'/.exec(badging)[1]);
     else fail("application label", "the app would appear with no name in the launcher");
     if (!/uses-permission: name='android\.permission\.(CAMERA|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)'/.test(badging)) {

@@ -1,44 +1,104 @@
 package ir.nomreh.app;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONObject;
+
 /**
- * The Nomreh app: one WebView that first asks which server to talk to.
+ * The phone launches the full Nomreh platform bundled inside this APK.
  *
- * Nomreh is a platform a school installs on its own host, so the app cannot know that address in
- * advance and must not pretend to. On first launch it opens a small page shipped inside the APK —
- * no network involved — that asks for the address once and checks it before saving it. After that
- * the app opens straight onto that server.
- *
- * Two settings are specific to this product:
- *
- *   - the address is only accepted over https unless it is a local/private host, because a login
- *     form sent over plain http on the public internet is a password in the clear;
- *   - a photographed A4 sheet is a large upload and the import legitimately runs for minutes, so the
- *     WebView keeps storage on and does not second-guess zoom or text size.
- *
- * Capacitor's bridge already provides the camera/file chooser for `<input type="file">`, which is how
- * the sheet gets attached; nothing here reimplements that.
+ * Capacitor first shows the small, offline startup page from the APK. In parallel, LocalNodeRuntime
+ * extracts the production app into Android's private files directory and starts the embedded Node.js
+ * server on 127.0.0.1. Once its own /health route answers, the same WebView opens the local product.
+ * No school-host address, remote Nomreh server, shell or computer is needed.
  */
 public class MainActivity extends BridgeActivity {
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private WebView productWebView;
+    private final LocalNodeRuntime.StartupCallback startupCallback = new LocalNodeRuntime.StartupCallback() {
+        @Override
+        public void onProgress(String message) {
+            runOnUiThread(() -> updateStartupStatus(message));
+        }
+
+        @Override
+        public void onReady(String url) {
+            runOnUiThread(() -> openProductWhenBootScreenIsReady(url, System.currentTimeMillis() + 15_000L));
+        }
+
+        @Override
+        public void onFailure(String message) {
+            runOnUiThread(() -> showStartupFailure(message, System.currentTimeMillis() + 15_000L));
+        }
+    };
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        WebView webView = getBridge().getWebView();
-        if (webView == null) return;
-        WebSettings settings = webView.getSettings();
+        productWebView = getBridge() == null ? null : getBridge().getWebView();
+        if (productWebView == null) return;
+
+        WebSettings settings = productWebView.getSettings();
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setJavaScriptEnabled(true);
-        // The app is a full page, not a document viewer: pinch-zoom would fight the layout the
-        // product renders for a phone.
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
-        webView.setBackgroundColor(0xFF0F172A);
+        productWebView.setBackgroundColor(0xFF0F172A);
+        productWebView.addJavascriptInterface(new StartupBridge(), "NomrehAndroid");
+        LocalNodeRuntime.start(getApplicationContext(), startupCallback);
+    }
+
+    private final class StartupBridge {
+        @JavascriptInterface
+        public void retryPlatform() {
+            mainHandler.post(() -> {
+                if (!isFinishing()) LocalNodeRuntime.start(getApplicationContext(), startupCallback);
+            });
+        }
+    }
+
+    private void updateStartupStatus(String message) {
+        if (productWebView == null) return;
+        String quoted = JSONObject.quote(message == null ? "در حال راه‌اندازی سامانه…" : message);
+        productWebView.evaluateJavascript(
+            "if (window.nomrehSetStatus) window.nomrehSetStatus(" + quoted + ");",
+            null
+        );
+    }
+
+    private void openProductWhenBootScreenIsReady(String url, long deadline) {
+        if (productWebView == null || isFinishing()) return;
+        productWebView.evaluateJavascript("window.nomrehBootPageLoaded === true", value -> {
+            if (productWebView == null || isFinishing()) return;
+            if ("true".equals(value) || System.currentTimeMillis() >= deadline) {
+                productWebView.loadUrl(url);
+            } else {
+                mainHandler.postDelayed(() -> openProductWhenBootScreenIsReady(url, deadline), 200L);
+            }
+        });
+    }
+
+    private void showStartupFailure(String message, long deadline) {
+        if (productWebView == null || isFinishing()) return;
+        productWebView.evaluateJavascript("window.nomrehBootPageLoaded === true", value -> {
+            if (productWebView == null || isFinishing()) return;
+            if ("true".equals(value) || System.currentTimeMillis() >= deadline) {
+                String quoted = JSONObject.quote(message == null ? "راه‌اندازی برنامه روی گوشی ناموفق بود." : message);
+                productWebView.evaluateJavascript(
+                    "if (window.nomrehStartupFailed) window.nomrehStartupFailed(" + quoted + ");",
+                    null
+                );
+            } else {
+                mainHandler.postDelayed(() -> showStartupFailure(message, deadline), 200L);
+            }
+        });
     }
 }

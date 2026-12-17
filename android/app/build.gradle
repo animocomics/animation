@@ -1,5 +1,10 @@
 apply plugin: 'com.android.application'
 
+// The matching Node 22 Android library is built in CI and supplied to Gradle as a path. A local
+// invocation without that runtime must fail rather than quietly producing the old thin shell.
+def nomrehNodeHeaders = project.findProperty("nomrehNodeHeaders") ?: file("src/main/cpp/node-headers").absolutePath
+def nomrehBuildId = (project.findProperty("nomrehBuildId") ?: "local").toString().replaceAll("[^A-Za-z0-9._-]", "_")
+
 android {
     namespace = "ir.nomreh.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,15 +12,33 @@ android {
         applicationId "ir.nomreh.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // Published numbers, not build-machine ones: the version a teacher sees in Android's app
-        // info is the same one named on the release page.
-        versionCode 2
-        versionName "1.0.1"
+        // This release carries the complete application and local runtime, rather than a server URL form.
+        versionCode 3
+        versionName "2.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField "String", "NOMREH_BUILD_ID", "\"${nomrehBuildId}\""
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DNOMREH_NODE_HEADERS=${nomrehNodeHeaders}"
+                cppFlags "-std=c++17"
+            }
+        }
         aaptOptions {
-             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
-             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            // Keep the compressed server payload as a single asset; Java expands it on first launch.
+            noCompress 'gz'
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
         }
     }
     /*
@@ -25,8 +48,7 @@ android {
      *
      *   -PnomrehStoreFile=… -PnomrehStorePassword=… -PnomrehKeyAlias=…
      *
-     * When those are absent the APK is still assembled and left unsigned, which the proof step
-     * catches by name instead of letting a broken download reach a phone.
+     * When those are absent the APK is still assembled and left unsigned, which the proof step catches.
      */
     signingConfigs {
         release {
@@ -50,7 +72,7 @@ android {
 }
 
 repositories {
-    flatDir{
+    flatDir {
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }

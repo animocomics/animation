@@ -41,11 +41,16 @@ tools/platform-exe/dist/
 /public/.static-backup-*/
 /.static-stash/
 
-# Android: the app's assembled web directory and Gradle's output are generated, never committed.
-# The Capacitor project itself (android/) *is* committed: it carries the manifest, the activity,
-# the network config and the generated icons, and rebuilding it from a template on every CI run
-# would make the shipped APK depend on whatever the template looks like that day.
+# Android: generated web assets, the self-contained server payload, the embedded Node runtime,
+# native build output and Gradle output are shipped in APKs, not committed as generated binaries.
+# The Capacitor/native project itself remains source-controlled.
 /mobile/www/
+/android/app/src/main/assets/nomreh-server.tar.gz
+/android/app/src/main/assets/nomreh-server.tar
+/tools/android/.runtime-stage/
+/android/app/src/main/assets/licenses/
+/android/app/src/main/jniLibs/
+/android/app/src/main/cpp/node-headers/
 /android/.gradle/
 /android/build/
 /android/app/build/

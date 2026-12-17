@@ -1,229 +1,61 @@
 <!doctype html>
 <html lang="fa" dir="rtl">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>نمره — اتصال به سرور</title>
-<!--
-  The only screen this app owns.
-
-  Nomreh is a platform a school installs on its own host, so an app cannot ship with an address: it
-  would be wrong for every customer but one. This page asks for it once, checks that something
-  answers, and remembers it. From then on the app opens the product itself and this page is never
-  seen again (there is a hidden way back for a mistyped address, below).
-
-  It runs entirely from inside the APK: no network request is made until the address is submitted,
-  and nothing here talks to a third party. The check is the product's own /health route, which is
-  the only endpoint that is guaranteed to exist and says nothing about the school's data.
--->
-<style>
-  :root {
-    color-scheme: dark;
-    --bg: #0f172a;
-    --panel: #16213a;
-    --line: #26365c;
-    --ink: #eef3fb;
-    --muted: #9db0cf;
-    --brand: #14b8a6;
-    --bad: #f87171;
-  }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    background: var(--bg);
-    color: var(--ink);
-    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
-    display: flex; align-items: center; justify-content: center;
-    padding: 24px 20px calc(24px + env(safe-area-inset-bottom));
-  }
-  main { width: 100%; max-width: 460px; }
-  .mark { width: 64px; height: 64px; border-radius: 19px; background: var(--brand); display: grid; place-items: center; margin-bottom: 18px; }
-  h1 { font-size: 1.55rem; margin: 0 0 6px; }
-  p { color: var(--muted); line-height: 1.9; margin: 0 0 22px; font-size: .95rem; }
-  label { display: block; font-size: .85rem; color: var(--muted); margin-bottom: 8px; }
-  input {
-    width: 100%; padding: 15px 16px; font-size: 1rem; border-radius: 14px;
-    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-    direction: ltr; text-align: left;
-  }
-  input:focus { outline: 2px solid var(--brand); outline-offset: 1px; }
-  button {
-    width: 100%; margin-top: 14px; padding: 15px 16px; font-size: 1rem; font-weight: 600;
-    border: 0; border-radius: 14px; background: var(--brand); color: #04231f;
-  }
-  button[disabled] { opacity: .6; }
-  .status { min-height: 46px; margin-top: 16px; font-size: .9rem; line-height: 1.8; }
-  .status.bad { color: var(--bad); }
-  .status.good { color: var(--brand); }
-  .hint { font-size: .8rem; color: var(--muted); margin-top: 22px; line-height: 1.9; }
-  code { background: var(--panel); padding: 2px 6px; border-radius: 6px; direction: ltr; display: inline-block; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <title>نمره — راه‌اندازی سامانه</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0f172a; --panel:#16213a; --line:#26365c; --ink:#eef3fb; --muted:#9db0cf; --brand:#14b8a6; --bad:#f87171; }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    html,body { height:100%; margin:0; }
+    body { background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; display:grid; place-items:center; padding:24px; }
+    main { width:min(100%,460px); text-align:center; }
+    .mark { width:72px; height:72px; border-radius:22px; background:var(--brand); display:grid; place-items:center; margin:0 auto 20px; box-shadow:0 12px 36px #14b8a633; }
+    h1 { margin:0 0 8px; font-size:1.7rem; }
+    p { color:var(--muted); line-height:1.9; margin:0; }
+    .status { margin-top:26px; min-height:56px; padding:14px 16px; border:1px solid var(--line); border-radius:14px; background:var(--panel); line-height:1.8; }
+    .status.error { border-color:#7f1d1d; color:var(--bad); }
+    .spinner { width:22px; height:22px; margin:20px auto 0; border:3px solid #334155; border-top-color:var(--brand); border-radius:50%; animation:spin .8s linear infinite; }
+    .spinner.hidden { display:none; }
+    .hint { margin-top:22px; font-size:.82rem; }
+    button { margin-top:14px; padding:12px 18px; border:0; border-radius:12px; background:var(--brand); color:#04231f; font-size:1rem; font-weight:700; display:none; }
+    button.visible { display:inline-block; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+  </style>
 </head>
 <body>
-<main>
-  <div class="mark" aria-hidden="true">
-    <svg width="40" height="40" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <rect x="10" y="10" width="44" height="44" rx="12" fill="#14b8a6"/>
-      <path d="M22 24h20M22 32h12" stroke="#04231f" stroke-width="4" stroke-linecap="round"/>
-      <path d="M30 42l5 5 9-11" stroke="#04231f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-  </div>
-  <h1>نمره</h1>
-  <p>این برنامه به سرور مدرسهٔ شما وصل می‌شود. نشانی همان سروری را وارد کنید که مدیر سامانه در اختیارتان گذاشته است.</p>
-
-  <form id="connect" novalidate>
-    <label for="server">نشانی سرور</label>
-    <input id="server" name="server" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
-           placeholder="https://nomreh.example.com" required>
-    <button id="go" type="submit">اتصال</button>
-  </form>
-
-  <div id="status" class="status" role="status" aria-live="polite"></div>
-
-  <p class="hint">
-    اگر نشانی را نمی‌دانید، از مدیر سامانه بپرسید. نشانی بدون <code>https://</code> هم پذیرفته می‌شود؛
-    برنامه خودش آن را امتحان می‌کند. برای تغییر نشانی پس از اتصال، هفت بار روی نشان بالای همین صفحه ضربه بزنید.
-  </p>
-</main>
-<script>
-/*
- * One job: turn what a teacher types into an address the app can open, and prove it answers before
- * saving it. Everything here is deliberately small — this page is the app's only own UI, and a bug in
- * it means the product cannot be reached at all.
- *
- * `window.nomrehNormalise` is exposed because the workflow tests this exact function out of the built
- * APK (`tools/android/prove.cjs --test-normalise`), rather than testing a copy of it in a test file
- * that could drift. It returns `{url}` or `{error}`.
- */
-window.nomrehNormalise = function normalise(raw) {
-  var value = String(raw || "").trim();
-  if (!value) return { error: "نشانی سرور را وارد کنید." };
-  // A Persian keyboard produces Persian digits; a URL cannot contain them.
-  value = value.replace(/[۰-۹]/g, function (digit) { return String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)); });
-  value = value.replace(/[٠-٩]/g, function (digit) { return String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)); });
-  // A space inside an address is a typo or a sentence, not a hostname; trimming only the ends is
-  // deliberate, because removing them all turned "not a url at all" into a plausible-looking host.
-  if (/\s/.test(value)) return { error: "نشانی نباید فاصله داشته باشد. نمونهٔ درست: https://nomreh.example.com" };
-  if (!/^https?:\/\//i.test(value)) {
-    // A bare private address is almost always a school server on the local network; everything else
-    // is assumed to have a certificate, because a public host without one is a mistake.
-    var hostPart = value.split("/")[0].split(":")[0];
-    var hasPort = /:\d+$/.test(value.split("/")[0]);
-    // A private range, a bare IP, localhost — or a machine name with an explicit port, which is how a
-    // school's own server is usually reached on its network and never has a certificate.
-    var isPrivate = /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(hostPart)
-      || /^\d+\.\d+\.\d+\.\d+$/.test(hostPart)
-      || hasPort;
-    value = (isPrivate ? "http://" : "https://") + value;
-  }
-  var url;
-  try {
-    url = new URL(value);
-  } catch (error) {
-    return { error: "این نشانی خوانده نشد. نمونهٔ درست: https://nomreh.example.com" };
-  }
-  if (!url.hostname) return { error: "این نشانی خوانده نشد. نمونهٔ درست: https://nomreh.example.com" };
-  /*
-   * What counts as a host, before anything is sent to it:
-   *   - a dotted name (`nomreh.example.com`) or an IPv4 address;
-   *   - `localhost`, or a bare name **with a port** (`myserver:3000`, which is how a school's own
-   *     server is often reached on its network).
-   * A single word with neither is almost always a typo, and turning it into `https://<word>` hides
-   * the mistake behind a twelve-second network timeout.
-   */
-  var host = url.hostname;
-  var dotted = host.indexOf(".") !== -1;
-  var local = host === "localhost";
-  var hasPort = url.port !== "";
-  if (!dotted && !local && !hasPort) {
-    return { error: "این نشانی کامل نیست. اگر سرور داخلی مدرسه است، پورت را هم بنویسید (مثل 192.168.1.20:3000)." };
-  }
-  // A path is allowed (a subdirectory install); the trailing slash is what makes /health work.
-  return { url: url.origin + url.pathname.replace(/\/+$/, "") };
-};
-
-(function () {
-  var KEY = "nomreh.server";
-  var form = document.getElementById("connect");
-  var input = document.getElementById("server");
-  var button = document.getElementById("go");
-  var status = document.getElementById("status");
-
-  function say(text, kind) {
-    status.textContent = text;
-    status.className = "status" + (kind ? " " + kind : "");
-  }
-
-  /** What the user typed → an absolute address, or an explanation. Defined once, above. */
-  var normalise = window.nomrehNormalise;
-
-  form.addEventListener("submit", function (event) {
-    event.preventDefault();
-    var result = normalise(input.value);
-    if (result.error) {
-      say(result.error, "bad");
-      return;
-    }
-    var base = result.url;
-    button.disabled = true;
-    say("در حال بررسی " + base + " …");
-
-    var controller = new AbortController();
-    // Twelve seconds: a school server on a local network answers in milliseconds, and one behind a
-    // broken DNS does not answer at all. Waiting longer only hides which of the two it is.
-    var timer = setTimeout(function () { controller.abort(); }, 12000);
-
-    fetch(base + "/health", { signal: controller.signal, cache: "no-store", credentials: "omit" })
-      .then(function (response) {
-        clearTimeout(timer);
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        return response.json().catch(function () { return {}; });
-      })
-      .then(function (body) {
-        if (body && body.application && body.application !== "nomreh") {
-          say("این نشانی پاسخ داد، ولی نمره روی آن اجرا نمی‌شود.", "bad");
-          return;
-        }
-        localStorage.setItem(KEY, base);
-        say("متصل شد. برنامه باز می‌شود…", "good");
-        setTimeout(function () { window.location.replace(base + "/login"); }, 600);
-      })
-      .catch(function (error) {
-        clearTimeout(timer);
-        var reason = error && error.name === "AbortError"
-          ? "پاسخی نرسید (۱۲ ثانیه). نشانی و شبکه را بررسی کنید."
-          : "به این نشانی وصل نشد. آیا سرور روشن است و از این شبکه در دسترس؟";
-        say(reason, "bad");
-      })
-      .then(function () { button.disabled = false; });
-  });
-
-  /*
-   * A wrong address must be changeable without reinstalling the app, and there is no menu here to
-   * put a button in. Seven taps on the mark clears it — a gesture nobody performs by accident, which
-   * is the whole requirement. ?reset=1 does the same thing for a debugging session.
-   */
-  if (/[?&]reset=1/.test(window.location.search)) localStorage.removeItem(KEY);
-  var taps = 0;
-  document.querySelector(".mark").addEventListener("click", function () {
-    taps += 1;
-    if (taps < 7) return;
-    taps = 0;
-    localStorage.removeItem(KEY);
-    input.value = "";
-    say("نشانی سرور پاک شد. نشانی تازه را وارد کنید.", "good");
-  });
-
-  var saved = localStorage.getItem(KEY);
-  if (saved) {
-    input.value = saved;
-    // Straight to the product on every launch after the first: this page is a setup step, not a
-    // home screen. The health check is skipped here on purpose — the server was verified when it
-    // was saved, and re-checking on every cold start would add a visible wait to every launch.
-    say("در حال باز کردن " + saved + " …");
-    window.location.replace(saved + "/login");
-  }
-})();
-</script>
+  <main>
+    <div class="mark" aria-hidden="true">
+      <svg width="44" height="44" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="10" y="10" width="44" height="44" rx="12" fill="#14b8a6"/>
+        <path d="M22 24h20M22 32h12" stroke="#04231f" stroke-width="4" stroke-linecap="round"/>
+        <path d="M30 42l5 5 9-11" stroke="#04231f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <h1>نمره</h1>
+    <p>در حال راه‌اندازی نسخهٔ کامل سامانه روی همین گوشی هستیم.</p>
+    <div id="status" class="status" role="status" aria-live="polite">در حال آماده‌سازی… اجرای اول ممکن است کمی طول بکشد.</div>
+    <div id="spinner" class="spinner" aria-hidden="true"></div>
+    <button id="retry" type="button" onclick="window.NomrehAndroid.retryPlatform()">تلاش دوباره</button>
+    <p class="hint">اطلاعات، فایل‌های برگه و تنظیمات شما در فضای امن همین برنامه می‌ماند. برای ارتباط با سرویس‌دهندهٔ هوش مصنوعی، اینترنت و کلید API لازم است.</p>
+  </main>
+  <script>
+    window.nomrehBootPageLoaded = true;
+    window.nomrehSetStatus = function (message) {
+      var node = document.getElementById("status");
+      node.textContent = String(message || "در حال راه‌اندازی سامانه…");
+      node.classList.remove("error");
+      document.getElementById("spinner").classList.remove("hidden");
+      document.getElementById("retry").classList.remove("visible");
+    };
+    window.nomrehStartupFailed = function (message) {
+      var node = document.getElementById("status");
+      node.textContent = String(message || "راه‌اندازی ناموفق بود. برنامه را دوباره باز کنید.");
+      node.classList.add("error");
+      document.getElementById("spinner").classList.add("hidden");
+      document.getElementById("retry").classList.add("visible");
+    };
+  </script>
 </body>
 </html>

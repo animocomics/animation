@@ -1,23 +1,14 @@
 name: Build the Android app (APK)
 
-# The Nomreh app: a thin Android shell whose only own screen asks which server the school runs, then
-# shows the product itself. It cannot be built on a machine without a JDK and the Android SDK, so it
-# is built here — and the build is expected to prove itself before it publishes, exactly like the
-# Windows .exe: an APK that installs and opens to a white page is worse than no APK, because it looks
-# like the product is broken.
+# The Android APK carries the complete Nomreh product: the Next.js UI and API routes, the Node 22
+# runtime, SQLite-backed data/files, the Persian lexicon and the Android PDF/image renderer. The
+# embedded server binds only to 127.0.0.1 inside the app sandbox; there is no school server to install
+# or configure. Internet is used only when the owner invokes a remote AI provider with their API key.
 #
-# What "prove" means for an artefact that cannot be installed on the runner:
-#   1. the web assets are inside the archive (`assets/public/index.html`), so the WebView has a page;
-#   2. the manifest carries INTERNET and the network-security config, so a school server is reachable;
-#   3. `aapt2 dump badging` reports the package name, version and launcher activity — the three things
-#      an installer actually checks;
-#   4. the APK is signed by the key in the archive (`apksigner verify`), because an unsigned release
-#      APK is rejected by every phone at install time with a message nobody can act on.
-#
-# The signing key is generated once per run if no secret is configured, and the certificate
-# fingerprint is printed in the release notes. A self-signed APK is installable ("install unknown
-# apps") and is the honest thing for a school-side app that is distributed directly rather than
-# through a store: no Play listing exists for it, and inventing one would be a claim.
+# The build proves both halves before publishing: the standalone server's login/admin/workspace and
+# health routes work on the CI Node runtime, and the signed APK archive contains the complete server
+# payload plus the matching arm64 Node native runtime and canvas renderer. It still cannot certify a
+# physical phone without installing it there, so the release notes say that plainly.
 
 on:
   workflow_dispatch:
@@ -28,9 +19,18 @@ on:
     paths:
       - 'android/**'
       - 'mobile/**'
+      - 'app/**'
+      - 'components/**'
+      - 'lib/**'
+      - 'public/**'
+      - 'data/lexicon/**'
+      - 'scripts/**'
+      - 'next.config.mjs'
+      - 'server.js'
       - 'capacitor.config.json'
       - 'tools/android/**'
       - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/android-apk.yml'
 
 permissions:
@@ -40,6 +40,8 @@ jobs:
   apk:
     if: github.repository == 'animocomics/animation'
     runs-on: ubuntu-latest
+    env:
+      NOMREH_NODE_VERSION: '22.23.1'
     steps:
       - name: Check out the branch this was triggered from
         uses: actions/checkout@v5
@@ -47,7 +49,7 @@ jobs:
       - name: Use Node 22
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: ${{ env.NOMREH_NODE_VERSION }}
 
       - name: Use JDK 21
         uses: actions/setup-java@v5
@@ -78,7 +80,8 @@ jobs:
           export ANDROID_SDK_ROOT="$SDK"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platform-tools" "platforms;android-36" "build-tools;36.0.0" > "$RUNNER_TEMP/sdkmanager.log" 2>&1 || {
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
+            "cmake;3.22.1" "ndk;28.2.13676358" > "$RUNNER_TEMP/sdkmanager.log" 2>&1 || {
             echo "==== sdkmanager.log (tail) ===="
             tail -40 "$RUNNER_TEMP/sdkmanager.log"
             echo "::error title=sdkmanager failed::the SDK packages could not be installed"
@@ -91,31 +94,106 @@ jobs:
           echo "Android SDK at $SDK"
           ls "$SDK/build-tools"
 
-      - name: Install dependencies
+      - name: Check out the pinned Node.js Android build helpers
+        uses: actions/checkout@v5
+        with:
+          repository: AxleMax/nodejs-android-build
+          ref: 695282e076e5ade00995721113d30bf593d5f9bd
+          path: .cache/nodejs-android-build
+
+      - name: Test the pinned Android Node.js build helper
+        run: |
+          set -euo pipefail
+          HELPERS="$GITHUB_WORKSPACE/.cache/nodejs-android-build"
+          python3 -m unittest discover -s "$HELPERS/tests" -p 'test_*.py'
+          "$HELPERS/tests/smoke.sh"
+
+      - name: Build the embedded Node.js 22 runtime for Android arm64
+        env:
+          NODE_VERSION: ${{ env.NOMREH_NODE_VERSION }}
+          NDK_VERSION: 28.2.13676358
+          ANDROID_API: '26'
+        run: |
+          set -euo pipefail
+          HELPERS="$GITHUB_WORKSPACE/.cache/nodejs-android-build"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          NODE_DIST="$RUNNER_TEMP/nomreh-node-android"
+          mkdir -p "$RUNNER_TEMP/node-source"
+          cd "$RUNNER_TEMP/node-source"
+          curl --fail --location --retry 3 --retry-delay 5 -o "node-v$NODE_VERSION.tar.xz" \
+            "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION.tar.xz"
+          curl --fail --location --retry 3 --retry-delay 5 -o SHASUMS256.txt \
+            "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+          grep " node-v$NODE_VERSION.tar.xz$" SHASUMS256.txt | sha256sum --check
+          tar -xf "node-v$NODE_VERSION.tar.xz"
+          # Preserve ICU support: server-rendered Persian numbers/dates and Unicode text matching
+          # are part of the product. The helper's minimal no-ICU default is not suitable here.
+          sed -i 's/--with-intl=none/--with-intl=full-icu/g' "$HELPERS/scripts/patch-node-source.py"
+          "$HELPERS/scripts/build-node-android.sh" \
+            "$RUNNER_TEMP/node-source/node-v$NODE_VERSION" "$NDK" "$NODE_DIST" "$ANDROID_API"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets/licenses
+          test -s "$HELPERS/LICENSE"
+          cp "$NODE_DIST/bin/arm64-v8a/libnode.so" android/app/src/main/jniLibs/arm64-v8a/libnode.so
+          cp "$NODE_DIST/LICENSE.node" android/app/src/main/assets/licenses/Node.txt
+          cp "$HELPERS/LICENSE" android/app/src/main/assets/licenses/Node-Android-Build-Helpers.txt
+          LIBCXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if readelf -d android/app/src/main/jniLibs/arm64-v8a/libnode.so | grep -q 'libc++_shared.so'; then
+            test -s "$LIBCXX"
+            cp "$LIBCXX" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          fi
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libnode.so | grep NEEDED || true
+          echo "NOMREH_NODE_HEADERS=$NODE_DIST/include/node" >> "$GITHUB_ENV"
+
+      - name: Install web application dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Assemble the app's own page and sync it into the Android project
+      - name: Build the production application and its API routes
+        env:
+          NOMREH_BUILD_LOW_MEMORY: '1'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          npm run build:source
+          npm run build:assets
+          test -s .next/standalone/server.js || {
+            echo "::error title=the full app was not built::.next/standalone/server.js is missing; a setup-only APK must not be published"
+            exit 1
+          }
+
+      - name: Fetch the Android arm64 PDF and image renderer
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/android-canvas"
+          (cd "$RUNNER_TEMP" && npm pack @napi-rs/canvas-android-arm64@0.1.100 --silent)
+          tar -xzf "$RUNNER_TEMP/napi-rs-canvas-android-arm64-0.1.100.tgz" \
+            -C "$RUNNER_TEMP/android-canvas" --strip-components=1
+          echo "NOMREH_ANDROID_CANVAS_PACKAGE=$RUNNER_TEMP/android-canvas" >> "$GITHUB_ENV"
+
+      - name: Prove the built platform server before packaging it
+        run: node tools/android/prove-server.cjs
+
+      - name: Package the complete on-device server into the APK assets
+        run: node tools/android/package-runtime.cjs
+
+      - name: Assemble the startup page and sync the Android project
         run: |
           npm run mobile:web
           npx cap sync android
           test -f android/app/src/main/assets/public/index.html || {
-            echo "::error title=the app carries no page::assets/public/index.html is missing, so the WebView would open to a white screen"
+            echo "::error title=the app carries no startup page::assets/public/index.html is missing"
             exit 1
           }
+          test -s android/app/src/main/assets/nomreh-server.tar.gz || {
+            echo "::error title=the APK has no complete application::nomreh-server.tar.gz is missing"
+            exit 1
+          }
+          node tools/android/prove-page.cjs --from android/app/src/main/assets/public/index.html
 
       - name: Generate the launcher icon and splash from the product mark
         run: node tools/android/icon.cjs
 
-      # Gradle reads these files four minutes into a run and reports a parse error with no line and no
-      # attribute name. The first real build failed exactly that way: a duplicated android:label.
       - name: Check the Android XML before building it
         run: node tools/android/check-xml.cjs
-
-      # The app's only own screen is the "which server?" form. A wrong address there means a teacher
-      # cannot reach their school at all, so the address logic is tested out of the page that was just
-      # synced into the Android project — not out of a copy in a test file.
-      - name: Test the address screen that ships in the APK
-        run: node tools/android/prove-page.cjs --from android/app/src/main/assets/public/index.html
 
       # A release key. If the operator has configured one as a secret it is used, so that an update
       # installs *over* the previous version; otherwise a fresh key is generated for this run and its
@@ -205,7 +283,9 @@ jobs:
             if ./gradlew --no-daemon --stacktrace assembleRelease \
                 -PnomrehStoreFile="$NOMREH_KEYSTORE" \
                 -PnomrehStorePassword="$NOMREH_KEYSTORE_PASSWORD" \
-                -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" > ../gradle.log 2>&1; then
+                -PnomrehKeyAlias="$NOMREH_KEY_ALIAS" \
+                -PnomrehNodeHeaders="$NOMREH_NODE_HEADERS" \
+                -PnomrehBuildId="$GITHUB_SHA" > ../gradle.log 2>&1; then
               break
             fi
             reason=$(grep -m1 -E "Could not resolve|Could not download|Read timed out|Connection reset|Connect to .* failed|Temporary failure in name resolution" ../gradle.log || true)
@@ -294,21 +374,27 @@ jobs:
             echo "::warning title=new signing key::this APK will not install over the previous one (certificate $previous → $current). Add ANDROID_KEYSTORE_BASE64 to secrets to keep one identity."
           fi
           {
-            echo "نسخهٔ اندروید «نمره» — همان وب‌اپ، در یک قالب نازک اندرویدی."
+            echo "نمره برای اندروید — نسخهٔ **${version}**، برنامهٔ کامل و مستقل روی گوشی."
             if [ -n "$upgrade" ]; then
               echo ""
               echo "$upgrade"
             fi
             echo ""
-            echo "**نصب:** فایل را روی گوشی باز کنید. اندروید برای نصب از بیرون فروشگاه هشدار می‌دهد؛ اجازه دهید."
+            echo "**این APK پوستهٔ اتصال به سرور نیست.** رابط کامل، APIها، Node.js 22، پایگاه‌دادهٔ SQLite، فایل‌های برگه و موتور پردازش PDF/تصویر داخل APK هستند. برنامه سرور داخلی را خودش در فضای امن گوشی اجرا می‌کند؛ نیازی به نصب یا نشانی سرور، رایانه یا میزبانی جداگانه نیست."
             echo ""
-            echo "**اولین اجرا:** نشانی سرور مدرسه را می‌پرسد (همان که مدیر سامانه داده). آن را یک بار وارد کنید و همان‌جا می‌ماند."
+            echo "**اولین ورود:** مدیر \`admin\` با رمز اولیهٔ \`123456789\`؛ پس از ورود رمز را عوض کنید. کلید سرویس‌دهنده را از تنظیمات وارد و اتصال را آزمایش کنید. کلید روی گوشی رمزنگاری‌شده نگه‌داری می‌شود؛ برای اجرای AI و ارسال برگه به مدل انتخابی، اینترنت و احتمالاً هزینهٔ همان سرویس لازم است."
             echo ""
-            echo "**در این فایل چه چیزی هست:** فقط صفحهٔ «نشانی سرور» و خودِ برنامه که از سرور شما می‌آید. هیچ کپی دومی از کد در APK نیست، پس نسخهٔ اپ و نسخهٔ سرور هرگز از هم جدا نمی‌شوند."
+            echo "**داده‌ها:** حساب‌ها، نمره‌ها، تنظیمات و فایل‌ها در فضای خصوصی خود برنامه روی همین گوشی ذخیره می‌شوند و با حذف برنامه پاک خواهند شد. این نسخه همگام‌سازی با دستگاه دیگر ندارد."
             echo ""
-            echo "**چه چیزی کلید می‌خواهد:** خواندن برگه. آن کلید روی سرور است، نه در این فایل."
+            echo "**یادداشت امنیتی:** helper ساخت Node برای Android، V8 trap handler وب‌اسمبلی را غیرفعال می‌کند و این تغییر هنوز بازبینی امنیتی V8 نگرفته است؛ این runtime را نسخهٔ مستقلِ بازبینی‌شدهٔ امنیتی ندانید. سرور فقط روی loopback است، اما socket loopback در سطح دستگاه اختصاصی یک اپ نیست؛ رمز پیش‌فرض را عوض کنید و روی گوشی روت‌شده/آلوده از کلید واقعی استفاده نکنید. جزئیات در \`tools/android/README-fa.md\`."
             echo ""
-            echo "**ساخته‌شده از** \`${GITHUB_SHA}\` روی Android SDK و JDK 21."
+            echo "**نصب:** APK را روی گوشی باز کنید و در صورت درخواست اندروید، نصب از مرورگر/مدیریت فایل را اجازه دهید."
+            echo ""
+            echo "**نیازمندی:** Android 8.0/API 26 یا بالاتر، دستگاه ۶۴بیتی arm64."
+            echo ""
+            echo "**بررسی:** ساخت و آزمون سرور/بسته در CI موفق شده است؛ نصب و اجرای واقعی روی گوشی فیزیکی هنوز توسط ما انجام نشده است."
+            echo ""
+            echo "**ساخته‌شده از** \`${GITHUB_SHA}\`، Node.js ${NOMREH_NODE_VERSION} برای Android arm64، Android SDK و JDK 21."
             echo ""
             echo "حجم: $size بایت · sha256: \`$sha\`"
             echo ""

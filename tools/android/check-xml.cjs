@@ -9,8 +9,8 @@
  *
  * This is deliberately not a general XML validator. It checks exactly the two things that break this
  * project's files: well-formedness (a duplicate attribute, a stray tag, an unescaped `&`) and the
- * presence of what the app cannot work without — the launcher activity, INTERNET, the cleartext
- * rules, and a label/icon on the application element.
+ * presence of what the app cannot work without — the launcher activity, INTERNET for the configured
+ * AI provider, loopback-only cleartext rules, disabled Android backup, and a label/icon.
  *
  *   node tools/android/check-xml.cjs        # or: npm run mobile:check
  */
@@ -93,10 +93,12 @@ function main() {
   /* The things the app cannot work without, checked by name so a refactor cannot quietly drop one. */
   const manifest = fs.readFileSync(MANIFEST, "utf8");
   const required = [
-    ['<uses-permission android:name="android.permission.INTERNET" />', "the app cannot reach any server without INTERNET"],
+    ['<uses-permission android:name="android.permission.INTERNET" />', "the local platform cannot contact the selected AI provider"],
     ['android:exported="true"', "the launcher activity must be exported or Android will not start it"],
     ['<category android:name="android.intent.category.LAUNCHER" />', "the app would not appear in the launcher"],
-    ["@xml/network_security_config", "cleartext rules for a school's own http server are not applied"],
+    ["@xml/network_security_config", "loopback-only cleartext rules for the embedded server are not applied"],
+    ['android:allowBackup="false"', "the on-device database and API key must not be copied into Android cloud backups"],
+    ['android:usesCleartextTraffic="false"', "public cleartext must remain disabled; only explicit loopback entries may use HTTP"],
   ];
   for (const [needle, why] of required) {
     if (!manifest.includes(needle)) errors.push(`android/app/src/main/AndroidManifest.xml: missing ${needle} — ${why}`);
@@ -113,7 +115,10 @@ function main() {
       errors.push("res/xml/network_security_config.xml: the base config must keep cleartext off, or https is optional everywhere");
     }
     if (!/<domain-config cleartextTrafficPermitted="true"/.test(config)) {
-      errors.push("res/xml/network_security_config.xml: no domain-config allows cleartext, so a local server cannot be reached");
+      errors.push("res/xml/network_security_config.xml: no domain-config allows cleartext, so the embedded loopback server cannot be reached");
+    }
+    if (!config.includes('<domain includeSubdomains="false">127.0.0.1</domain>')) {
+      errors.push("res/xml/network_security_config.xml: 127.0.0.1 must be explicitly allowed for the server inside the app");
     }
   }
 

@@ -1,5 +1,6 @@
 ext {
-    minSdkVersion = 24
+    // The embedded Node.js 22 runtime is built against Android API 26.
+    minSdkVersion = 26
     compileSdkVersion = 36
     targetSdkVersion = 36
     androidxActivityVersion = '1.11.0'
