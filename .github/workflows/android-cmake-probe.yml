@@ -1,0 +1,76 @@
+name: Verify Android native toolchain
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'arena/**'
+      - main
+    paths:
+      - '.github/workflows/android-cmake-probe.yml'
+      - 'android/app/build.gradle'
+      - 'android/app/src/main/cpp/**'
+      - 'android/variables.gradle'
+
+permissions:
+  contents: read
+
+jobs:
+  native-toolchain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the branch this was triggered from
+        uses: actions/checkout@v5
+
+      - name: Use JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install the pinned Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl --fail --location --retry 3 \
+            -o "$RUNNER_TEMP/tools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q "$RUNNER_TEMP/tools.zip" -d "$RUNNER_TEMP/tools-unpacked"
+          mv "$RUNNER_TEMP/tools-unpacked/cmdline-tools" "$SDK/cmdline-tools/latest"
+          export ANDROID_HOME="$SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "Android SDK, CMake and the Node-compatible NDK are ready."
+
+      - name: Configure and compile the real JNI bridge with a tiny Node stub
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NODE_HEADERS="$RUNNER_TEMP/node-headers"
+          mkdir -p "$NODE_HEADERS" android/app/src/main/jniLibs/arm64-v8a
+          cat > "$NODE_HEADERS/node.h" <<'EOF'
+          #pragma once
+          namespace node { int Start(int argc, char** argv); }
+          EOF
+          cat > "$RUNNER_TEMP/node-stub.cpp" <<'EOF'
+          namespace node { int Start(int, char**) { return 0; } }
+          EOF
+          "$TOOLCHAIN/aarch64-linux-android26-clang++" \
+            -shared -fPIC -std=c++17 "$RUNNER_TEMP/node-stub.cpp" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libnode.so
+          CMAKE="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          "$CMAKE" --version
+          df -h "$RUNNER_TEMP"
+          "$CMAKE" -S android/app/src/main/cpp -B "$RUNNER_TEMP/nomreh-cmake-probe" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_STL=c++_shared \
+            -DNOMREH_NODE_HEADERS="$NODE_HEADERS" \
+            -DCMAKE_BUILD_TYPE=Release
+          "$CMAKE" --build "$RUNNER_TEMP/nomreh-cmake-probe" --verbose
+          readelf -h "$RUNNER_TEMP/nomreh-cmake-probe/libnomreh_node_bridge.so" | grep -E 'Class:|Machine:'
