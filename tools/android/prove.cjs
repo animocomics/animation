@@ -213,7 +213,14 @@ function main() {
       fail("the complete production server is packaged", String(error.message || error));
     }
   } else {
-    fail("the complete production server is packaged", "assets/nomreh-server.tar.gz is missing; an address-only shell is not the requested app");
+    const nearbyEntries = entries.filter((entry) => /^assets\//.test(entry) && /nomreh|server|\.tar|\.gz/i.test(entry)).slice(0, 12);
+    const sourceAsset = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.tar.gz");
+    const sourceState = fs.existsSync(sourceAsset) ? `source exists (${fs.statSync(sourceAsset).size} bytes)` : "source file is missing after Gradle";
+    const archiveState = nearbyEntries.length ? nearbyEntries.join(", ") : "no matching server/tar/gz APK asset names";
+    fail(
+      "the complete production server is packaged",
+      `assets/nomreh-server.tar.gz is missing; ${sourceState}; matching APK assets: ${archiveState}; an address-only shell is not the requested app`,
+    );
   }
   if (payload) {
     const required = [
