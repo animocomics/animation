@@ -8,6 +8,8 @@ def nomrehBuildId = (project.findProperty("nomrehBuildId") ?: "local").toString(
 android {
     namespace = "ir.nomreh.app"
     compileSdk = rootProject.ext.compileSdkVersion
+    // Match the NDK used to compile the embedded libnode.so and its headers in CI.
+    ndkVersion "28.2.13676358"
     defaultConfig {
         applicationId "ir.nomreh.app"
         minSdkVersion rootProject.ext.minSdkVersion

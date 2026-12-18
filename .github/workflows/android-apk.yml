@@ -108,6 +108,12 @@ jobs:
           python3 -m unittest discover -s "$HELPERS/tests" -p 'test_*.py'
           "$HELPERS/tests/smoke.sh"
 
+      - name: Restore the matching Node.js Android runtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nomreh-node-android
+          key: nomreh-node-android-${{ env.NOMREH_NODE_VERSION }}-ndk28.2.13676358-api26-fullicu-v1-695282e076e5ade00995721113d30bf593d5f9bd
+
       - name: Build the embedded Node.js 22 runtime for Android arm64
         env:
           NODE_VERSION: ${{ env.NOMREH_NODE_VERSION }}
@@ -118,19 +124,24 @@ jobs:
           HELPERS="$GITHUB_WORKSPACE/.cache/nodejs-android-build"
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           NODE_DIST="$RUNNER_TEMP/nomreh-node-android"
-          mkdir -p "$RUNNER_TEMP/node-source"
-          cd "$RUNNER_TEMP/node-source"
-          curl --fail --location --retry 3 --retry-delay 5 -o "node-v$NODE_VERSION.tar.xz" \
-            "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION.tar.xz"
-          curl --fail --location --retry 3 --retry-delay 5 -o SHASUMS256.txt \
-            "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
-          grep " node-v$NODE_VERSION.tar.xz$" SHASUMS256.txt | sha256sum --check
-          tar -xf "node-v$NODE_VERSION.tar.xz"
-          # Preserve ICU support: server-rendered Persian numbers/dates and Unicode text matching
-          # are part of the product. The helper's minimal no-ICU default is not suitable here.
-          sed -i 's/--with-intl=none/--with-intl=full-icu/g' "$HELPERS/scripts/patch-node-source.py"
-          "$HELPERS/scripts/build-node-android.sh" \
-            "$RUNNER_TEMP/node-source/node-v$NODE_VERSION" "$NDK" "$NODE_DIST" "$ANDROID_API"
+          if [ ! -s "$NODE_DIST/bin/arm64-v8a/libnode.so" ] || [ ! -s "$NODE_DIST/include/node/node.h" ]; then
+            mkdir -p "$RUNNER_TEMP/node-source"
+            cd "$RUNNER_TEMP/node-source"
+            curl --fail --location --retry 3 --retry-delay 5 -o "node-v$NODE_VERSION.tar.xz" \
+              "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION.tar.xz"
+            curl --fail --location --retry 3 --retry-delay 5 -o SHASUMS256.txt \
+              "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+            grep " node-v$NODE_VERSION.tar.xz$" SHASUMS256.txt | sha256sum --check
+            tar -xf "node-v$NODE_VERSION.tar.xz"
+            # Preserve ICU support: server-rendered Persian numbers/dates and Unicode text matching
+            # are part of the product. The helper's minimal no-ICU default is not suitable here.
+            sed -i 's/--with-intl=none/--with-intl=full-icu/g' "$HELPERS/scripts/patch-node-source.py"
+            "$HELPERS/scripts/build-node-android.sh" \
+              "$RUNNER_TEMP/node-source/node-v$NODE_VERSION" "$NDK" "$NODE_DIST" "$ANDROID_API"
+          else
+            echo "Reusing the cache for the matching Android arm64 Node runtime."
+            "$HELPERS/scripts/verify-output.sh" "$NODE_DIST"
+          fi
           mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets/licenses
           test -s "$HELPERS/LICENSE"
           cp "$NODE_DIST/bin/arm64-v8a/libnode.so" android/app/src/main/jniLibs/arm64-v8a/libnode.so
@@ -143,6 +154,9 @@ jobs:
           fi
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libnode.so | grep NEEDED || true
           echo "NOMREH_NODE_HEADERS=$NODE_DIST/include/node" >> "$GITHUB_ENV"
+          # The Node source/build tree is several gigabytes; keeping it while Gradle builds a
+          # second native toolchain can exhaust the standard GitHub runner disk.
+          rm -rf "$RUNNER_TEMP/node-source"
 
       - name: Install web application dependencies
         run: npm ci --no-audit --no-fund
