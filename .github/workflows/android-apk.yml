@@ -109,7 +109,8 @@ jobs:
           "$HELPERS/tests/smoke.sh"
 
       - name: Restore the matching Node.js Android runtime
-        uses: actions/cache@v4
+        id: node-runtime-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/nomreh-node-android
           key: nomreh-node-android-${{ env.NOMREH_NODE_VERSION }}-ndk28.2.13676358-api26-fullicu-v1-695282e076e5ade00995721113d30bf593d5f9bd
@@ -157,6 +158,13 @@ jobs:
           # The Node source/build tree is several gigabytes; keeping it while Gradle builds a
           # second native toolchain can exhaust the standard GitHub runner disk.
           rm -rf "$RUNNER_TEMP/node-source"
+
+      - name: Save the verified Node.js Android runtime for the next CI attempt
+        if: steps.node-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nomreh-node-android
+          key: ${{ steps.node-runtime-cache.outputs.cache-primary-key }}
 
       - name: Install web application dependencies
         run: npm ci --no-audit --no-fund
@@ -311,6 +319,16 @@ jobs:
             fi
             echo "==== gradle.log (last 120 lines) ===="
             tail -120 ../gradle.log
+            echo "==== CMake compiler diagnostics ===="
+            find app/.cxx -type f \( -name CMakeError.log -o -name CMakeOutput.log \) -print -exec tail -100 {} \; 2>/dev/null || true
+            {
+              grep -iE 'error:|fatal error|CMake Error|No space left|No such file|not found|undefined reference|cannot|failed to detect' ../gradle.log || true
+              find app/.cxx -type f -name CMakeError.log -exec grep -iE 'error:|fatal error|CMake Error|No space left|No such file|not found|undefined reference|cannot|failed to detect' {} + 2>/dev/null || true
+            } | tail -20 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              echo "::error title=CMake compiler detail::${line:0:900}"
+            done
             # Gradle's own "What went wrong" block, republished as annotations. The raw job log is the
             # real record, but a person reading the build page sees annotations first — and a build
             # that fails with "Process completed with exit code 1" explains nothing. Each of the first
@@ -327,6 +345,17 @@ jobs:
           echo "built on attempt $attempt"
           tail -15 ../gradle.log
           ls -la app/build/outputs/apk/release/
+
+      - name: Keep Gradle and CMake diagnostics when the APK build fails
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: nomreh-android-gradle-diagnostics
+          path: |
+            gradle.log
+            android/app/.cxx/**/*.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Prove the APK is installable and complete
         run: node tools/android/prove.cjs
