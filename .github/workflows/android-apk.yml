@@ -33,6 +33,12 @@ on:
       - 'package-lock.json'
       - '.github/workflows/android-apk.yml'
 
+# A cold Node.js cross-build is expensive; do not let multiple builds for one branch compete for
+# runners or publish over one another when a newer source revision is already being built.
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
