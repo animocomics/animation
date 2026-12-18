@@ -32,16 +32,63 @@ function completeImport() {
   });
 }
 
-test("question import keeps a readable draft editable and marks a system fallback rubric", () => {
+test("question import keeps a readable draft and leaves an absent detailed rubric empty", () => {
   const draft = normalizeImportedQuestions(completeImport());
   assert.equal(draft.questions.length, 1);
   assert.equal(draft.questions[0].number, 1);
   assert.deepEqual(draft.sourceQuestionNumbers, [1], "the printed question number stays available for review and separate-key workflows");
   assert.equal(draft.questions[0].maxScore, 2);
-  assert.equal(draft.questions[0].rubric[0].points, 2);
-  assert.match(draft.questions[0].rubric[0].description, /پیش‌فرض سیستم/);
-  assert.ok(draft.warnings.some((warning) => warning.includes("بارم تفصیلی")));
+  assert.deepEqual(draft.questions[0].rubric, [], "no rubric criteria are synthesized when the sheet has none");
+  assert.ok(!draft.warnings.some((warning) => warning.includes("بارم تفصیلی")));
   assert.ok(draft.questions[0].id.startsWith("question_"));
+});
+
+test("a readable question with no printed score is kept with score zero and a teacher-facing warning", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [{
+      number: 1, type: "short_answer", prompt: "تعریف سلول را بنویسید.", maxScore: 0,
+      answer: "سلول واحد ساختاری و عملکردی جانداران است.", options: [], acceptedAnswers: [], rubric: [],
+      complete: false, issues: ["نمرهٔ سؤال در برگه مشخص نیست؛ معلم باید آن را تعیین کند."],
+    }],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.equal(draft.questions.length, 1, "an unknown score must not discard a readable question");
+  assert.equal(draft.questions[0].maxScore, 0, "zero is the unknown sentinel, not an inferred score");
+  assert.deepEqual(draft.questions[0].rubric, []);
+  assert.deepEqual(draft.dropped, []);
+  assert.ok(draft.warnings.some((warning) => /نمرهٔ صریح سؤال‌های 1/.test(warning) && /ویرایشگر وارد کنید/.test(warning)));
+});
+
+test("a missing or blank score is normalized to the unknown zero sentinel", () => {
+  for (const scoreValue of [undefined, null, ""]) {
+    const question: Record<string, unknown> = {
+      number: 1, type: "short_answer", prompt: "سؤال خوانا", answer: "پاسخ خوانا",
+      options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [],
+    };
+    if (scoreValue !== undefined) question.maxScore = scoreValue;
+    const imported = questionImportResultSchema.parse({ questions: [question], warnings: [] });
+    assert.equal(imported.questions[0].maxScore, 0, "absence is retained instead of failing schema validation");
+    const draft = normalizeImportedQuestions(imported);
+    assert.equal(draft.questions.length, 1);
+    assert.equal(draft.questions[0].maxScore, 0);
+  }
+});
+
+test("an existing detailed rubric is preserved but never used to guess a missing question score", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [{
+      number: 1, type: "short_answer", prompt: "سؤال خوانا", maxScore: 0, answer: "پاسخ خوانا",
+      options: [], acceptedAnswers: [], rubric: [{ label: "روش حل", description: "گام دیده‌شده روی برگه", points: 2 }],
+      complete: false, issues: [],
+    }],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.equal(draft.questions.length, 1);
+  assert.equal(draft.questions[0].maxScore, 0);
+  assert.equal(draft.questions[0].rubric[0].points, 2);
+  assert.ok(draft.warnings.some((warning) => /نمرهٔ نامشخص/.test(warning)));
 });
 
 test("one combined-document result carries question text, printed answer, explicit score and rubric together", () => {
@@ -54,6 +101,8 @@ test("one combined-document result carries question text, printed answer, explic
   assert.ok(required.includes("maxScore"));
   assert.ok(required.includes("rubric"));
   assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /نمرهٔ صریح/);
+  assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /اگر نمره روی برگه غایب یا ناخواناست، maxScore را 0 بگذار/);
+  assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /سؤال خوانا را به‌خاطر نمرهٔ نامشخص حذف نکن/);
   assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /بارم تفصیلی/);
 });
 

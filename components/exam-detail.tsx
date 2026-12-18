@@ -88,7 +88,7 @@ export function ExamDetail({ examId }: { examId: string }) {
 
       {tab === "questions" && (
         <section className="questions-detail-list">
-          <div className="questions-detail-intro"><div><h3>سؤال‌ها و معیارهای نمره‌دهی</h3><p>مدل ملزم است برای هر معیار، شاهد و نمرهٔ جداگانه برگرداند.</p></div><Link href={`/grading?exam=${exam.id}&step=2`} className="btn btn-secondary btn-sm">ویرایش در چیدمان آزمون</Link></div>
+          <div className="questions-detail-intro"><div><h3>سؤال‌ها و معیارهای نمره‌دهی</h3><p>اگر برای سؤالی معیار تفصیلی ثبت شده باشد، مدل شاهد و نمرهٔ هر معیار را جداگانه برمی‌گرداند؛ ثبت معیار تفصیلی الزامی نیست.</p></div><Link href={`/grading?exam=${exam.id}&step=2`} className="btn btn-secondary btn-sm">ویرایش در چیدمان آزمون</Link></div>
           {exam.questionsNeedReview ? <div className="notice notice-warning"><CircleAlert size={18} /><div><strong>پیش‌نویس سؤال و کلید تأیید نشده است</strong><p>پیش از تصحیح، آن را در گام ۲ با برگهٔ اصلی مقایسه و تأیید کنید.</p></div></div> : null}
           {exam.questions.map((question) => {
             const open = openQuestion === question.id;
@@ -96,12 +96,12 @@ export function ExamDetail({ examId }: { examId: string }) {
               <button className="question-detail-summary" onClick={() => setOpenQuestion(open ? null : question.id)} aria-expanded={open}>
                 <span className="question-detail-number">{faNumber(question.number)}</span>
                 <span><strong>{question.prompt}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.rubric.length)} معیار</small></span>
-                <span className="question-max-score">{faNumber(question.maxScore)} <small>نمره</small></span>
+                <span className="question-max-score">{question.maxScore > 0 ? faNumber(question.maxScore) : "—"} <small>{question.maxScore > 0 ? "نمره" : "نمره تعیین نشده"}</small></span>
                 <ChevronDown size={18} className={open ? "rotate-180" : ""} />
               </button>
               {open && <div className="question-detail-body">
                 <div className="answer-key-box"><span>پاسخ مرجع</span><p>{question.answer || "پاسخ مرجع ثبت نشده است."}</p>{question.acceptedAnswers.length > 0 && <small>پاسخ‌های مجاز دیگر: {question.acceptedAnswers.join(" · ")}</small>}</div>
-                <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>جمع معیارها: {faNumber(rubricScore(question))} از {faNumber(question.maxScore)}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{criterion.label}</strong><small>{criterion.description}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div>
+                {question.rubric.length > 0 ? <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={question.maxScore > 0 && rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>{question.maxScore > 0 ? `جمع معیارها: ${faNumber(rubricScore(question))} از ${faNumber(question.maxScore)}` : `جمع معیارها: ${faNumber(rubricScore(question))} · نمرهٔ کل سؤال تعیین نشده`}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{criterion.label}</strong><small>{criterion.description}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div> : <p className="form-hint">برای این سؤال معیار تفصیلی ثبت نشده است؛ بارم تفصیلی الزامی نیست.</p>}
                 <div className="question-rule-tags">{question.partialCredit && <span className="badge badge-info">نمرهٔ جزئی فعال</span>}{question.errorCarriedForward && <span className="badge badge-violet">لحاظ خطای انتقالی</span>}</div>
               </div>}
             </article>;

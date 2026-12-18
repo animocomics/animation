@@ -85,6 +85,7 @@ export interface Question {
   number: number;
   type: QuestionType;
   prompt: string;
+  /** Zero is the import-draft sentinel for a score not shown on the source; grading requires a teacher-assigned positive score. */
   maxScore: number;
   answer: string;
   options: string[];

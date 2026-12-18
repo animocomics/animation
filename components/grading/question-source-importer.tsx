@@ -367,7 +367,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => chooseFiles("combined")}><UploadCloud size={16} />سؤال و کلید در یک فایل</button>
         </div>
       </div>
-      <p className="question-source-limit">پسوندهای مجاز: {ACCEPTED_FILE_LABEL}؛ حداکثر ۳۰ فایل و بدون سقف شمار صفحهٔ PDF. حجم هر فایل و محدودیت فنی سرویس‌دهنده برقرار است؛ اگر خواندن کامل ممکن نباشد، خطا گزارش می‌شود و پیش‌نویس ناقص ذخیره نمی‌شود. فایل رهاشده در کادر نقش «سؤال و کلید با هم» می‌گیرد و بعداً قابل تغییر است.</p>
+      <p className="question-source-limit">پسوندهای مجاز: {ACCEPTED_FILE_LABEL}؛ حداکثر ۳۰ فایل و بدون سقف شمار صفحهٔ PDF. حجم هر فایل و محدودیت فنی سرویس‌دهنده برقرار است. سؤال خوانایی که نمره‌اش در برگه نیست در پیش‌نویس می‌ماند و برای تعیین نمره علامت می‌خورد؛ بخش‌های ناخوانا جداگانه گزارش می‌شوند. فایل رهاشده در کادر نقش «سؤال و کلید با هم» می‌گیرد و بعداً قابل تغییر است.</p>
 
       {sources.length ? <div className="question-source-list">
         {sources.map((source, index) => <article className="question-source-file" key={source.id}>

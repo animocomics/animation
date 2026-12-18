@@ -120,20 +120,21 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
   };
 
   if (!active) return null;
+  const scoreMissing = !(active.maxScore > 0);
   const currentRubricScore = rubricScore(active);
-  const rubricMismatch = Math.abs(currentRubricScore - active.maxScore) > 0.001;
+  const rubricMismatch = !scoreMissing && active.rubric.length > 0 && Math.abs(currentRubricScore - active.maxScore) > 0.001;
   const hasOptions = ["multiple_choice", "multiple_response"].includes(active.type);
 
   return (
     <div className="question-builder">
       <aside className="question-list-panel">
-        <div className="question-list-head"><span>سؤال‌ها</span><span>{faNumber(questions.length)} سؤال · {faNumber(total)} نمره</span></div>
+        <div className="question-list-head"><span>سؤال‌ها</span><span>{faNumber(questions.length)} سؤال · {faNumber(total)} نمرهٔ تعیین‌شده</span></div>
         <div className="question-list-scroll">
           {questions.map((question) => (
             <button key={question.id} className={`question-list-item ${active.id === question.id ? "active" : ""}`} onClick={() => setActiveId(question.id)}>
               <GripVertical size={14} className="question-grip" />
               <span className="question-list-number">{faNumber(question.number)}</span>
-              <span><strong>{question.prompt || "سؤال بدون عنوان"}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.maxScore)} نمره</small></span>
+              <span><strong>{question.prompt || "سؤال بدون عنوان"}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {question.maxScore > 0 ? `${faNumber(question.maxScore)} نمره` : "نمره تعیین نشده"}</small></span>
               <ChevronLeft size={14} />
             </button>
           ))}
@@ -154,8 +155,9 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
         <div className="question-editor-fields">
           <div className="form-grid question-basic-grid">
             <div className="form-field"><label htmlFor={`question-type-${active.id}`}>نوع سؤال</label><select id={`question-type-${active.id}`} className="select" value={active.type} onChange={(event) => changeType(event.target.value as QuestionType)}>{Object.entries(QUESTION_TYPE_LABELS).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></div>
-            <div className="form-field"><label htmlFor={`question-score-${active.id}`}>نمرهٔ سؤال <span>*</span></label><NumberInput id={`question-score-${active.id}`} className="input" min={0.25} step={0.25} value={active.maxScore} onValueChange={(maxScore) => update({ maxScore })} /><span className="form-hint">نمرهٔ کامل این سؤال؛ برای بخش‌بندی، معیارهای مستقل در پایین تعریف کنید.</span></div>
+            <div className="form-field"><label htmlFor={`question-score-${active.id}`}>نمرهٔ سؤال <span>*</span></label><NumberInput id={`question-score-${active.id}`} className="input" min={0} step={0.25} value={active.maxScore} onValueChange={(maxScore) => update({ maxScore })} /><span className="form-hint">نمرهٔ کامل این سؤال را از روی برگه یا با تصمیم خودتان وارد کنید.</span></div>
           </div>
+          {scoreMissing && <div className="notice notice-warning question-score-missing"><AlertTriangle size={17} /><div><strong>نمرهٔ این سؤال تعیین نشده</strong><p>اگر نمره روی برگه درج نشده یا خوانده نشده است، سؤال حذف نمی‌شود؛ نمره‌اش را اینجا مشخص کنید. تا آن زمان نمی‌توان آزمون را برای تصحیح تأیید کرد.</p></div></div>}
           <div className="form-field"><label htmlFor={`question-prompt-${active.id}`}>صورت سؤال <span>*</span></label><textarea id={`question-prompt-${active.id}`} className="textarea question-prompt-input" value={active.prompt} onChange={(event) => update({ prompt: event.target.value })} placeholder="صورت کامل سؤال را همان‌طور که در برگه آمده بنویسید…" /></div>
 
           {hasOptions && <div className="options-editor">
@@ -181,14 +183,15 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
           {!hasOptions && active.type !== "true_false" && <div className="form-field"><label htmlFor={`question-alternatives-${active.id}`}>پاسخ‌های جایگزین مجاز <span className="optional-label">اختیاری</span></label><input id={`question-alternatives-${active.id}`} className="input" value={active.acceptedAnswers.join("، ")} onChange={(event) => update({ acceptedAnswers: event.target.value.split(/[،\n]+/).map((item) => item.trim()).filter(Boolean) })} placeholder="هر پاسخ مجاز را با «،» جدا کنید" /><span className="form-hint">برای تشریحی می‌توانید روش‌ها یا مثال‌های صحیح دیگر را توضیح دهید.</span></div>}
 
           <div className="rubric-editor">
-            <div className="rubric-editor-head"><div><span className="field-label">معیارهای نمره‌دهی</span><small>هر بخش مستقل نمره می‌گیرد؛ مثلاً معیار «فرمول» می‌تواند ۰٫۵ نمره داشته باشد.</small></div><button className="btn btn-ghost btn-sm" onClick={() => update({ rubric: [...active.rubric, { id: uid("rubric"), label: "", description: "", points: 0 }] })}><Plus size={15} />افزودن معیار</button></div>
+            <div className="rubric-editor-head"><div><span className="field-label">معیارهای نمره‌دهی <span className="optional-label">اختیاری</span></span><small>فقط معیارهایی را وارد کنید که واقعاً روی برگه آمده‌اند؛ ساختن بارم تفصیلی لازم نیست.</small></div><button className="btn btn-ghost btn-sm" onClick={() => update({ rubric: [...active.rubric, { id: uid("rubric"), label: "", description: "", points: 0 }] })}><Plus size={15} />افزودن معیار</button></div>
+            {!active.rubric.length && <p className="form-hint rubric-empty-note">معیاری به‌طور خودکار ساخته نشده است؛ اگر برگه بارم تفصیلی ندارد، این بخش را خالی بگذارید.</p>}
             <div className="rubric-rows">{active.rubric.map((criterion, index) => <div className="rubric-row" key={criterion.id}>
               <span className="rubric-row-index">{faNumber(index + 1)}</span>
               <div className="rubric-row-fields"><div className="rubric-field"><label htmlFor={`rubric-label-${criterion.id}`}>عنوان معیار</label><input id={`rubric-label-${criterion.id}`} className="input" value={criterion.label} onChange={(event) => update({ rubric: active.rubric.map((item) => item.id === criterion.id ? { ...item, label: event.target.value } : item) })} /></div><div className="rubric-field"><label htmlFor={`rubric-description-${criterion.id}`}>شرح معیار و شرط کسب نمره</label><input id={`rubric-description-${criterion.id}`} className="input" value={criterion.description} onChange={(event) => update({ rubric: active.rubric.map((item) => item.id === criterion.id ? { ...item, description: event.target.value } : item) })} /></div></div>
               <div className="rubric-points"><NumberInput aria-label={`نمرهٔ معیار ${index + 1}`} className="input" min={0} step={0.25} value={criterion.points} onValueChange={(points) => update({ rubric: active.rubric.map((item) => item.id === criterion.id ? { ...item, points } : item) })} /><span>نمرهٔ این بخش</span></div>
               <button className="icon-button btn-icon-small danger-hover" disabled={active.rubric.length === 1} onClick={() => update({ rubric: active.rubric.filter((item) => item.id !== criterion.id) })} aria-label="حذف معیار"><Trash2 size={14} /></button>
             </div>)}</div>
-            <div className={`rubric-total ${rubricMismatch ? "mismatch" : ""}`}><span>{rubricMismatch ? <CircleAlert size={15} /> : <Check size={15} />}جمع معیارها: <strong>{faNumber(currentRubricScore)}</strong> از {faNumber(active.maxScore)} نمره</span>{rubricMismatch && <button onClick={autoBalanceRubric}><WandSparkles size={14} />هم‌ترازکردن خودکار</button>}</div>
+            {active.rubric.length > 0 && <div className={`rubric-total ${rubricMismatch ? "mismatch" : ""}`}><span>{rubricMismatch ? <CircleAlert size={15} /> : scoreMissing ? <Info size={15} /> : <Check size={15} />}جمع معیارها: <strong>{faNumber(currentRubricScore)}</strong>{scoreMissing ? " · نمرهٔ کل سؤال هنوز تعیین نشده" : ` از ${faNumber(active.maxScore)} نمره`}</span>{rubricMismatch && <button onClick={autoBalanceRubric}><WandSparkles size={14} />هم‌ترازکردن خودکار</button>}</div>}
           </div>
 
           <div className="question-rules">

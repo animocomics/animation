@@ -18,7 +18,8 @@ const questionTypes = ["multiple_choice", "multiple_response", "true_false", "fi
  * The coercions below normalise the shape without inventing content: a missing list
  * becomes empty, a numeric string becomes a number. What must never be guessed stays
  * strict — the schema still rejects a missing prompt, an unknown question type, or a
- * score that is not a number at all.
+ * score that is not a number at all. A missing score is represented as zero (the
+ * import-only "unknown" sentinel), never as a guessed default.
  */
 const text = (max: number) => z.preprocess((value) => (value === null || value === undefined ? "" : typeof value === "number" ? String(value) : value), z.string().max(max));
 const list = <T extends z.ZodTypeAny>(item: T, max: number) =>
@@ -39,6 +40,14 @@ const score = z.preprocess(
   z.number().nonnegative().max(1000),
 );
 
+// Unlike rubric points, a question's absent/blank score is a legitimate unknown.
+// Zero is a sentinel for the editable draft; it is never inferred from a rubric or a
+// common exam format, and the teacher must assign the score before grading.
+const importedQuestionScore = z.preprocess(
+  (value) => value === null || value === undefined || (typeof value === "string" && !value.trim()) ? 0 : value,
+  score,
+);
+
 const importedRubricSchema = z.object({
   label: text(500),
   description: text(5000),
@@ -54,7 +63,7 @@ const importedQuestionSchema = z.object({
     (value) => (value === null || value === undefined ? "" : typeof value === "number" ? String(value) : value),
     z.string().trim().min(1, "صورت سؤال خالی است").max(20000),
   ),
-  maxScore: score,
+  maxScore: importedQuestionScore,
   answer: text(20000),
   options: list(text(3000), 30),
   acceptedAnswers: list(text(3000), 50),
@@ -188,7 +197,7 @@ export const questionImportJsonSchema = {
           number: { type: "integer", minimum: 0, maximum: 200 },
           type: { type: "string", enum: [...questionTypes, "unknown"] },
           prompt: { type: "string" },
-          maxScore: { type: "number", minimum: 0, maximum: 1000 },
+          maxScore: { type: "number", minimum: 0, maximum: 1000, description: "نمرهٔ صریح چاپ‌شده؛ اگر غایب/ناخوانا است 0 بگذار (نامشخص) و در issues بگو معلم تعیین کند. هیچ نمرهٔ پیش‌فرضی نساز." },
           answer: { type: "string" },
           options: { type: "array", maxItems: 30, items: { type: "string" } },
           acceptedAnswers: { type: "array", maxItems: 50, items: { type: "string" } },
@@ -232,7 +241,8 @@ export const QUESTION_IMPORT_BASE_INSTRUCTIONS = `تو «خوانندهٔ سؤا
 - اگر شمارهٔ سؤال روی برگه تکراری یا ناخوانا بود، همان ترتیب محل سؤال در صفحه را به‌عنوان number بنویس و در issues بگو شماره خوانا نبود؛ به‌خاطر شماره، سؤال را حذف نکن.
 - برای شکل و نمودار فقط نوع diagram را هنگامی انتخاب کن که ساختار روشن باشد؛ جزئیات ناخوانای شکل را با توصیف احتمالی جایگزین نکن و complete=false بگذار.
 - سؤال و کلید را فقط با شمارهٔ صریح و تطبیق روشن به هم وصل کن. اگر تطبیق روشن نیست، complete=false بگذار و در issues بنویس؛ پاسخ احتمالی انتخاب نکن.
-- complete=true فقط زمانی مجاز است که صورت سؤال، نوع از روی ساختار روشن، نمرهٔ صریح و پاسخ مرجع خوانا باشد. اگر هر کدام ناخوانا، مبهم، بریده یا غایب است complete=false بگذار و فیلد نامشخص را خالی یا صفر بگذار؛ آن را با مقدار ساختگی پر نکن.
+- complete=true فقط زمانی مجاز است که صورت سؤال، نوع از روی ساختار روشن، نمرهٔ صریح و پاسخ مرجع خوانا باشد. اگر نمره روی برگه غایب یا ناخواناست، maxScore را 0 بگذار (یعنی «نامشخص»، نه نمرهٔ واقعی صفر)، complete=false کن و در issues بنویس «نمرهٔ سؤال در برگه مشخص نیست؛ معلم باید آن را تعیین کند». خود سؤال را کامل برگردان؛ سؤال خوانا را به‌خاطر نمرهٔ نامشخص حذف نکن.
+- هیچ نمرهٔ پیش‌فرضی از نوع سؤال، تعداد سؤال‌ها، مجموع معمول آزمون یا جمع بارم احتمالی نساز. نمرهٔ غایب را صفرِ نامشخص بگذار تا معلم تعیین کند.
 - برای تستی فقط گزینه‌های واقعاً دیده‌شده را بیاور. گزینهٔ درست را از هر جایی که واقعاً علامت خورده یا نوشته شده بردار: پاسخ‌نامه، علامت یا خط معلم کنار گزینه، دایره/تیک/پیکان روی حرف، یا جملهٔ «کلید: ب». اگر معلوم نیست کدام گزینه درست است، پاسخ را حدس نزن و در issues بنویس «کلید تستی مشخص نیست». برای تشریحی و جای‌خالی، پاسخ مرجع را وفادارانه و کامل رونویسی کن — دست‌خط معلم هم مدرک است.
 - اگر بارم تفصیلی صریح دیده می‌شود آن را در rubric بنویس؛ در غیر این صورت rubric=[] بگذار. هرگز برای پرکردن بارم، نمره‌ای تقسیم یا معیاری جدید نساز.
 - برای متن ناخوانا از حدس، بازنویسی احتمالی یا جایگزین علمی استفاده نکن. در issues دقیق بنویس کدام سؤال و کدام بخش نیازمند بررسی است.
@@ -259,24 +269,16 @@ function hasUnreadableMarker(value: string): boolean {
   return /ناخوانا|نامشخص|unreadable|illegible|unclear/i.test(value);
 }
 
-function rubricFor(question: QuestionImportResult["questions"][number], warnings: string[]): Array<{ label: string; description: string; points: number }> {
-  if (question.rubric.length) return question.rubric;
-  warnings.push(`برای سؤال ${question.number} بارم تفصیلی در برگه نبود؛ یک معیار کامل با همان نمره ساخته شد و باید توسط معلم بررسی شود.`);
-  return [{ label: "پاسخ کامل بر اساس کلید", description: "معیار پیش‌فرض سیستم، نه متن استخراج‌شده از برگه؛ معلم باید آن را با بارم آزمون تطبیق دهد.", points: question.maxScore }];
-}
-
 /**
  * Turns a model draft into questions — keeping everything readable.
  *
  * An earlier version rejected the entire draft if *any* question was flagged
  * `complete=false`, so one blurred line cost the teacher the whole sheet and prompted
- * a resend (and a second bill for the same page images). Now a question that is
- * marked incomplete is kept only when the parts a grader must not guess are actually
- * present (number, wording, type, positive score, reference answer, and for a test
- * item two real options); it is handed back with its issues named so the teacher can
- * fix that row by hand. Anything still ungrounded — a blank prompt, an invented type,
- * a zero score, an unreadable option, a rubric total that contradicts the score, a
- * duplicate number — is dropped and reported by number.
+ * a resend (and a second bill for the same page images). A readable question is now
+ * retained even when its score or answer key is missing: the unknown stays unknown
+ * and the teacher gets a clear note. Unreadable wording/type/options or a malformed
+ * or contradictory printed rubric can still make a row unusable. A missing detailed
+ * rubric is normal and remains an empty list; the importer never makes one.
  */
 export function normalizeImportedQuestions(result: QuestionImportResult):
   { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }>; droppedSourceQuestionNumbers: number[]; sourceQuestionNumbers: Array<number | null>; deduplicatedQuestionNumbers: number[] } {
@@ -317,7 +319,6 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
     else if (duplicateNumbers.includes(question.number)) notes.push(`شمارهٔ ${question.number} در برگه تکراری بود؛ ترتیب نمایش بر اساس محل سؤال در برگه تعیین شد — شماره را با برگهٔ اصلی مقایسه کنید`);
     if (!question.prompt.trim()) reasons.push("صورت سؤال خوانده نشده است");
     if (question.type === "unknown") reasons.push("نوع سؤال از روی برگه روشن نیست");
-    if (!(question.maxScore > 0)) reasons.push("نمرهٔ صریح و مثبت ندارد");
     if (["multiple_choice", "multiple_response", "true_false"].includes(question.type) && question.options.filter((option) => option.trim()).length < 2) {
       reasons.push("کمتر از دو گزینهٔ خوانا دارد");
     }
@@ -351,14 +352,14 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
       missingKeys.push(number);
     }
 
-    let rubric = question.rubric;
+    const rubric = question.rubric;
     if (rubric.length) {
       const badCriterion = rubric.find((criterion) => !criterion.label.trim() || criterion.points < 0);
       const rubricScore = rubric.reduce((sum, criterion) => sum + criterion.points, 0);
       if (badCriterion) reasons.push("یکی از معیارهای بارم کامل نیست");
-      else if (Math.abs(rubricScore - question.maxScore) > 0.001) reasons.push(`جمع بارم (${rubricScore}) با نمرهٔ سؤال (${question.maxScore}) برابر نیست`);
-    } else {
-      rubric = rubricFor({ ...question, number }, warnings);
+      // A zero score means the printed score was absent or unreadable, not that it
+      // contradicts the rubric. Keep the real rubric (if any) for teacher review.
+      else if (question.maxScore > 0 && Math.abs(rubricScore - question.maxScore) > 0.001) reasons.push(`جمع بارم (${rubricScore}) با نمرهٔ سؤال (${question.maxScore}) برابر نیست`);
     }
 
     if (reasons.length) {
@@ -392,6 +393,8 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
     ].slice(0, 12));
   }
 
+  const missingScoreNumbers = kept.flatMap((item, index) => item.draft.maxScore > 0 ? [] : [index + 1]);
+
   // The count the model reported is the only outward check that a question was not
   // silently skipped. It is a warning, never a failure: a draft that is merely short is
   // still far more useful than no draft, and the teacher can see exactly which sheet
@@ -407,6 +410,9 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
   }
   if (missingKeys.length) {
     warnings.push(`کلید سؤال‌های ${missingKeys.join("، ")} در برگه خوانده نشد؛ پیش‌نویس ساخته شد ولی باید پاسخ مرجع (یا گزینهٔ درست در تستی) را دستی مشخص کنید.`);
+  }
+  if (missingScoreNumbers.length) {
+    warnings.push(`نمرهٔ صریح سؤال‌های ${missingScoreNumbers.join("، ")} در برگه مشخص نبود؛ خود سؤال‌ها با نمرهٔ نامشخص در پیش‌نویس نگه داشته شدند و هیچ نمره‌ای حدس زده نشده است. اگر هنوز تعیین نکرده‌اید، نمرهٔ هرکدام را در ویرایشگر وارد کنید.`);
   }
   if (dropped.length) {
     warnings.push(`سؤال‌های ${dropped.map((item) => item.number).join("، ")} خوانا نبودند و در پیش‌نویس نیامدند؛ آن‌ها را دستی وارد یا فقط همان برگه را دوباره بخوانید.`);

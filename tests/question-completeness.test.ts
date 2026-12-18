@@ -68,6 +68,15 @@ test("a question whose last line is marked unreadable is kept, with a note", () 
   assert.equal(draft.dropped.length, 0);
 });
 
+test("a readable question without an explicit score is kept for the teacher to score", () => {
+  const draft = normalize([question({ number: 2, prompt: "سؤال خوانا", answer: "پاسخ خوانا", maxScore: 0, rubric: [] })]);
+  assert.equal(draft.questions.length, 1, "unknown score is not a reason to discard the question");
+  assert.equal(draft.questions[0].maxScore, 0, "the importer must not assume a score");
+  assert.deepEqual(draft.questions[0].rubric, [], "an absent detailed rubric remains absent");
+  assert.equal(draft.dropped.length, 0);
+  assert.ok(draft.warnings.some((warning) => /نمرهٔ صریح سؤال‌های 1/.test(warning) && /ویرایشگر وارد کنید/.test(warning)));
+});
+
 test("a question with no wording at all is still refused before normalisation", () => {
   assert.throws(() => normalize([question({ number: 1, prompt: "خوانا" }), question({ number: 2, prompt: "" })]));
 });
