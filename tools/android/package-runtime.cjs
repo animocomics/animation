@@ -23,7 +23,10 @@ const { pipeline } = require("node:stream/promises");
 const ROOT = path.resolve(__dirname, "../..");
 const STANDALONE = path.join(ROOT, ".next", "standalone");
 const STAGE = path.join(ROOT, "tools", "android", ".runtime-stage");
-const ASSET = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.tar.gz");
+// AAPT2 strips the .gz suffix from pre-compressed assets. Keep the gzip bytes under a neutral
+// extension and mark it no-compress in Gradle so Android preserves both the name and contents.
+const ASSET = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.payload");
+const LEGACY_ASSET = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.tar.gz");
 const CANVAS_PACKAGE = readFlag("canvas-package") || process.env.NOMREH_ANDROID_CANVAS_PACKAGE ||
   path.join(ROOT, "node_modules", "@napi-rs", "canvas-android-arm64");
 const LEXICON = path.join(ROOT, "data", "lexicon", "fa-words.txt");
@@ -190,6 +193,7 @@ async function main() {
   fs.mkdirSync(path.dirname(ASSET), { recursive: true });
   fs.rmSync(tarPath, { force: true });
   fs.rmSync(ASSET, { force: true });
+  fs.rmSync(LEGACY_ASSET, { force: true });
   const stats = writeTar(STAGE, tarPath);
   await pipeline(fs.createReadStream(tarPath), zlib.createGzip({ level: 9 }), fs.createWriteStream(ASSET));
   fs.rmSync(tarPath, { force: true });

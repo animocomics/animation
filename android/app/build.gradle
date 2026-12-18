@@ -29,8 +29,9 @@ android {
             }
         }
         aaptOptions {
-            // Keep the compressed server payload as a single asset; Java expands it on first launch.
-            noCompress 'gz'
+            // AAPT2 strips the .gz suffix from assets; preserve the gzip bytes under the neutral
+            // .payload name so Java can stream-expand the server archive on first launch.
+            noCompress 'payload'
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }

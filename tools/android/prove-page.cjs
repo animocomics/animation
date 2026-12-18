@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Prove the only HTML owned by the Capacitor layer is a safe startup screen, not a server-address
- * form or a fake copy of the product. The full app and APIs are in assets/nomreh-server.tar.gz and
+ * form or a fake copy of the product. The full app and APIs are in assets/nomreh-server.payload and
  * are proved separately by `prove-server.cjs` and `prove.cjs`.
  *
  *   node tools/android/prove-page.cjs                    # mobile/src/index.html

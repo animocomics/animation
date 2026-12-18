@@ -68,11 +68,14 @@ function listEntries(apk) {
 
 /** Read and validate the gzip/ustar payload that the phone's JNI runtime extracts. */
 function serverArchive(apk) {
-  const compressed = execFileSync("unzip", ["-p", apk, "assets/nomreh-server.tar.gz"], {
+  const archive = execFileSync("unzip", ["-p", apk, "assets/nomreh-server.payload"], {
     maxBuffer: 384 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const tar = zlib.gunzipSync(compressed, { maxOutputLength: 1024 * 1024 * 1024 });
+  // AAPT2 has special handling for .gz filenames. The app uses a neutral .payload name, but accept
+  // either representation so the proof still validates if Android tooling transparently expands it.
+  const isGzip = archive.length >= 2 && archive[0] === 0x1f && archive[1] === 0x8b;
+  const tar = isGzip ? zlib.gunzipSync(archive, { maxOutputLength: 1024 * 1024 * 1024 }) : archive;
   const files = new Set();
   let offset = 0;
   let unpackedBytes = 0;
@@ -116,7 +119,7 @@ function serverArchive(apk) {
   if (endMarker < 0 || tar.length - endMarker < 1024 || !tar.subarray(endMarker).every((byte) => byte === 0)) {
     throw new Error("the embedded server tar archive has no complete zero-block trailer");
   }
-  return { files, unpackedBytes, compressedBytes: compressed.length };
+  return { files, unpackedBytes, archiveBytes: archive.length, gzip: isGzip };
 }
 
 function sourceApiRoutes() {
@@ -205,7 +208,7 @@ function main() {
   else fail("Android runtime build-helper license is included", "assets/licenses/Node-Android-Build-Helpers.txt is missing from the APK");
 
   let payload = null;
-  if (entries.includes("assets/nomreh-server.tar.gz")) {
+  if (entries.includes("assets/nomreh-server.payload")) {
     try {
       payload = serverArchive(apk);
       pass("the complete production server is packaged", `${payload.files.size} files, ${(payload.unpackedBytes / 1024 / 1024).toFixed(1)} MB unpacked`);
@@ -214,12 +217,12 @@ function main() {
     }
   } else {
     const nearbyEntries = entries.filter((entry) => /^assets\//.test(entry) && /nomreh|server|\.tar|\.gz/i.test(entry)).slice(0, 12);
-    const sourceAsset = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.tar.gz");
+    const sourceAsset = path.join(ROOT, "android", "app", "src", "main", "assets", "nomreh-server.payload");
     const sourceState = fs.existsSync(sourceAsset) ? `source exists (${fs.statSync(sourceAsset).size} bytes)` : "source file is missing after Gradle";
     const archiveState = nearbyEntries.length ? nearbyEntries.join(", ") : "no matching server/tar/gz APK asset names";
     fail(
       "the complete production server is packaged",
-      `assets/nomreh-server.tar.gz is missing; ${sourceState}; matching APK assets: ${archiveState}; an address-only shell is not the requested app`,
+      `assets/nomreh-server.payload is missing; ${sourceState}; matching APK assets: ${archiveState}; an address-only shell is not the requested app`,
     );
   }
   if (payload) {

@@ -211,8 +211,8 @@ jobs:
             echo "::error title=the app carries no startup page::assets/public/index.html is missing"
             exit 1
           }
-          test -s android/app/src/main/assets/nomreh-server.tar.gz || {
-            echo "::error title=the APK has no complete application::nomreh-server.tar.gz is missing"
+          test -s android/app/src/main/assets/nomreh-server.payload || {
+            echo "::error title=the APK has no complete application::nomreh-server.payload is missing"
             exit 1
           }
           node tools/android/prove-page.cjs --from android/app/src/main/assets/public/index.html

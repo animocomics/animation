@@ -213,54 +213,61 @@ public final class LocalNodeRuntime {
         File canonicalRoot = root.getCanonicalFile();
         long totalBytes = 0L;
         int entries = 0;
-        try (InputStream asset = context.getAssets().open("nomreh-server.tar.gz");
-             GZIPInputStream gzip = new GZIPInputStream(new BufferedInputStream(asset, 64 * 1024))) {
-            byte[] header = new byte[512];
-            while (true) {
-                int headerBytes = readBlock(gzip, header);
-                if (headerBytes == -1) break;
-                if (headerBytes != header.length) throw new IOException("آرشیو برنامه ناقص است (سرآیند tar ناقص). ");
-                if (allZero(header)) break;
-                entries += 1;
-                if (entries > MAX_ARCHIVE_ENTRIES) throw new IOException("تعداد فایل‌های آرشیو غیرمنتظره است.");
-                verifyHeaderChecksum(header);
+        try (InputStream asset = new BufferedInputStream(context.getAssets().open("nomreh-server.payload"), 64 * 1024)) {
+            asset.mark(2);
+            int firstByte = asset.read();
+            int secondByte = asset.read();
+            asset.reset();
+            boolean compressed = firstByte == 0x1f && secondByte == 0x8b;
+            // Prefer gzip for the compact APK payload, but accept aapt2-expanded tar as well.
+            try (InputStream tar = compressed ? new GZIPInputStream(asset, 64 * 1024) : asset) {
+                byte[] header = new byte[512];
+                while (true) {
+                    int headerBytes = readBlock(tar, header);
+                    if (headerBytes == -1) break;
+                    if (headerBytes != header.length) throw new IOException("آرشیو برنامه ناقص است (سرآیند tar ناقص). ");
+                    if (allZero(header)) break;
+                    entries += 1;
+                    if (entries > MAX_ARCHIVE_ENTRIES) throw new IOException("تعداد فایل‌های آرشیو غیرمنتظره است.");
+                    verifyHeaderChecksum(header);
 
-                String name = readField(header, 0, 100);
-                String prefix = readField(header, 345, 155);
-                if (!prefix.isEmpty()) name = prefix + "/" + name;
-                name = name.replace('\\', '/');
-                if (name.isEmpty() || name.startsWith("/") || name.indexOf('\0') >= 0) {
-                    throw new IOException("مسیر نامعتبر در آرشیو برنامه.");
-                }
-                while (name.startsWith("./")) name = name.substring(2);
-                long size = readOctal(header, 124, 12);
-                if (size < 0 || size > MAX_ARCHIVE_BYTES || totalBytes + size > MAX_ARCHIVE_BYTES) {
-                    throw new IOException("اندازهٔ آرشیو برنامه از حد امن بیشتر است.");
-                }
-                totalBytes += size;
-                char type = (char) header[156];
-                File target = new File(canonicalRoot, name).getCanonicalFile();
-                String rootPrefix = canonicalRoot.getPath() + File.separator;
-                if (!target.equals(canonicalRoot) && !target.getPath().startsWith(rootPrefix)) {
-                    throw new IOException("مسیر فایل از محدودهٔ خصوصی برنامه بیرون می‌رود.");
-                }
-
-                if (type == '5') {
-                    if (!target.isDirectory() && !target.mkdirs()) throw new IOException("پوشهٔ برنامه ساخته نشد.");
-                    skipExactly(gzip, size);
-                } else if (type == '0' || type == '\0') {
-                    File parent = target.getParentFile();
-                    if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("پوشهٔ فایل برنامه ساخته نشد.");
-                    try (OutputStream output = new BufferedOutputStream(new FileOutputStream(target), 64 * 1024)) {
-                        copyExactly(gzip, output, size);
+                    String name = readField(header, 0, 100);
+                    String prefix = readField(header, 345, 155);
+                    if (!prefix.isEmpty()) name = prefix + "/" + name;
+                    name = name.replace('\\', '/');
+                    if (name.isEmpty() || name.startsWith("/") || name.indexOf('\0') >= 0) {
+                        throw new IOException("مسیر نامعتبر در آرشیو برنامه.");
                     }
-                } else {
-                    // Only plain files and directories are emitted by the packer. Refuse links,
-                    // device entries, PAX extensions or any future unrecognised entry type.
-                    throw new IOException("نوع فایل ناشناخته در آرشیو برنامه.");
+                    while (name.startsWith("./")) name = name.substring(2);
+                    long size = readOctal(header, 124, 12);
+                    if (size < 0 || size > MAX_ARCHIVE_BYTES || totalBytes + size > MAX_ARCHIVE_BYTES) {
+                        throw new IOException("اندازهٔ آرشیو برنامه از حد امن بیشتر است.");
+                    }
+                    totalBytes += size;
+                    char type = (char) header[156];
+                    File target = new File(canonicalRoot, name).getCanonicalFile();
+                    String rootPrefix = canonicalRoot.getPath() + File.separator;
+                    if (!target.equals(canonicalRoot) && !target.getPath().startsWith(rootPrefix)) {
+                        throw new IOException("مسیر فایل از محدودهٔ خصوصی برنامه بیرون می‌رود.");
+                    }
+
+                    if (type == '5') {
+                        if (!target.isDirectory() && !target.mkdirs()) throw new IOException("پوشهٔ برنامه ساخته نشد.");
+                        skipExactly(tar, size);
+                    } else if (type == '0' || type == '\0') {
+                        File parent = target.getParentFile();
+                        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("پوشهٔ فایل برنامه ساخته نشد.");
+                        try (OutputStream output = new BufferedOutputStream(new FileOutputStream(target), 64 * 1024)) {
+                            copyExactly(tar, output, size);
+                        }
+                    } else {
+                        // Only plain files and directories are emitted by the packer. Refuse links,
+                        // device entries, PAX extensions or any future unrecognised entry type.
+                        throw new IOException("نوع فایل ناشناخته در آرشیو برنامه.");
+                    }
+                    long padding = (512L - (size % 512L)) % 512L;
+                    skipExactly(tar, padding);
                 }
-                long padding = (512L - (size % 512L)) % 512L;
-                skipExactly(gzip, padding);
             }
         }
         if (totalBytes < 5L * 1024L * 1024L) throw new IOException("آرشیو برنامه خالی یا ناقص است.");

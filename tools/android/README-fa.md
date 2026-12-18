@@ -20,7 +20,7 @@
 | `android/app/src/main/java/ir/nomreh/app/LocalNodeRuntime.java` | استخراج امن payload، نگه‌داری پایگاه‌داده در فضای برنامه و انتظار برای `/health` |
 | `android/app/src/main/java/ir/nomreh/app/MainActivity.java` | صفحهٔ راه‌اندازی و بازکردن برنامهٔ محلی پس از آماده‌شدن سرور داخلی |
 | `mobile/src/index.html` | صفحهٔ راه‌اندازی آفلاین؛ صفحهٔ نشانی سرور نیست |
-| `tools/android/package-runtime.cjs` | بسته‌بندی Next standalone، واژگان فارسی و native canvas اندروید در `nomreh-server.tar.gz` |
+| `tools/android/package-runtime.cjs` | بسته‌بندی Next standalone، واژگان فارسی و native canvas اندروید در `nomreh-server.payload` (gzip با پسوند خنثی؛ AAPT2 پسوند `.gz` را حذف می‌کند) |
 | `.github/workflows/android-apk.yml` | ساخت Node 22 برای Android، build برنامهٔ کامل، آزمون‌ها، امضا و انتشار APK |
 
 سرور داخلی فقط روی loopback اجرا می‌شود؛ هیچ پورت برنامه‌ای روی Wi‑Fi یا اینترنت گوشی باز نمی‌شود. درخواست‌های AI از خودِ runtime محلی به HTTPS سرویس‌دهنده می‌روند. تشخیص شبکهٔ مخصوص میزبان لینوکس در موبایل دسترسی به ابزارهای سیستم‌عامل میزبان (مثل `systemctl`/`iptables`) ندارد؛ بقیهٔ مسیرهای عادی محصول از همان کد برنامه استفاده می‌کنند.

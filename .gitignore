@@ -46,6 +46,7 @@ tools/platform-exe/dist/
 # The Capacitor/native project itself remains source-controlled.
 /mobile/www/
 /android/app/src/main/assets/nomreh-server.tar.gz
+/android/app/src/main/assets/nomreh-server.payload
 /android/app/src/main/assets/nomreh-server.tar
 /tools/android/.runtime-stage/
 /android/app/src/main/assets/licenses/
