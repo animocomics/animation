@@ -103,13 +103,14 @@ async function renderPdf(file) {
   }
   const data = new Uint8Array(fs.readFileSync(file));
   const pdfjsRoot = path.join(__dirname, "..", "node_modules", "pdfjs-dist");
+  const assetDirectory = (name) => path.join(pdfjsRoot, name).split(path.sep).join("/") + "/";
   const loadingTask = pdfjs.getDocument({
     data,
     useSystemFonts: false,
-    cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+    cMapUrl: assetDirectory("cmaps"),
     cMapPacked: true,
-    standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
-    wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+    standardFontDataUrl: assetDirectory("standard_fonts"),
+    wasmUrl: assetDirectory("wasm"),
   });
   const document = await loadingTask.promise;
   // There is no page-count cutoff: measure every page in order, just as the app does.

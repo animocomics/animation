@@ -110,6 +110,9 @@ export async function renderPdfToVisionFiles(
     }
     const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+    // PDF.js requires a forward-slash URL delimiter even on Windows; Node's fs accepts
+    // the normalized drive path, while a trailing backslash fails PDF.js's validation.
+    const assetDirectory = (name: string) => `${path.join(pdfjsRoot, name).split(path.sep).join("/")}/`;
     loadingTask = getDocument({
       data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
       /*
@@ -128,10 +131,10 @@ export async function renderPdfToVisionFiles(
        * is exactly why this survived: the sheets that were tested were scans.
        */
       useSystemFonts: false,
-      cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+      cMapUrl: assetDirectory("cmaps"),
       cMapPacked: true,
-      standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
-      wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+      standardFontDataUrl: assetDirectory("standard_fonts"),
+      wasmUrl: assetDirectory("wasm"),
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;

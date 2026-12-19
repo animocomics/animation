@@ -91,6 +91,7 @@ function provePdfWorks() {
     `import { createCanvas } from "@napi-rs/canvas";
 import path from "node:path";
 const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+const assetDirectory = (name) => path.join(pdfjsRoot, name).split(path.sep).join("/") + "/";
 const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 
 // A one-page PDF with a real text object, written out here so the probe needs no fixture file.
@@ -117,10 +118,10 @@ const loadingTask = pdfjs.getDocument({
   data: new Uint8Array(Buffer.from(pdf, "latin1")),
   // Must match lib/server/pdf-vision.ts: system-font substitution can silently drop PDF glyphs.
   useSystemFonts: false,
-  cMapUrl: path.join(pdfjsRoot, "cmaps") + path.sep,
+  cMapUrl: assetDirectory("cmaps"),
   cMapPacked: true,
-  standardFontDataUrl: path.join(pdfjsRoot, "standard_fonts") + path.sep,
-  wasmUrl: path.join(pdfjsRoot, "wasm") + path.sep,
+  standardFontDataUrl: assetDirectory("standard_fonts"),
+  wasmUrl: assetDirectory("wasm"),
   verbosity: 0,
 });
 const document = await loadingTask.promise;

@@ -36,6 +36,8 @@ export async function readPdfTextPages(
     }
     const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+    // Keep PDF.js directory URLs slash-terminated on Windows as well as POSIX.
+    const assetDirectory = (name: string) => `${path.join(pdfjsRoot, name).split(path.sep).join("/")}/`;
     loadingTask = getDocument({
       data: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
       /*
@@ -44,10 +46,10 @@ export async function readPdfTextPages(
        * The shared asset step ships these directories and proves them before packaging.
        */
       useSystemFonts: false,
-      cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+      cMapUrl: assetDirectory("cmaps"),
       cMapPacked: true,
-      standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
-      wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+      standardFontDataUrl: assetDirectory("standard_fonts"),
+      wasmUrl: assetDirectory("wasm"),
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;

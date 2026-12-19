@@ -29,13 +29,14 @@ const hasSample = existsSync(SAMPLE);
 async function pageTexts(pdfPath: string): Promise<string[]> {
   const data = new Uint8Array(readFileSync(pdfPath));
   const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+  const assetDirectory = (name: string) => `${path.join(pdfjsRoot, name).split(path.sep).join("/")}/`;
   const loadingTask = getDocument({
     data,
     useSystemFonts: false,
-    cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+    cMapUrl: assetDirectory("cmaps"),
     cMapPacked: true,
-    standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
-    wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+    standardFontDataUrl: assetDirectory("standard_fonts"),
+    wasmUrl: assetDirectory("wasm"),
   });
   const doc = await loadingTask.promise;
   const out: string[] = [];
