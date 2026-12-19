@@ -42,3 +42,8 @@ node tools/platform-exe/prove.cjs     # ثابت می‌کند همان پلتف
 ساخت باید روی ویندوز انجام شود: فایل، یک `node.exe` واقعی را برمی‌دارد و سرور را داخلش می‌گذارد،
 و باینری‌های بومی (canvas، sharp) باید نسخهٔ ویندوز باشند. برای همین کار در
 `.github/workflows/platform-exe.yml` روی ویندوز اجرا می‌شود و پیش از انتشار، خودش را آزمایش می‌کند.
+
+برای انتشار معمول، workflow را دستی با `publish_release=true` اجرا کنید. اگر اتصال GitHub اجازهٔ
+dispatch دستی ندهد، همان workflow با push یک commit به شاخهٔ `arena/**` که پیامش شامل
+`[publish-platform-release]` باشد نیز اجرا می‌شود؛ ابتدا EXE را می‌سازد و می‌آزماید و فقط پس از
+موفقیت، فایل خام `nomreh-platform.exe` را در Release قرار می‌دهد.
