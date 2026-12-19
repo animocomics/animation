@@ -19,7 +19,7 @@ test("the UI's submit path saves first, then starts and polls a question-import 
   const post = importer.indexOf('fetch("/api/grading/import"', saveBeforeRead);
   const acceptedJob = importer.indexOf("if (response.status === 202)", post);
   const poll = importer.indexOf("pollImportJob(started.jobId", acceptedJob);
-  const applyJobResult = importer.indexOf("onChange({ questions: finished.questions", poll);
+  const applyJobResult = importer.indexOf("questions: finished.questions", poll);
   assert.ok(saveBeforeRead >= 0 && saveBeforeRead < post, "persist the exam before submitting its import");
   assert.ok(post < acceptedJob && acceptedJob < poll && poll < applyJobResult, "a 202 start response must be polled and its finished questions applied");
 });
@@ -33,7 +33,12 @@ test("question and key imports get a pollable job before PDF text extraction and
   assert.ok(background < preparation, "PDF parsing and image preparation must happen in the job, not the POST");
   assert.ok(preparation < response, "the start response must hand back the job that owns PDF preparation");
   assert.match(importRoute, /input\.mode === "answer-key-only"/, "separate answer-key reads must use the same job path");
-  assert.match(importRoute, /mergeAnswerKeyProviderResponses\(/, "key-only batch results must be merged before they are applied to existing questions");
+  assert.match(importRoute, /mergeAnswerKeyProviderResponses\(/, "key-only batch results must be merged before application or detached storage");
+  assert.match(importRoute, /hasCompleteQuestionMap/, "existing questions are an optional mapping aid, not an import prerequisite");
+  assert.match(importRoute, /answerKeyMapIdentity/, "a later key read can run again after questions are added because its mapping context changed");
+  assert.match(importRoute, /answerKeyDraft,/, "a key read without a complete question map must be retained as a separate draft");
+  assert.doesNotMatch(importRoute, /ابتدا صورت سؤال‌ها و گزینه‌های تستی را وارد/, "do not reject the key file because question rows are absent");
+  assert.match(importer, /finished\.answerKeyDraft/, "the UI must persist and show a key-only result with no questions");
   assert.match(importRoute, /runProviderFileBatches\(/, "the provider call must be split by its per-request file limit");
 });
 

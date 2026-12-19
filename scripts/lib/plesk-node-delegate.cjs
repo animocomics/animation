@@ -15,9 +15,19 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const MIN_MAJOR = 22;
+const MIN_MINOR = 13;
+
+function versionParts(version) {
+  return String(version).replace(/^v/, "").split(".").map((part) => Number(part) || 0);
+}
 
 function major() {
-  return Number(String(process.versions.node).replace(/^v/, "").split(".")[0]) || 0;
+  return versionParts(process.versions.node)[0];
+}
+
+function meetsNodeFloor(version) {
+  const [nodeMajor, nodeMinor] = versionParts(version);
+  return nodeMajor > MIN_MAJOR || (nodeMajor === MIN_MAJOR && nodeMinor >= MIN_MINOR);
 }
 
 function dataDirectories() {
@@ -42,25 +52,25 @@ function runtimeNode() {
 }
 
 /**
- * Ensures the current process runs on Node 22 or newer.
+ * Ensures the current process runs on Node 22.13+ (the pdfjs-dist engine floor) or newer.
  *
  * Returns true when the caller should keep going (already new enough, or the
  * runtime is missing and the caller must degrade gracefully). Otherwise this
  * process is replaced by a fresh one and exits with its status.
  */
 function ensureNode22(scriptPath) {
-  if (major() >= MIN_MAJOR) return true;
+  if (meetsNodeFloor(process.versions.node)) return true;
 
   const binary = runtimeNode();
   if (!binary) {
-    console.log(`Node ${process.versions.node} is the console runtime and no domain-local Node ${MIN_MAJOR} was found.`);
+    console.log(`Node ${process.versions.node} is the console runtime and no domain-local Node ${MIN_MAJOR}.${MIN_MINOR}+ was found.`);
     console.log("Run `npm run setup:plesk` once, then this command again.");
     console.log(`Searched: ${dataDirectories().map((dir) => path.join(dir, "runtime", "node", "bin", "node")).join(", ")}`);
     return false;
   }
 
   console.log(
-    `Console runtime is Node ${process.versions.node}; re-runs itself on the domain-local Node ${MIN_MAJOR} at ${binary}`,
+    `Console runtime is Node ${process.versions.node}; re-runs itself on the domain-local Node ${MIN_MAJOR}.${MIN_MINOR}+ at ${binary}`,
   );
   const environment = Object.assign({}, process.env, { NOMREH_NODE22_DELEGATED: "1" });
   const result = spawnSync(binary, [scriptPath].concat(process.argv.slice(2)), {
@@ -68,10 +78,10 @@ function ensureNode22(scriptPath) {
     env: environment,
   });
   if (result.error) {
-    console.log(`Could not start the domain-local Node ${MIN_MAJOR}: ${result.error.message}`);
+    console.log(`Could not start the domain-local Node ${MIN_MAJOR}.${MIN_MINOR}+: ${result.error.message}`);
     return false;
   }
   process.exit(typeof result.status === "number" ? result.status : 1);
 }
 
-module.exports = { ensureNode22, runtimeNode, dataDirectories, major };
+module.exports = { ensureNode22, runtimeNode, dataDirectories, major, meetsNodeFloor };

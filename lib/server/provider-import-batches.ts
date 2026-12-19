@@ -151,6 +151,7 @@ function answerSignature(entry: AnswerKeyImportResult["answers"][number]): strin
   return JSON.stringify({
     answer: entry.answer.trim().replace(/\s+/g, " "),
     selectedOptions: [...entry.selectedOptions].sort((left, right) => left - right),
+    maxScore: entry.maxScore,
   });
 }
 
@@ -175,6 +176,7 @@ export function mergeAnswerKeyProviderResponses(
         questionNumber,
         answer: "",
         selectedOptions: [],
+        maxScore: null,
         complete: false,
         issues: ["دو دستهٔ تصویر برای این شماره پاسخ‌های متفاوت نشان دادند؛ کلید باید با برگهٔ اصلی بررسی شود."],
       };

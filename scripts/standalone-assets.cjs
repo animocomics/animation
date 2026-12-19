@@ -5,17 +5,18 @@
  * `next build` with `output: "standalone"` copies only the modules its tracer saw a route import.
  * For a package listed in `serverExternalPackages` that means the entry file and nothing else:
  * `pdfjs-dist/legacy/build/pdf.mjs` arrived, while `pdf.worker.mjs` — which pdf.js imports at
- * runtime, by a path the tracer cannot follow — did not. Neither did `cmaps/` (1.7 MB of glyph
- * maps without which Persian text in an embedded subset font decodes to blanks) nor
- * `standard_fonts/` (the fourteen faces a PDF is allowed to reference without embedding).
+ * runtime, by a path the tracer cannot follow — did not. Neither did `cmaps/` (Unicode glyph maps),
+ * `standard_fonts/` (the faces a PDF may reference without embedding), or `wasm/` (PDF.js 6's
+ * JBIG2/JPEG 2000/image codecs, which scanned PDFs can require). A PDF can open and report pages
+ * while these assets are absent, then render blank or fail only when it reaches an encoded image.
  *
  * The consequence was not a small one and it was invisible in a source checkout: `npm run dev` has
  * the whole `node_modules`, so a PDF upload works there, while the prebuilt tree — the one the
  * installer ships and the .exe carries — threw "Setting up fake worker failed" for *every* PDF,
  * digital text layer or not, and the teacher was told their file was corrupt.
  *
- * So the build finishes by copying exactly the three things pdf.js reads from disk, and then opens
- * a real PDF through the same code path to prove it. A build that cannot open a PDF is not a build.
+ * So the build finishes by copying PDF.js's complete runtime asset set and then opens and renders a
+ * real PDF through the same code path to prove it. A build that cannot open a PDF is not a build.
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -32,6 +33,9 @@ const RUNTIME_ASSETS = [
   path.join("legacy", "build", "pdf.worker.mjs.map"),
   "cmaps",
   "standard_fonts",
+  // PDF.js 5.7+ moved JBIG2/CCITTFax, JPEG 2000 and color conversion into WASM modules.
+  // Without these, ordinary image-only/scanned PDFs can parse yet render blank pages.
+  "wasm",
   "LICENSE",
 ];
 
@@ -49,6 +53,18 @@ function copyAsset(relative) {
  * `public/`, on the assumption that a CDN serves them. This deployment has none by default, so the
  * server serves them from inside its own tree.
  */
+function assertPdfRuntimeAssets() {
+  const required = [
+    path.join("legacy", "build", "pdf.worker.mjs"),
+    path.join("cmaps", "Adobe-GB1-UCS2.bcmap"),
+    path.join("standard_fonts", "LiberationSans-Regular.ttf"),
+    path.join("wasm", "jbig2.wasm"),
+    path.join("wasm", "openjpeg.wasm"),
+  ];
+  const missing = required.filter((relative) => !fs.existsSync(path.join(target, relative)));
+  if (missing.length) throw new Error(`standalone PDF runtime is incomplete: ${missing.join(", ")}`);
+}
+
 function copyStatic() {
   const staticSource = path.join(root, ".next", "static");
   const staticTarget = path.join(standalone, ".next", "static");
@@ -97,16 +113,17 @@ pdf += "xref\\n0 " + (objects.length + 1) + "\\n0000000000 65535 f \\n";
 for (const offset of offsets) pdf += String(offset).padStart(10, "0") + " 00000 n \\n";
 pdf += "trailer<</Size " + (objects.length + 1) + "/Root 1 0 R>>\\nstartxref\\n" + xref + "\\n%%EOF\\n";
 
-const document = await pdfjs.getDocument({
+const loadingTask = pdfjs.getDocument({
   data: new Uint8Array(Buffer.from(pdf, "latin1")),
-  // Must match lib/server/pdf-vision.ts: true silently drops every glyph.
+  // Must match lib/server/pdf-vision.ts: system-font substitution can silently drop PDF glyphs.
   useSystemFonts: false,
-  isEvalSupported: false,
   cMapUrl: path.join(pdfjsRoot, "cmaps") + path.sep,
   cMapPacked: true,
   standardFontDataUrl: path.join(pdfjsRoot, "standard_fonts") + path.sep,
+  wasmUrl: path.join(pdfjsRoot, "wasm") + path.sep,
   verbosity: 0,
-}).promise;
+});
+const document = await loadingTask.promise;
 
 const page = await document.getPage(1);
 const content = await page.getTextContent();
@@ -133,7 +150,7 @@ let ink = 0;
 for (let index = 0; index < pixels.length; index += 4) if (pixels[index] < 100) ink += 1;
 canvas.width = 1;
 canvas.height = 1;
-await document.destroy();
+await loadingTask.destroy();
 if (jpeg.length < 500) throw new Error("the rendered page came back empty (" + jpeg.length + " bytes)");
 if (ink < 50) throw new Error("the rendered page has no text on it (" + ink + " dark pixels); glyphs are being dropped");
 console.log("    pdf.js in the standalone tree: text decoded, page rendered with " + ink + " ink pixels (" + decoded + ", " + jpeg.length + " bytes)");
@@ -267,6 +284,7 @@ function main() {
     return;
   }
   for (const asset of RUNTIME_ASSETS) copyAsset(asset);
+  assertPdfRuntimeAssets();
   copyStatic();
   dropImageOptimiser();
   trimForeignBinaries();

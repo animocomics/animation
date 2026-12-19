@@ -27,7 +27,19 @@ test("a workspace can be saved with every provider in the table selected", async
   // This is the exact payload shape the browser sends on every draft save.
   for (const provider of PROVIDER_IDS) {
     const data = {
-      exams: [{ id: `exam-${provider}`, title: "پیش‌نویس", status: "draft", submissions: [], questions: [] }],
+      exams: [{
+        id: `exam-${provider}`,
+        title: "پیش‌نویس",
+        status: "draft",
+        submissions: [],
+        questions: [],
+        answerKeyDraft: {
+          answers: [{ questionNumber: 1, answer: "الف", selectedOptions: [], maxScore: null, complete: true, issues: [] }],
+          warnings: [],
+          sourceNames: ["key.pdf"],
+          importedAt: "2026-11-05T00:00:00.000Z",
+        },
+      }],
       classes: [],
       settings: {
         provider,

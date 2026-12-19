@@ -128,10 +128,10 @@ export async function renderPdfToVisionFiles(
        * is exactly why this survived: the sheets that were tested were scans.
        */
       useSystemFonts: false,
-      isEvalSupported: false,
       cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
       cMapPacked: true,
       standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
+      wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;

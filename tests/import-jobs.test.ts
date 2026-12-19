@@ -78,6 +78,19 @@ test("a finished job hands back the draft on a later poll, however long the mode
   assert.equal(snapshot.elapsedSeconds, 185);
 });
 
+test("a detached answer-key draft survives job completion and polling", () => {
+  resetImportJobs();
+  const { job } = startImportJob("key-only-without-questions");
+  const answerKeyDraft = {
+    answers: [{ questionNumber: 4, answer: "ج", selectedOptions: [], maxScore: null, complete: true, issues: [] }],
+    warnings: [],
+    sourceNames: ["key.pdf"],
+    importedAt: "2026-11-05T00:00:00.000Z",
+  };
+  finishImportJob(job.id, { answerKeyDraft });
+  assert.deepEqual(describeImportJob(getImportJob(job.id)!).answerKeyDraft, answerKeyDraft);
+});
+
 test("a failed job carries the reason the teacher must read", () => {
   resetImportJobs();
   const { job } = startImportJob("k");

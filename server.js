@@ -25,6 +25,11 @@ const bootstrap = path.join(root, "scripts", "plesk-bootstrap.cjs");
 const payload = path.join(root, "vendor", "nomreh-app.tar.gz");
 
 
+function meetsPdfJsNodeFloor() {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  return major > 22 || (major === 22 && minor >= 13);
+}
+
 /*
  * The Passenger entry point.
  *
@@ -37,10 +42,10 @@ const payload = path.join(root, "vendor", "nomreh-app.tar.gz");
  * reports "Starting" forever and nginx answers 500, because Node 17 cannot parse the application and
  * because a spawned child never performs Passenger's handshake.
  */
-if (process.env.NOMREH_NODE22_DELEGATED === "1" && Number(process.versions.node.split(".")[0]) < 22) {
-  // The handover promised Node 22 and did not get it. Without this guard the two entry points can
-  // respawn each other forever, which reads as "the app never starts" in the panel.
-  console.error(`Nomreh requires its Node 22 runtime, but this process is ${process.version}.`);
+if (process.env.NOMREH_NODE22_DELEGATED === "1" && !meetsPdfJsNodeFloor()) {
+  // The handover promised the current runtime and did not get it. Without this guard the two entry
+  // points can respawn each other forever, which reads as "the app never starts" in the panel.
+  console.error(`Nomreh requires its Node 22.13+ runtime for PDF.js, but this process is ${process.version}.`);
   process.exit(1);
 }
 const gateway = path.join(root, "scripts", "plesk-gateway.cjs");
@@ -50,10 +55,9 @@ if (fs.existsSync(gateway)) {
   // An older layout without the gateway: unpack and serve in-process where possible.
   require(bootstrap).run();
 } else {
-  const major = Number(process.versions.node.split(".")[0]);
-  if (major >= 22) require("./scripts/next-server.cjs");
+  if (meetsPdfJsNodeFloor()) require("./scripts/next-server.cjs");
   else {
-    console.error(`Nomreh needs scripts/plesk-gateway.cjs, which is missing; this deployment is incomplete (Node ${process.version}).`);
+    console.error(`Nomreh needs scripts/plesk-gateway.cjs or Node 22.13+ for PDF.js; this deployment is incomplete (${process.version}).`);
     process.exit(1);
   }
 }

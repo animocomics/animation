@@ -109,13 +109,14 @@ function handshake(host, servername, timeout = 6000) {
 
 async function main() {
   const node = process.version;
-  const major = Number(String(node).replace("v", "").split(".")[0]);
+  const [major, minor] = String(node).replace(/^v/, "").split(".").map(Number);
+  const meetsNodeFloor = major > 22 || (major === 22 && minor >= 13);
   console.log(`Nomreh diagnosis — node ${node} on ${process.platform}`);
   console.log(`NODE_MAJOR=${major}`);
-  if (major < 22 && !onSupportedRuntime) {
-    // No domain-local Node 22 exists yet. The probes below use nothing newer than
-    // Node 17, so the only thing lost is process introspection, not connectivity.
-    line(null, `اجرای روی Node ${major}؛ نتایج اتصال معتبر است. برای تشخیص کامل یک‌بار npm run setup:plesk را اجرا کنید.`);
+  if (!meetsNodeFloor && !onSupportedRuntime) {
+    // No supported domain-local Node exists yet. The probes below use nothing newer
+    // than Node 17, so the only thing lost is process introspection, not connectivity.
+    line(null, `اجرای روی Node ${node}؛ نتایج اتصال معتبر است. برای تشخیص کامل یک‌بار npm run setup:plesk را اجرا کنید.`);
   }
   console.log("");
 

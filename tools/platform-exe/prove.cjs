@@ -4,7 +4,8 @@
  *
  * A .exe that merely starts proves nothing: the failure this guards against is a file that
  * launches, shows a page, and has no grading, no knowledge base, no styles. So it logs in as
- * each of the three seeded roles, opens only its permitted pages/APIs, verifies the no-JavaScript
+ * each of the three seeded roles, uploads a two-page typed/image-only PDF, proves both authenticated
+ * page previews are real rendered JPEGs, opens only permitted pages/APIs, verifies the no-JavaScript
  * form redirects, and checks that the stylesheet the knowledge page asks for actually exists.
  *
  * Usage: node prove.cjs [path-to-exe]
@@ -14,6 +15,8 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const { spawn } = require("child_process");
+const { PDFDocument, StandardFonts } = require("pdf-lib");
+const { createCanvas } = require("@napi-rs/canvas");
 
 const exe = process.argv[2] || path.join(__dirname, "dist", "nomreh-platform.exe");
 const port = Number(process.env.PROVE_PORT || 4873);
@@ -32,7 +35,10 @@ function request(url, options = {}) {
     const req = http.request(url, { timeout: 20000, ...options }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => {
+        const buffer = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, headers: res.headers, body: buffer.toString("utf8"), buffer });
+      });
     });
     req.on("error", reject);
     req.on("timeout", () => req.destroy(new Error("timeout")));
@@ -84,6 +90,37 @@ function multipart(fields, boundary) {
   return { body, contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
+function multipartPdf(id, pdf, boundary) {
+  const chunks = [
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="id"\r\n\r\n${id}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="pdf-proof.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
+    pdf,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ];
+  return { body: Buffer.concat(chunks), contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+async function makePdfProof() {
+  const document = await PDFDocument.create();
+  const font = await document.embedFont(StandardFonts.Helvetica);
+  const typedPage = document.addPage([612, 792]);
+  typedPage.drawText("PDF typed page proof", { x: 72, y: 700, size: 24, font });
+
+  // A true image-only page exercises the same raster path used for scanned exam sheets.
+  const canvas = createCanvas(900, 420);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#111";
+  context.font = "bold 34px sans-serif";
+  context.fillText("Scanned PDF image page", 42, 105);
+  context.fillRect(42, 150, 760, 7);
+  const image = await document.embedJpg(canvas.toBuffer("image/jpeg", 90));
+  const scanPage = document.addPage([612, 792]);
+  scanPage.drawImage(image, { x: 60, y: 390, width: 500, height: 233 });
+  return Buffer.from(await document.save());
+}
+
 async function main() {
   if (!fs.existsSync(exe)) throw new Error("no executable at " + exe);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-proof-"));
@@ -119,6 +156,20 @@ async function main() {
         fs.existsSync(path.join(staleApp, "server.js")),
       extracted[0] || "no content-addressed app directory",
     );
+    const pdfjs = path.join(freshAppPath, "node_modules", "pdfjs-dist");
+    const pdfRuntimeFiles = [
+      path.join(pdfjs, "legacy", "build", "pdf.worker.mjs"),
+      path.join(pdfjs, "cmaps", "Adobe-GB1-UCS2.bcmap"),
+      path.join(pdfjs, "standard_fonts", "LiberationSans-Regular.ttf"),
+      path.join(pdfjs, "wasm", "jbig2.wasm"),
+      path.join(pdfjs, "wasm", "openjpeg.wasm"),
+    ];
+    const missingPdfAssets = pdfRuntimeFiles.filter((file) => !fs.existsSync(file)).map((file) => path.relative(pdfjs, file));
+    check(
+      "PDF.js worker, Unicode CMaps, standard fonts and scanned-image WASM codecs are embedded",
+      extracted.length === 1 && missingPdfAssets.length === 0,
+      missingPdfAssets.length ? `missing ${missingPdfAssets.join(", ")}` : `${pdfRuntimeFiles.length} runtime assets present`,
+    );
 
     const teacher = await login("teacher", "123456789");
     check("teacher has an independent teacher-role login", teacher.res.status === 200 && teacher.user?.role === "teacher", `HTTP ${teacher.res.status}, role=${teacher.user?.role}`);
@@ -146,6 +197,32 @@ async function main() {
     check("teacher is denied the admin model-chat endpoint", teacherChat.status === 403, `HTTP ${teacherChat.status}`);
     const examNew = await request(`${base}/exams/new`, { headers: { cookie: teacher.cookie } });
     check("teacher can open a new exam", examNew.status === 200, `HTTP ${examNew.status}`);
+
+    const pdfId = "platform-pdf-proof";
+    const pdfUpload = multipartPdf(pdfId, await makePdfProof(), "----nomreh-pdf-proof");
+    const uploadedPdf = await request(`${base}/api/files`, {
+      method: "POST",
+      headers: {
+        cookie: teacher.cookie,
+        "content-type": pdfUpload.contentType,
+        "content-length": String(pdfUpload.body.length),
+      },
+      body: pdfUpload.body,
+    });
+    check("teacher can store a PDF for the import workflow", uploadedPdf.status === 201, `HTTP ${uploadedPdf.status}`);
+    if (uploadedPdf.status === 201) {
+      for (const [page, label] of [[1, "typed"], [2, "image-only scan"]]) {
+        const preview = await request(`${base}/api/files/${encodeURIComponent(pdfId)}/preview?page=${page}`, { headers: { cookie: teacher.cookie } });
+        const jpeg = preview.buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]));
+        check(
+          `the packaged PDF route renders a ${label} page to a real JPEG`,
+          preview.status === 200 && preview.headers["content-type"] === "image/jpeg" && jpeg && preview.buffer.length > 2_000,
+          `HTTP ${preview.status}, ${preview.headers["content-type"]}, ${preview.buffer.length} bytes`,
+        );
+      }
+      const removedPdf = await request(`${base}/api/files/${encodeURIComponent(pdfId)}`, { method: "DELETE", headers: { cookie: teacher.cookie } });
+      check("PDF proof upload is removed after the smoke test", removedPdf.status === 200, `HTTP ${removedPdf.status}`);
+    }
 
     const knowledgeAccount = await login("knowledge", "123456789");
     check("knowledge has an independent knowledge-role login", knowledgeAccount.res.status === 200 && knowledgeAccount.user?.role === "knowledge", `HTTP ${knowledgeAccount.res.status}, role=${knowledgeAccount.user?.role}`);

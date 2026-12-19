@@ -9,6 +9,7 @@ function answerResult(overrides: Partial<AnswerKeyImportResult["answers"][number
     questionNumber: overrides.questionNumber,
     answer: overrides.answer ?? "",
     selectedOptions: overrides.selectedOptions ?? [],
+    maxScore: overrides.maxScore ?? null,
     complete: overrides.complete ?? false,
     issues: overrides.issues ?? [],
   };
@@ -202,6 +203,7 @@ test("answer-key batches prefer a complete observation and refuse conflicting ke
     answers: [
       answerResult({ questionNumber: 1, complete: false, issues: ["در این دسته دیده نشد"] }),
       answerResult({ questionNumber: 2, answer: "الف", selectedOptions: [1], complete: true }),
+      answerResult({ questionNumber: 3, answer: "ج", maxScore: 2, complete: true }),
     ],
     warnings: ["هشدار"],
   };
@@ -209,6 +211,7 @@ test("answer-key batches prefer a complete observation and refuse conflicting ke
     answers: [
       answerResult({ questionNumber: 1, answer: "پاسخ دوم", complete: true }),
       answerResult({ questionNumber: 2, answer: "ب", selectedOptions: [2], complete: true }),
+      answerResult({ questionNumber: 3, answer: "ج", maxScore: 3, complete: true }),
     ],
     warnings: ["هشدار"],
   };
@@ -216,10 +219,12 @@ test("answer-key batches prefer a complete observation and refuse conflicting ke
     { result: first, usage: { inputTokens: 50, outputTokens: 5 } },
     { result: second, usage: { inputTokens: 60, outputTokens: 6 } },
   ], 8);
-  assert.equal(merged.result.answers.length, 2);
+  assert.equal(merged.result.answers.length, 3);
   assert.deepEqual(merged.result.answers[0], answerResult({ questionNumber: 1, answer: "پاسخ دوم", complete: true }));
   assert.equal(merged.result.answers[1].complete, false, "two complete but different marks must not be silently resolved");
   assert.match(merged.result.answers[1].issues.join(" "), /پاسخ‌های متفاوت/);
+  assert.equal(merged.result.answers[2].complete, false, "different explicitly printed scores are also a conflict");
+  assert.equal(merged.result.answers[2].maxScore, null);
   assert.equal(merged.result.warnings.filter((warning) => warning === "هشدار").length, 1);
   assert.ok(merged.result.warnings.some((warning) => warning.includes("8 تصویر") && warning.includes("2 درخواست")));
   assert.deepEqual(merged.usage, { inputTokens: 110, outputTokens: 11 });

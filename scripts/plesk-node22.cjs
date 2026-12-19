@@ -736,8 +736,8 @@ async function build() {
      * `.npmrc` in this repository sets `ignore-scripts=true`, which is right for package lifecycle
      * scripts on a shared host — and it also switches off `prebuild` and `postbuild`. The result is
      * a build that succeeds and a server that cannot open a single PDF: `postbuild` is what copies
-     * `pdf.worker.mjs`, `cmaps/` and `standard_fonts/` into `.next/standalone`, and without it
-     * pdf.js fails at runtime with "Setting up fake worker failed" on every upload. That exact
+     * `pdf.worker.mjs`, CMaps, standard fonts and PDF.js 6's scanned-image WASM codecs into
+     * `.next/standalone`; without them uploads fail at runtime. That exact
      * failure shipped once already.
      */
     runRuntimeNode(runtime, ["scripts/stash-public-next.cjs"], buildEnv.env);
@@ -811,7 +811,7 @@ function passengerLaunchArguments(serverFile) {
   // spawned Node 22 child would bypass it and listen on the wrong port while
   // Passenger remains in starting/idle. Re-enter the same trusted loader in
   // the delegated runtime; its args.json still points to this server.js, which
-  // then takes the Node >= 22 branch without another delegation.
+  // then takes the supported Node 22.13+ branch without another delegation.
   const mainFile = require.main && require.main.filename ? path.resolve(require.main.filename) : "";
   if (mainFile && mainFile !== path.resolve(serverFile) && /passenger|node-loader/i.test(mainFile) && fs.existsSync(mainFile)) {
     console.log("Delegating Nomreh's Passenger startup handshake to the Node 22 runtime.");

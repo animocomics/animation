@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyImportedAnswerKey, answerKeyImportResultSchema, buildAnswerKeyImportPrompt, salvageAnswerKeyImport } from "../lib/server/answer-key-import-schema";
+import { applyImportedAnswerKey, answerKeyImportResultSchema, buildAnswerKeyImportPrompt, getAnswerKeyQuestionMap, salvageAnswerKeyImport } from "../lib/server/answer-key-import-schema";
 import { QuestionImportValidationError } from "../lib/server/question-import-schema";
 import type { Question, QuestionType } from "../lib/types";
 
@@ -55,6 +55,24 @@ test("separate filled-bubble key updates only answers and preserves every existi
     assert.deepEqual(updated.acceptedAnswers, original.acceptedAnswers);
     assert.deepEqual(updated.rubric, original.rubric);
   }
+});
+
+test("a printed score follows its linked answer, but an absent score never replaces the teacher's value", () => {
+  const existing = questions();
+  const extracted = answerKeyImportResultSchema.parse({
+    answers: [
+      { questionNumber: 1, answer: "", selectedOptions: [3], maxScore: 5, complete: true, issues: [] },
+      { questionNumber: 2, answer: "", selectedOptions: [1, 4], maxScore: null, complete: true, issues: [] },
+      { questionNumber: 3, answer: "پاسخ صریح", selectedOptions: [], maxScore: null, complete: true, issues: [] },
+    ],
+    warnings: [],
+  });
+  const draft = applyImportedAnswerKey(extracted, existing);
+  assert.equal(draft.questions[0].answer, "ج");
+  assert.equal(draft.questions[0].maxScore, 5, "an explicitly printed score is transcribed with its answer");
+  assert.equal(draft.questions[1].maxScore, 2, "no score on the source leaves the teacher's existing score untouched");
+  assert.equal(draft.questions[2].maxScore, 2);
+  assert.deepEqual(draft.questions[0].rubric, existing[0].rubric, "no detailed rubric is invented or rewritten");
 });
 
 test("a combined import links keys by unique printed numbers, not renumbered draft rows", () => {
@@ -115,6 +133,36 @@ test("a multi-image answer-key response can preserve valid rows while dropping m
   assert.deepEqual(empty.result?.answers, []);
   assert.ok(empty.result?.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
   assert.equal(salvageAnswerKeyImport({ answers: [], warnings: [] }).result, null, "a single empty key read remains strict");
+});
+
+test("an absent or incomplete wizard question list is not a prerequisite for reading the key", () => {
+  const placeholder = question(1, "short_answer");
+  placeholder.prompt = "   ";
+  assert.deepEqual(getAnswerKeyQuestionMap([]), []);
+  assert.deepEqual(getAnswerKeyQuestionMap([placeholder]), [], "the wizard's initial empty question row is not a map");
+  const missingOptions = question(1, "multiple_choice", ["الف", " "]);
+  assert.deepEqual(getAnswerKeyQuestionMap([missingOptions]), [], "an incomplete question set is stored as a detached key instead of rejected");
+  const complete = questions();
+  assert.deepEqual(getAnswerKeyQuestionMap(complete), complete);
+});
+
+test("a standalone key can be transcribed with no question sheet or pre-imported questions", () => {
+  const prompt = buildAnswerKeyImportPrompt(JSON.stringify([{ file: 1, role: "فقط کلید/پاسخ معلم" }]), []);
+  assert.match(prompt, /هیچ فایل سؤال یا نقشه‌ای وجود ندارد/);
+  assert.match(prompt, /مستقل و فقط با شمارهٔ چاپ‌شدهٔ کلید/);
+  assert.doesNotMatch(prompt, /صورت و پاسخ قبلی/);
+  const detached = answerKeyImportResultSchema.parse({
+    answers: [{ questionNumber: 7, answer: "ب", selectedOptions: [], maxScore: 2, complete: true, issues: [] }],
+    warnings: [],
+  });
+  assert.deepEqual(detached.answers[0], {
+    questionNumber: 7,
+    answer: "ب",
+    selectedOptions: [],
+    maxScore: 2,
+    complete: true,
+    issues: [],
+  }, "numbered answers and any score explicitly printed beside them survive without question objects");
 });
 
 test("answer-key prompts can use original numbers and text-layer evidence without exposing old answers", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 /*
@@ -25,16 +26,25 @@ const SAMPLE = "/tmp/mainfiles/14011017po67622866.pdf";
 const hasSample = existsSync(SAMPLE);
 
 /** The page's text, as the PDF stores it — no model involved. */
-async function pageTexts(path: string): Promise<string[]> {
-  const data = new Uint8Array(readFileSync(path));
-  const doc = await getDocument({ data, useSystemFonts: false, isEvalSupported: false, standardFontDataUrl: undefined }).promise;
+async function pageTexts(pdfPath: string): Promise<string[]> {
+  const data = new Uint8Array(readFileSync(pdfPath));
+  const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
+  const loadingTask = getDocument({
+    data,
+    useSystemFonts: false,
+    cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+    cMapPacked: true,
+    standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
+    wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+  });
+  const doc = await loadingTask.promise;
   const out: string[] = [];
   for (let page = 1; page <= doc.numPages; page += 1) {
     const pdfPage = await doc.getPage(page);
     const content = await pdfPage.getTextContent();
     out.push(content.items.map((item) => ("str" in item ? item.str : "")).join(" ").replace(/\s+/g, " ").trim());
   }
-  await doc.destroy();
+  await loadingTask.destroy();
   return out;
 }
 

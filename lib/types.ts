@@ -117,6 +117,24 @@ export interface QuestionSourceFile extends FileMeta {
   kind: QuestionSourceKind;
 }
 
+/** A key read before its question sheet exists; kept separate rather than inventing placeholder questions. */
+export interface AnswerKeyDraftEntry {
+  questionNumber: number;
+  answer: string;
+  selectedOptions: number[];
+  /** Null means the source did not visibly print a score for this row. */
+  maxScore: number | null;
+  complete: boolean;
+  issues: string[];
+}
+
+export interface AnswerKeyDraft {
+  answers: AnswerKeyDraftEntry[];
+  warnings: string[];
+  sourceNames: string[];
+  importedAt: string;
+}
+
 export interface CriterionResult {
   criterionId: string;
   score: number;
@@ -236,6 +254,8 @@ export interface Exam {
   questionsNeedReview?: boolean;
   questionsImported?: boolean;
   questionImportWarnings?: string[];
+  /** Detached answer-key transcription, retained when imported before any questions exist. */
+  answerKeyDraft?: AnswerKeyDraft;
   settings: ExamSettings;
   submissions: Submission[];
   createdAt: string;

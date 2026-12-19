@@ -102,7 +102,16 @@ async function renderPdf(file) {
     return { pages: 0, rendered: 0, bytes: 0, pageBytes: [], note: "pdfjs-dist was not loadable here" };
   }
   const data = new Uint8Array(fs.readFileSync(file));
-  const document = await pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: false }).promise;
+  const pdfjsRoot = path.join(__dirname, "..", "node_modules", "pdfjs-dist");
+  const loadingTask = pdfjs.getDocument({
+    data,
+    useSystemFonts: false,
+    cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
+    cMapPacked: true,
+    standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
+    wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
+  });
+  const document = await loadingTask.promise;
   // There is no page-count cutoff: measure every page in order, just as the app does.
   const pages = document.numPages;
   let NapiCanvas = null;
@@ -111,7 +120,10 @@ async function renderPdf(file) {
   } catch {
     NapiCanvas = null;
   }
-  if (!NapiCanvas) return { pages: document.numPages, rendered: 0, bytes: 0, pageBytes: [], note: "the canvas module is missing" };
+  if (!NapiCanvas) {
+    await loadingTask.destroy();
+    return { pages, rendered: 0, bytes: 0, pageBytes: [], note: "the canvas module is missing" };
+  }
   let total = 0;
   const pageBytes = [];
   for (let pageNumber = 1; pageNumber <= pages; pageNumber += 1) {
@@ -120,7 +132,7 @@ async function renderPdf(file) {
     const scale = Math.min(RENDER_SCALE, MAX_PAGE_DIMENSION / base.width, MAX_PAGE_DIMENSION / base.height, Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)));
     const viewport = page.getViewport({ scale });
     const canvas = NapiCanvas.createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport, canvas }).promise;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     const size = canvas.toBuffer("image/jpeg", JPEG_QUALITY).length;
     pageBytes.push(size);
     total += size;
@@ -128,6 +140,7 @@ async function renderPdf(file) {
     canvas.width = 1;
     canvas.height = 1;
   }
+  await loadingTask.destroy();
   return { pages: document.numPages, rendered: pages, bytes: total, pageBytes, note: "" };
 }
 

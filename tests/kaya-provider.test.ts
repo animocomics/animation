@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { FALLBACK_MODEL_OPTIONS, RECOMMENDED_MODELS, SUPPORTS_ACCOUNT_MODEL_DISCOVERY } from "../lib/provider-catalog";
 import { isProviderHostname } from "../lib/server/provider-network";
 import { PROVIDER_IDS } from "../lib/provider-catalog";
@@ -9,6 +10,16 @@ import { PROVIDER_TRAITS, isChatCompletionsProvider, providerByteLimit, provider
 import { visionVerdict } from "../lib/server/vision-capability";
 
 const root = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+const { meetsNodeFloor } = require("../scripts/lib/plesk-node-delegate.cjs") as { meetsNodeFloor: (version: string) => boolean };
+
+test("the domain-local Node gate honors PDF.js 6's 22.13 floor", () => {
+  assert.equal(meetsNodeFloor("v22.12.9"), false);
+  assert.equal(meetsNodeFloor("v22.13.0"), true);
+  assert.equal(meetsNodeFloor("v22.22.3"), true);
+  assert.equal(meetsNodeFloor("v23.0.0"), true);
+  assert.equal(meetsNodeFloor("v21.7.0"), false);
+});
 
 test("Kaya does not default to a text-only or key-unsupported model", () => {
   assert.equal(RECOMMENDED_MODELS.kaya, "", "Kaya model access is key-specific; require the admin to choose from account discovery");

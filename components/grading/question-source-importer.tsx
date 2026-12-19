@@ -8,7 +8,7 @@ import { useApp } from "../../lib/app-context";
 import type { Exam, QuestionSourceFile, QuestionSourceKind } from "../../lib/types";
 import { faNumber, formatBytes, uid } from "../../lib/utils";
 
-type ImportPatch = Partial<Pick<Exam, "questions" | "questionSources" | "questionsNeedReview" | "questionsImported" | "questionImportWarnings">>;
+type ImportPatch = Partial<Pick<Exam, "questions" | "questionSources" | "questionsNeedReview" | "questionsImported" | "questionImportWarnings" | "answerKeyDraft">>;
 
 function fileType(file: File): string {
   if ((ACCEPTED_FILE_TYPES as readonly string[]).includes(file.type)) return file.type;
@@ -25,6 +25,7 @@ type ImportJobSnapshot = {
   step?: string;
   elapsedSeconds?: number;
   questions?: Exam["questions"];
+  answerKeyDraft?: Exam["answerKeyDraft"];
   warnings?: string[];
   error?: string;
   issues?: string[];
@@ -85,11 +86,13 @@ async function pollImportJob(
   }
 }
 
-export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, onChange, onBusyChange, beforeRead }: {
+export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, answerKeyDraft, questionCount = 0, onChange, onBusyChange, beforeRead }: {
   examId: string;
   sources: QuestionSourceFile[];
   needsReview?: boolean;
   imported?: boolean;
+  answerKeyDraft?: Exam["answerKeyDraft"];
+  questionCount?: number;
   warnings?: string[];
   onChange: (patch: ImportPatch) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -133,8 +136,11 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           setErrorDetails(finished.issues ?? []);
           setTechnicalDiagnostic(finished.diagnostic ?? "");
           notify({ title: "پیش‌نویس ساخته نشد", description: finished.error ?? "خواندن برگه کامل نشد.", variant: "error" });
+        } else if (finished.answerKeyDraft) {
+          onChange({ answerKeyDraft: finished.answerKeyDraft });
+          notify({ title: "کلید مستقل بازیابی شد", description: `${faNumber(finished.answerKeyDraft.answers.length)} ردیف از کلید قبلی ذخیره شد؛ لازم نبود دوباره بفرستید.`, variant: "success" });
         } else if (finished.questions?.length) {
-          onChange({ questions: finished.questions, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
+          onChange({ questions: finished.questions, answerKeyDraft: undefined, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
           notify({ title: `${faNumber(finished.questions.length)} سؤال خوانده شد`, description: "نتیجهٔ خواندن قبلی بازیابی شد؛ لازم نبود دوباره بفرستید.", variant: "success" });
         }
       } catch {
@@ -162,10 +168,11 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
 
   const updateSources = (next: QuestionSourceFile[]) => {
     setLastSentAt(null);
+    const includesQuestionEvidence = next.some((source) => source.kind !== "answers");
     onChange({
       questionSources: next,
-      // Changing evidence invalidates a previous confirmation. Removing attachments never clears an unconfirmed imported draft.
-      questionsNeedReview: next.length ? true : Boolean(imported && needsReview),
+      // A key-only attachment does not change or invalidate the question draft. New question evidence does.
+      questionsNeedReview: includesQuestionEvidence ? true : Boolean(imported && needsReview),
       ...(next.length ? {} : { questionImportWarnings: [] }),
     });
   };
@@ -283,8 +290,23 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           setTechnicalDiagnostic(finished.diagnostic ?? "");
           throw new Error(finished.error ?? "خواندن برگه کامل نشد.");
         }
-        if (!finished.questions?.length) throw new Error("مدل هیچ سؤال کاملی برنگرداند؛ هیچ پیش‌نویسی ذخیره نشد.");
-        onChange({ questions: finished.questions, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
+        if (finished.answerKeyDraft) {
+          onChange({ answerKeyDraft: finished.answerKeyDraft });
+          notify({
+            title: "کلید مستقل ذخیره شد",
+            description: `کلید به‌تنهایی پذیرفته شد: ${faNumber(finished.answerKeyDraft.answers.length)} ردیف شماره‌دار نگه داشته شد. برای اتصال به صورت سؤال و گزینه‌ها، بعداً سؤال‌ها را وارد و فایل کلید را دوباره بخوانید.`,
+            variant: "success",
+          });
+          return;
+        }
+        if (!finished.questions?.length) throw new Error("مدل هیچ سؤال یا ردیف کلیدی کاملی برنگرداند؛ هیچ پیش‌نویسی ذخیره نشد.");
+        onChange({
+          questions: finished.questions,
+          ...(selectedSources.some((source) => source.kind !== "questions") ? { answerKeyDraft: undefined } : {}),
+          questionsImported: true,
+          questionImportWarnings: finished.warnings ?? [],
+          questionsNeedReview: true,
+        });
         // How many questions the sheet actually has is something only the teacher can
         // see. Saying the number back makes a missing row obvious immediately, instead
         // of being discovered later when a student's answer has nowhere to go.
@@ -348,7 +370,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       <div className="question-source-heading">
         <div>
           <h3><ScanText size={19} />خواندن سؤال و کلید از برگه <span className="optional-label">اختیاری</span></h3>
-          <p>سؤال‌ها و کلید را جدا یا با هم اضافه کنید. عکس پاسخ‌نامهٔ تستی با گزینه‌های سیاه‌شده یا علامت‌گذاری‌شده هم پذیرفته می‌شود.</p>
+          <p>سؤال‌ها و کلید را جدا یا با هم اضافه کنید؛ برای خواندن و ذخیرهٔ خود کلید، فایل سؤال لازم نیست. عکس پاسخ‌نامهٔ تستی با گزینه‌های سیاه‌شده یا علامت‌گذاری‌شده هم پذیرفته می‌شود.</p>
         </div>
         <span className="badge badge-neutral">هر فایل تا {MAX_FILE_SIZE_LABEL}</span>
       </div>
@@ -376,9 +398,24 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           <label className="question-source-role"><span>نقش فایل</span><select className="select" value={source.kind} disabled={busy} onChange={(event) => updateSources(sources.map((item) => item.id === source.id ? { ...item, kind: event.target.value as QuestionSourceKind } : item))}><option value="combined">سؤال و کلید با هم</option><option value="questions">فقط سؤال</option><option value="answers">فقط کلید / پاسخ معلم</option></select></label>
           <div className="question-source-actions"><button type="button" className="icon-button" onClick={() => previewSource(source)} title="مشاهدهٔ برگه" aria-label={`مشاهدهٔ ${source.name}`}><Eye size={16} /></button><button type="button" className="icon-button danger-hover" disabled={busy} onClick={() => removeSource(source)} title="حذف برگه" aria-label={`حذف ${source.name}`}><Trash2 size={16} /></button></div>
         </article>)}
-      </div> : <p className="question-source-empty">می‌توانید سؤال‌ها را دستی وارد کنید و بعد فقط عکس کلید را اضافه کنید؛ لازم نیست همه‌چیز را از نو بسازید.</p>}
+      </div> : <p className="question-source-empty">می‌توانید فقط فایل کلید را وارد کنید؛ اگر سؤال‌ها هنوز آماده نیستند، ردیف‌های شماره‌دار کلید مستقل ذخیره می‌شوند و بعداً می‌توانید آن را با سؤال‌ها تطبیق دهید.</p>}
 
-      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>فقط پاسخ‌های سؤال‌های موجود خوانده می‌شود؛ صورت سؤال، گزینه‌ها، نمره و بارم دست نمی‌خورد. در تستی‌ها گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه پذیرفته نمی‌شود.</p></div></div> : null}
+      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ کلید شماره‌دار به‌تنهایی ذخیره می‌شود." : "اگر سؤال‌ها و گزینه‌های آزمون کامل باشند، پاسخ‌ها به همان‌ها وصل می‌شوند؛ در غیر این صورت کلید مستقل ذخیره می‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
+      {answerKeyDraft ? <section className="answer-key-draft" aria-label="کلید مستقل ذخیره‌شده">
+        <div className="answer-key-draft-heading">
+          <div><strong><KeyRound size={16} />کلید مستقل ذخیره شد</strong><span>{faNumber(answerKeyDraft.answers.length)} ردیف · {answerKeyDraft.sourceNames.join("، ") || "منبع کلید"}</span></div>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChange({ answerKeyDraft: undefined })}><Trash2 size={15} />پاک‌کردن</button>
+        </div>
+        <p>این رونوشت بدون ساختن سؤال نگه داشته شده و هنوز به صورت سؤال یا گزینه‌ای وصل نیست. وقتی سؤال‌ها و گزینه‌ها آماده شدند، همین فایل کلید را با «فقط خواندن کلید» دوباره بخوانید تا اتصال بر اساس شماره و نوع سؤال بررسی شود.</p>
+        {answerKeyDraft.warnings.length ? <ul className="answer-key-draft-warnings">{answerKeyDraft.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul> : null}
+        <div className="answer-key-draft-list">{answerKeyDraft.answers.map((entry, index) => <article className="answer-key-draft-row" key={`${entry.questionNumber}-${index}`}>
+          <strong>سؤال {faNumber(entry.questionNumber)}</strong>
+          <span>پاسخ: {entry.answer.trim() || (entry.selectedOptions.length ? `گزینهٔ ${entry.selectedOptions.map((item) => faNumber(item)).join("، ")}` : "پاسخ خوانا ثبت نشد")}</span>
+          <small>{entry.maxScore === null ? "نمره در کلید درج نشده" : `نمره: ${faNumber(entry.maxScore)}`}</small>
+          <small className={entry.complete && !entry.issues.length ? "answer-key-draft-complete" : "answer-key-draft-review"}>{entry.complete && !entry.issues.length ? "خوانا" : "نیازمند بررسی"}</small>
+          {entry.issues.length ? <small className="answer-key-draft-issues">{entry.issues.join(" · ")}</small> : null}
+        </article>)}</div>
+      </section> : null}
       {busy && jobProgress ? <div className="notice notice-info question-source-progress"><LoaderCircle className="spin-icon" size={16} /><div><strong>{jobProgress.step}…</strong><p>هر تماس مدل تا ۱۰ دقیقه فرصت دارد؛ PDF بزرگ در چند دستهٔ پشت‌سرهم خوانده می‌شود و ممکن است بیشتر طول بکشد. تا وقتی این وضعیت فعال است دوباره نفرستید. بستن صفحه کار سرور را متوقف نمی‌کند و با بازگشت به همین آزمون می‌توانید وضعیت را بازیابی کنید.</p><small>{faNumber(jobProgress.seconds)} ثانیه گذشته</small></div></div> : null}
       {lastSentAt && !busy ? <div className="notice notice-info question-source-cost"><Info size={16} /><div><strong>این برگه‌ها همین حالا خوانده شدند</strong><p>اگر نتیجه نیامد، پیام خطای بالا را بخوانید؛ بعضی خطاها (مدل بدون پشتیبانی تصویر، کشور مبدأ، کلید) با فرستادن دوباره درست نمی‌شوند.</p></div></div> : null}
       {errorDetails.length ? <div className="notice notice-warning question-source-errors"><AlertTriangle size={18} /><div><strong>موارد نیازمند اصلاح در خواندن</strong><ul>{errorDetails.map((detail, index) => <li key={`${index}-${detail}`}>{detail}</li>)}</ul></div></div> : null}

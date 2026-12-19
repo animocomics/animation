@@ -22,6 +22,8 @@ export type ImportJobStatus = "working" | "done" | "failed";
 
 export type ImportJobResult = {
   questions?: unknown[];
+  /** A key transcription that could not yet be attached because no complete question map exists. */
+  answerKeyDraft?: unknown;
   /** Whole-document count reported by a single complete question-import response. */
   expectedQuestionCount?: number;
   warnings?: string[];
@@ -162,6 +164,7 @@ export function describeImportJob(
     elapsedSeconds,
     kind: job.kind,
     questions: job.result?.questions,
+    answerKeyDraft: job.result?.answerKeyDraft,
     expectedQuestionCount: job.result?.expectedQuestionCount,
     warnings: job.result?.warnings,
     usage: job.result?.usage,

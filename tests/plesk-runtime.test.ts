@@ -47,7 +47,7 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.match(launcher, /NEXT_TEST_WASM: "1"/);
   assert.match(launcher, /"--include=dev",\s*"--omit=optional/);
   assert.match(launcher, /XDG_CACHE_HOME: path\.join\(APP_ROOT, "\.next", "cache"\)/);
-  assert.equal(packageJson.dependencies["@napi-rs/canvas-linux-x64-gnu"], "0.1.100");
+  assert.equal(packageJson.dependencies["@napi-rs/canvas-linux-x64-gnu"], "1.2.1");
   assert.equal(packageJson.dependencies.typescript, undefined);
   assert.equal(packageJson.devDependencies["@typescript/typescript-linux-x64"], "7.0.2");
   assert.equal(packageJson.devDependencies["@esbuild/linux-x64"], "0.28.2");
@@ -56,8 +56,8 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   const nextConfig = fs.readFileSync(path.join(root, "next.config.mjs"), "utf8");
   assert.match(nextConfig, /webpackBuildWorker: false/);
   assert.equal(fs.existsSync(path.join(root, "next.config.ts")), false);
-  assert.match(packageJson.engines.node, />=22/);
-  assert.match(server, /major >= 22/);
+  assert.match(packageJson.engines.node, />=22\.13\.0/);
+  assert.match(server, /meetsPdfJsNodeFloor/);
   // server.js used to call launchServer() directly; it now goes through the gateway, which starts the
   // server on Node 22 and forwards to it. The launcher is still reachable for a manual build layout.
   assert.match(server, /plesk-gateway|plesk-node22/);
@@ -75,8 +75,8 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
    *
    *   - `.npmrc` sets `ignore-scripts=true`, so npm's `prebuild`/`postbuild` hooks never run on a
    *     Plesk host. `scripts/standalone-assets.cjs` (and the stash that must precede it) therefore
-   *     never executed, and the shipped server had no pdf.js worker, cmaps or standard fonts — every
-   *     PDF upload ended in "Setting up fake worker failed". The build has to call them itself.
+   *     never executed, so the shipped server had no PDF.js worker, CMaps, standard fonts or PDF.js 6
+   *     WASM codecs; a PDF upload ended in "Setting up fake worker failed". The build must call it itself.
    *   - the build heap was whatever Node guessed, and a small host was killed with exit code 1 and no
    *     message at all. It is now measured from /proc/meminfo.
    *   - dependencies are installed with `npm ci` when a lockfile exists, so the host builds the tree
@@ -253,10 +253,10 @@ test("active runtime manifest is read from the persistent data directory", { ski
 test("Node 22 bootstrap never depends on GitHub, so a Node 17 host can still build", () => {
   const launcher = fs.readFileSync(launcherPath, "utf8");
 
-  // The bypass must be reachable from a Node 17 host: server.js delegates when
-  // the host runtime is older than 22, and the launcher itself is plain CJS.
+  // The bypass must be reachable from an older host: server.js delegates unless
+  // the runtime meets pdfjs-dist's Node 22.13+ floor, and the launcher is plain CJS.
   const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
-  assert.match(server, /major >= 22/);
+  assert.match(server, /meetsPdfJsNodeFloor/);
   assert.match(server, /require\("\.\/scripts\/plesk-node22\.cjs"\)\.launchServer\(\)|plesk-gateway/);
   assert.doesNotMatch(launcher, /^import /m, "the launcher must stay require()-only for old Node");
 
@@ -278,7 +278,7 @@ test("Node 22 bootstrap never depends on GitHub, so a Node 17 host can still bui
 
   // A foreign build must never silently run under the host's old Node.
   assert.match(launcher, /NOMREH_NODE22_DELEGATED/);
-  assert.match(server, /requires its Node 22 runtime/);
+  assert.match(server, /requires its Node 22\.13\+ runtime/);
 });
 
 test("the glibc report scans shared libraries, not only .node modules", () => {

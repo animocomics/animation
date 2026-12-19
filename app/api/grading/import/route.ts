@@ -1,10 +1,11 @@
 import { appendFileSync } from "fs";
+import { createHash } from "node:crypto";
 import { join } from "path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ACCEPTED_FILE_TYPES, MAX_FILE_SIZE_BYTES } from "@/lib/file-constraints";
 import type { AuthUser, GradeApiRequest, ProviderId } from "@/lib/types";
-import { applyImportedAnswerKey, buildAnswerKeyImportPrompt } from "@/lib/server/answer-key-import-schema";
+import { applyImportedAnswerKey, buildAnswerKeyImportPrompt, getAnswerKeyQuestionMap } from "@/lib/server/answer-key-import-schema";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { claimPaidRequest, duplicateKey, releasePaidRequest } from "@/lib/server/duplicate-guard";
 import { failImportJob, finishImportJob, findRunningImportJobByPrefix, setImportStep, startImportJob } from "@/lib/server/import-jobs";
@@ -190,11 +191,14 @@ async function prepareImportSources(
  * The model is told exactly what is and is not present so an absent page becomes an honest
  * incomplete item, not an invented answer or an apparently successful blank reading.
  */
-function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, batchCount: number, hasTextLayer: boolean): string {
+function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, batchCount: number, hasTextLayer: boolean, hasQuestionMap = true): string {
   if (batchCount <= 1) return "";
   const label = `دستهٔ ${batchIndex + 1} از ${batchCount}`;
   if (mode === "answer-key-only") {
-    return `\n\nاین فقط ${label} از تصاویر کلید است؛ همهٔ شماره‌های آزمون در نقشه آمده‌اند، اما فقط تصاویر همین دسته را می‌بینی. فقط شماره‌هایی را در answers بیاور که مدرک پاسخشان در تصاویر همین دسته دیده می‌شود؛ شماره‌های بی‌مدرک را حذف کن تا خروجی کوتاه و دقیق بماند. برای مدرکِ حاضر اما مبهم، complete=false و علت را در issues بنویس. پاسخ یا علامت را حدس نزن؛ دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
+    const mapScope = hasQuestionMap
+      ? "همهٔ شماره‌های آزمون در نقشه آمده‌اند"
+      : "هیچ نقشهٔ سؤال یا فایل سؤال موجود نیست؛ شماره را فقط از خود کلید بخوان";
+    return `\n\nاین فقط ${label} از تصاویر کلید است؛ ${mapScope}، اما فقط تصاویر همین دسته را می‌بینی. فقط شماره‌هایی را در answers بیاور که مدرک پاسخشان در تصاویر همین دسته دیده می‌شود؛ شماره‌های بی‌مدرک را حذف کن تا خروجی کوتاه و دقیق بماند. برای مدرکِ حاضر اما مبهم، complete=false و علت را در issues بنویس. پاسخ یا علامت را حدس نزن؛ دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
   }
   return `\n\nاین فقط ${label} از تصاویر فایل است؛ همهٔ تصویرهای PDF در این تماس حاضر نیستند. فقط از تصویرهای همین دسته و${hasTextLayer ? " متن دقیق استخراج‌شده‌ای که در همین پیام آمده" : " شواهدی که واقعاً در همین پیام دیده می‌شود"} استفاده کن. دربارهٔ تصویر یا صفحهٔ غایب حدس نزن؛ اگر سؤال ناقص است complete=false و علت را در issues بنویس. expectedQuestionCount را حذف کن، چون این دسته تعداد کل سؤال‌های کل فایل را نشان نمی‌دهد. خروجی دسته‌ها بعداً با هم ادغام می‌شود.`;
 }
@@ -240,14 +244,14 @@ export async function POST(request: Request) {
     if (!exam) {
       return NextResponse.json({ error: "این آزمون در فضای کاری شما پیدا نشد." }, { status: 403 });
     }
-    if (input.mode === "answer-key-only") {
-      if (input.sources.some((source) => source.kind !== "answers")) {
-        return NextResponse.json({ error: "در حالت کلید جدا فقط فایل‌هایی با نقش «فقط کلید» پذیرفته می‌شود." }, { status: 400 });
-      }
-      if (!exam.questions.length || exam.questions.some((question) => !question.prompt.trim() || (["multiple_choice", "multiple_response"].includes(question.type) && question.options.filter((option) => option.trim()).length < 2))) {
-        return NextResponse.json({ error: "برای خواندن کلید جدا، ابتدا صورت سؤال‌ها و گزینه‌های تستی را وارد یا از برگه بخوانید. کلید به همان سؤال‌های موجود اضافه می‌شود." }, { status: 400 });
-      }
+    if (input.mode === "answer-key-only" && input.sources.some((source) => source.kind !== "answers")) {
+      return NextResponse.json({ error: "در حالت کلید جدا فقط فایل‌هایی با نقش «فقط کلید» پذیرفته می‌شود." }, { status: 400 });
     }
+    // A key is useful even before the question sheet exists. The wizard starts with an empty
+    // placeholder row, so an incomplete/blank question list is deliberately treated as no map;
+    // the model is then asked to transcribe the key into a detached, reviewable draft.
+    const answerKeyQuestionMap = getAnswerKeyQuestionMap(exam.questions);
+    const hasCompleteQuestionMap = answerKeyQuestionMap.length > 0;
     const config = await getProviderConfig();
     const files: GradeApiRequest["files"] = [];
     for (const source of input.sources) {
@@ -264,7 +268,10 @@ export async function POST(request: Request) {
     // Create the job before reading PDF text, rasterising pages, or splitting images. Those
     // local steps used to run inside this POST; a five-page scan could be fully converted and
     // then refused before a job id existed, which looked like the app never started.
-    const jobKey = `questions-import:${user.id}:${input.examId}:${input.mode}:${duplicateKey([input.mode, config.provider, config.model, ...input.sources.map((source) => source.storedId).sort()])}`;
+    const answerKeyMapIdentity = input.mode === "answer-key-only"
+      ? createHash("sha256").update(JSON.stringify(answerKeyQuestionMap.map((question) => ({ number: question.number, type: question.type, options: question.options })))).digest("hex")
+      : "";
+    const jobKey = `questions-import:${user.id}:${input.examId}:${input.mode}:${duplicateKey([input.mode, config.provider, config.model, answerKeyMapIdentity, ...input.sources.map((source) => source.storedId).sort()])}`;
     const started = startImportJob(jobKey);
     if (!started.created) {
       // Same exam, same pages, same model, still running: hand back the job in flight
@@ -303,7 +310,7 @@ export async function POST(request: Request) {
             files: providerFiles,
             manifest,
             buildPrompt: (batchManifest, batchIndex, batchCount) =>
-              `${buildAnswerKeyImportPrompt(JSON.stringify(batchManifest), exam.questions)}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, false)}`,
+              `${buildAnswerKeyImportPrompt(JSON.stringify(batchManifest), answerKeyQuestionMap)}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, false, hasCompleteQuestionMap)}`,
             onStep: ({ batchIndex, batchCount, fileCount }) => {
               const step = batchCount > 1
                 ? `در حال خواندن کلید، دستهٔ ${batchIndex + 1} از ${batchCount} (${fileCount} تصویر)`
@@ -323,7 +330,24 @@ export async function POST(request: Request) {
           });
           setImportStep(started.job.id, "در حال ادغام کلیدهای خوانده‌شده");
           const merged = mergeAnswerKeyProviderResponses(batchRun.responses, providerFiles.length);
-          const draft = applyImportedAnswerKey(merged.result, exam.questions);
+          if (!merged.result.answers.length) {
+            throw new ProviderError("از فایل کلید هیچ ردیف شماره‌دار و قابل‌خواندنی برنگشت؛ فایل اصلی را بررسی کنید. هیچ پاسخ حدسی ذخیره نشد.", 422);
+          }
+          if (!hasCompleteQuestionMap) {
+            const answerKeyDraft = {
+              ...merged.result,
+              sourceNames: files.map((file) => file.name),
+              importedAt: new Date().toISOString(),
+            };
+            finishImportJob(started.job.id, {
+              answerKeyDraft,
+              warnings: merged.result.warnings,
+              usage: merged.usage,
+            });
+            logImport(`detached answer key stored: ${merged.result.answers.length} numbered row(s); no complete question map was present`);
+            return;
+          }
+          const draft = applyImportedAnswerKey(merged.result, answerKeyQuestionMap);
           finishImportJob(started.job.id, { questions: draft.questions, warnings: draft.warnings, usage: merged.usage });
           return;
         }

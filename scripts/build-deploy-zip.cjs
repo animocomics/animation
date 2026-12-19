@@ -146,19 +146,20 @@ function main() {
   }
 
   /*
-   * The archive carries a prebuilt server, so it must contain the three things pdf.js reads from
-   * disk at runtime. A bundle without them installs, starts, serves every page — and then fails on
-   * the first uploaded PDF with "Setting up fake worker failed", which reads to a teacher as "your
-   * file is corrupt". That shipped once; it does not ship again, because this check refuses to
-   * package rather than leaving the discovery to the school.
+   * The archive carries a prebuilt server, so it must contain PDF.js's runtime files, including the
+   * codecs PDF.js 6 loads only when a scanned image uses JBIG2 or JPEG 2000. A bundle without them
+   * installs and starts, then fails only when it reaches that page. Refuse to package rather than
+   * leaving the discovery to the school.
    */
   const standalonePdfjs = path.join(APP_ROOT, ".next", "standalone", "node_modules", "pdfjs-dist");
   if (fs.existsSync(path.join(APP_ROOT, ".next", "standalone"))) {
     const required = [
       "legacy/build/pdf.mjs",
       "legacy/build/pdf.worker.mjs",
-      "cmaps",
-      "standard_fonts",
+      "cmaps/Adobe-GB1-UCS2.bcmap",
+      "standard_fonts/LiberationSans-Regular.ttf",
+      "wasm/jbig2.wasm",
+      "wasm/openjpeg.wasm",
     ];
     const missing = required.filter((entry) => !fs.existsSync(path.join(standalonePdfjs, entry)));
     if (missing.length) {
@@ -166,7 +167,7 @@ function main() {
         `Refusing to package: the prebuilt server cannot open a PDF (missing ${missing.join(", ")} in .next/standalone/node_modules/pdfjs-dist). Run node scripts/standalone-assets.cjs — npm run build alone skips it when .npmrc sets ignore-scripts.`,
       );
     }
-    console.log("prebuilt PDF runtime verified: worker, cmaps, standard fonts");
+    console.log("prebuilt PDF runtime verified: worker, CMaps, standard fonts, JBIG2/JPEG 2000 WASM codecs");
   }
 
   // Plesk's document root is <app>/public and nginx serves the built client

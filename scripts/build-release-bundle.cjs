@@ -100,15 +100,16 @@ function verifyBuild() {
     path.join(STANDALONE, "server.js"),
     path.join(STANDALONE, "node_modules", "@napi-rs", "canvas-linux-x64-gnu", "skia.linux-x64-gnu.node"),
     /*
-     * pdf.js reads these three from disk by paths its own module computes, so Next's file tracer cannot
-     * see them and does not copy them. Without them every PDF fails with "Setting up fake worker
-     * failed" — and, because the error is translated for teachers, the operator was told their file
-     * was corrupt. `npm run postbuild` (scripts/standalone-assets.cjs) copies them and then opens a
-     * real PDF to prove it; these lines are the second lock on the same door.
+     * PDF.js resolves these assets at runtime by paths its module computes, so Next's file tracer
+     * cannot see them. The worker, Unicode CMaps, standard fonts, and PDF.js 6's JBIG2/JPEG 2000 WASM
+     * codecs all travel with the standalone tree; `standalone-assets.cjs` checks the set and runs a
+     * text-decode + render proof before packaging. These paths are a second lock on the same door.
      */
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"),
-    path.join(STANDALONE, "node_modules", "pdfjs-dist", "cmaps"),
-    path.join(STANDALONE, "node_modules", "pdfjs-dist", "standard_fonts"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "cmaps", "Adobe-GB1-UCS2.bcmap"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "standard_fonts", "LiberationSans-Regular.ttf"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "wasm", "jbig2.wasm"),
+    path.join(STANDALONE, "node_modules", "pdfjs-dist", "wasm", "openjpeg.wasm"),
     // sharp is optional at runtime (Next's image optimiser only), and this machine installed with
     // --omit=optional, so it is not a reliable requirement. Its absence is reported, not fatal.
 

@@ -5,8 +5,8 @@
  * Order of work, and why:
  *   1. `next build` with `output: "standalone"`, which is the server plus only the packages it
  *      actually uses;
- *   2. copy the static assets Next.js expects beside it (a standalone folder does not include
- *      them, and without them every page renders unstyled);
+ *   2. run the shared standalone asset completer: it copies styles, public files, PDF.js worker,
+ *      CMaps, standard fonts and WASM codecs, then proves a PDF both decodes and renders with ink;
  *   3. tar that folder and gzip it, then base64 it into the launcher because Node's SEA holds
  *      exactly one script;
  *   4. inject that script into a copy of `node.exe` with postject.
@@ -41,31 +41,6 @@ function copyTree(from, to) {
   }
 }
 
-/**
- * Strip the parts of the standalone folder that belong to the *build* machine.
- *
- * Next.js copies whole packages, so the folder holds sharp's and canvas' binaries for every
- * platform it could find — 61 MB of Linux and musl binaries that a Windows run would never
- * load. Removing the ones this run cannot use is not cosmetic: it is the difference between a
- * file people can download and one they can't.
- */
-function prunePlatformBinaries(dir) {
-  if (process.platform !== "win32") return { removed: 0 };
-  let removed = 0;
-  const walk = (current) => {
-    for (const name of fs.readdirSync(current)) {
-      const full = path.join(current, name);
-      if (fs.statSync(full).isDirectory()) { walk(full); continue; }
-      const linux = /(linux|darwin|musl|android|freebsd)/i.test(name);
-      // One known-good file per package is per platform; drop only foreign platform files.
-      const foreign = linux && /\.(node|so|dylib)(\.|$)/i.test(name);
-      if (foreign) { fs.rmSync(full, { force: true }); removed += 1; }
-    }
-  };
-  walk(dir);
-  return { removed };
-}
-
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   console.log("  building the platform…");
@@ -73,12 +48,10 @@ async function main() {
 
   const standalone = path.join(ROOT, ".next", "standalone");
   if (!fs.existsSync(path.join(standalone, "server.js"))) throw new Error("next build produced no standalone server");
-  // Static assets and the public folder live outside the standalone output by design.
-  copyTree(path.join(ROOT, ".next", "static"), path.join(standalone, ".next", "static"));
-  if (fs.existsSync(path.join(ROOT, "public"))) copyTree(path.join(ROOT, "public"), path.join(standalone, "public"));
-
-  const pruned = prunePlatformBinaries(standalone);
-  if (pruned.removed) console.log(`  removed ${pruned.removed} foreign platform binaries`);
+  // Reuse the same completion and executable PDF proof used for server deployments.
+  // In particular, the SEA payload must carry the PDF worker and modern WASM image codecs;
+  // just finding pdf.mjs in node_modules is not enough to open a scanned PDF.
+  run(process.execPath, [path.join(ROOT, "scripts", "standalone-assets.cjs")]);
 
   // Staged outside the repository on purpose: a copy of the sources under `tools/` is inside
   // the TypeScript program, and `next build` then type-checks the copy too.

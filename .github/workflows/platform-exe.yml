@@ -8,9 +8,10 @@ name: Build the whole platform (.exe)
 # file would be 180 MB of binaries that Windows cannot load — a broken download that looks
 # like a product.
 #
-# The build proves itself before it publishes: `prove.cjs` starts the .exe from scratch and
-# logs in, opens the pages, reads the knowledge base API and checks the stylesheet. Failure
-# there fails the build, so a release asset cannot be a shell that only opens.
+# The build proves itself before it publishes: `prove.cjs` starts the .exe from scratch, uploads a
+# two-page typed/image-only PDF through the authenticated file route, and checks both page previews
+# are real rendered JPEGs, in addition to role, page, API and stylesheet checks. Failure there fails
+# the build, so a release asset cannot be a shell that only opens.
 
 on:
   workflow_dispatch:
@@ -26,11 +27,14 @@ on:
       - 'arena/**'
     paths:
       - 'tools/platform-exe/**'
+      - 'server.js'
       - 'next.config.mjs'
       - 'package.json'
       - 'app/**'
       - 'components/**'
       - 'lib/**'
+      - 'scripts/standalone-assets.cjs'
+      - 'package-lock.json'
       - '.github/workflows/platform-exe.yml'
 
 permissions:
@@ -44,10 +48,10 @@ jobs:
       - name: Check out the branch this was triggered from
         uses: actions/checkout@v4
 
-      - name: Use Node 22
+      - name: Use Node 22.22.3 (meets PDF.js 6.5.438's engine floor)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.3'
 
       # Three direct dependencies name a platform: the canvas binary, the esbuild binary and
       # the TypeScript compiler binary, all declared `os: linux`. npm refuses the whole tree on

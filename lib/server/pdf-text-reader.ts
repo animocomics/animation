@@ -28,7 +28,7 @@ export async function readPdfTextPages(
   if (buffer.length < 10 || !buffer.subarray(0, 5).toString("ascii").startsWith("%PDF-")) {
     return { pages: [], averageChars: 0, usable: false, prose: false, prosePages: [], formulaPages: [], reason: "فایل با وجود پسوند PDF ساختار PDF ندارد." };
   }
-  let loadingTask: { promise: Promise<{ numPages: number; getPage: (page: number) => Promise<{ getTextContent: () => Promise<{ items: unknown[] }> }>; destroy: () => Promise<void> }>; destroy: () => Promise<void> } | undefined;
+  let loadingTask: { promise: Promise<{ numPages: number; getPage: (page: number) => Promise<{ getTextContent: () => Promise<{ items: unknown[] }> }> }>; destroy: () => Promise<void> } | undefined;
   try {
     const canvasModule = await import("@napi-rs/canvas");
     for (const [name, value] of [["DOMMatrix", canvasModule.DOMMatrix], ["ImageData", canvasModule.ImageData], ["Path2D", canvasModule.Path2D]] as const) {
@@ -38,14 +38,16 @@ export async function readPdfTextPages(
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
     loadingTask = getDocument({
       data: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
-      /* Text extraction never draws a glyph, so this flag does not change what is decoded; it is set
-       * to the same value as the renderer so the two paths cannot drift into reading a file
-       * differently. See the note in pdf-vision.ts for what `true` costs there. */
+      /*
+       * Keep the parser's resources explicit. In the standalone server and the Windows SEA, a
+       * dependency's package-relative defaults are not guaranteed to be copied by the bundler.
+       * The shared asset step ships these directories and proves them before packaging.
+       */
       useSystemFonts: false,
-      isEvalSupported: false,
       cMapUrl: `${path.join(pdfjsRoot, "cmaps")}${path.sep}`,
       cMapPacked: true,
       standardFontDataUrl: `${path.join(pdfjsRoot, "standard_fonts")}${path.sep}`,
+      wasmUrl: `${path.join(pdfjsRoot, "wasm")}${path.sep}`,
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;
