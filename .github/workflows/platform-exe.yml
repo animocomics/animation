@@ -84,7 +84,8 @@ jobs:
         run: |
           if ! node tools/platform-exe/build.cjs > build.log 2>&1; then
             echo "==== build.log ===="; tail -60 build.log
-            echo "::error title=build failed::see build.log"
+            reason=$(tail -35 build.log | tr '\r\n' '  ' | sed 's/%/%25/g; s/::/%3A%3A/g' | cut -c1-3500)
+            echo "::error title=build failed::${reason:-see build.log}"
             exit 1
           fi
           tail -6 build.log
