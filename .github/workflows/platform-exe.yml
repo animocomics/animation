@@ -29,6 +29,7 @@ on:
       - 'next.config.mjs'
       - 'package.json'
       - 'app/**'
+      - 'components/**'
       - 'lib/**'
       - '.github/workflows/platform-exe.yml'
 

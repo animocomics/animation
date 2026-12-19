@@ -94,6 +94,31 @@ function visionAnswer(images) {
   };
 }
 
+/** A deterministic key-only reply for the integration test; it deliberately does not inspect pixels. */
+function fixedAnswerKey(prompt, images) {
+  const marker = "نقشهٔ سؤال‌های موجود؛ عمداً بدون صورت و پاسخ قبلی:\n";
+  const at = prompt.indexOf(marker);
+  if (at < 0) return { answers: [], warnings: ["نقشهٔ سؤال در درخواست آزمایشی پیدا نشد؛ کلیدی ساخته نشد."] };
+  const start = at + marker.length;
+  const end = prompt.indexOf("\n\n", start);
+  let questions = [];
+  try {
+    questions = JSON.parse(prompt.slice(start, end < 0 ? undefined : end));
+  } catch {
+    return { answers: [], warnings: ["نقشهٔ سؤال آزمایشی خوانده نشد؛ کلیدی ساخته نشد."] };
+  }
+  return {
+    answers: questions.map((question) => ({
+      questionNumber: question.number,
+      answer: question.type === "true_false" ? "درست" : "پاسخ کلید نمونهٔ ثابت",
+      selectedOptions: ["multiple_choice", "multiple_response"].includes(question.type) ? [1] : [],
+      complete: true,
+      issues: [],
+    })),
+    warnings: [`سرور جایگزین ${images} تصویر کلید را دریافت کرد، اما تصویر را نمی‌خواند؛ فقط پاسخ ثابت آزمایشی برگرداند.`],
+  };
+}
+
 const server = http.createServer((request, response) => {
   const chunks = [];
   request.on("data", (chunk) => chunks.push(chunk));
@@ -126,8 +151,11 @@ const server = http.createServer((request, response) => {
 
     const pageMarker = /— صفحهٔ (\d+) —/g;
     const hasDocument = pageMarker.test(prompt);
+    const isAnswerKeyOnly = prompt.includes("نقشهٔ سؤال‌های موجود؛ عمداً بدون صورت و پاسخ قبلی:");
     let result;
-    if (hasDocument) {
+    if (isAnswerKeyOnly) {
+      result = fixedAnswerKey(prompt, images);
+    } else if (hasDocument) {
       const rows = rowsFromDocument(prompt);
       result = {
         questions: rows.map(questionFrom),
@@ -138,16 +166,19 @@ const server = http.createServer((request, response) => {
       result = visionAnswer(images);
     }
 
+    const returnedRows = isAnswerKeyOnly ? result.answers.length : result.questions.length;
     if (LOG) {
       require("node:fs").appendFileSync(
         LOG,
-        `${JSON.stringify({ at: new Date().toISOString(), images, document: hasDocument, questions: result.questions.length })}\n`,
+        `${JSON.stringify({ at: new Date().toISOString(), mode: isAnswerKeyOnly ? "answer-key-only" : "questions-and-key", images, document: hasDocument, returnedRows })}\n`,
       );
     }
     console.log(
-      hasDocument
-        ? `import-standin: text layer, ${images} image(s) → ${result.questions.length} question(s)`
-        : `import-standin: no document, ${images} image(s) → refusing to invent questions`,
+      isAnswerKeyOnly
+        ? `import-standin: answer-key-only, ${images} image(s) → ${returnedRows} fixed answer(s); no image reading`
+        : hasDocument
+          ? `import-standin: text layer, ${images} image(s) → ${returnedRows} question(s)`
+          : `import-standin: no document, ${images} image(s) → refusing to invent questions`,
     );
 
     response.writeHead(200, { "content-type": "application/json" });

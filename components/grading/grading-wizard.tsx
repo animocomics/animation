@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../../lib/app-context";
 import { applyIdentityMatch, populateRosterSubmissions } from "../../lib/roster";
-import type { Exam, ExamSettings, GradingResult, Submission } from "../../lib/types";
+import type { Exam, ExamSettings, GradingResult, Submission, WorkspaceData } from "../../lib/types";
 import { faNumber, rubricScore, totalExamScore, uid } from "../../lib/utils";
 import { NumberInput } from "../ui/number-input";
 import { PersianDateField } from "../ui/persian-date-field";
@@ -360,8 +360,10 @@ export function GradingWizard() {
     let cursor = 0;
     const queue = processingSubmissions.filter((submission) => selectedIds.includes(submission.id));
     setRunTotal(queue.length);
+    const submissionUpdates = new Map<string, Partial<Submission>>();
 
     const applyUpdate = (submissionId: string, patch: Partial<Submission>) => {
+      submissionUpdates.set(submissionId, { ...submissionUpdates.get(submissionId), ...patch });
       setDraft((current) => ({ ...current, submissions: current.submissions.map((submission) => submission.id === submissionId ? { ...submission, ...patch } : submission) }));
       updateSubmission(draft.id, submissionId, patch);
     };
@@ -374,7 +376,7 @@ export function GradingWizard() {
         setActiveIds((current) => [...current, submission.id]);
         try {
           const files = submission.files.map((file) => ({ storedId: file.storedId, name: file.name, type: file.type }));
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted) throw new Error("تصحیح توسط کاربر لغو شد.");
           const response = await fetch("/api/grade", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -441,14 +443,36 @@ export function GradingWizard() {
         applyUpdate(submission.id, { status: "uploaded", error: undefined });
       });
     }
+    const finalSubmissions = processingSubmissions.map((submission) => ({ ...submission, ...submissionUpdates.get(submission.id) }));
+    const finalStatus: Exam["status"] = finalSubmissions.some((submission) => submission.status === "processing")
+      ? "grading"
+      : finalSubmissions.length > 0 && finalSubmissions.every((submission) => submission.status === "approved")
+        ? "completed"
+        : finalSubmissions.some((submission) => submission.status === "needs_review" || submission.status === "graded")
+          ? "review"
+          : "ready";
+    const finalExam: Exam = { ...processingDraft, submissions: finalSubmissions, status: finalStatus, updatedAt: new Date().toISOString() };
+    saveExam(finalExam);
+    const finalWorkspace: WorkspaceData = {
+      exams: exams.map((exam) => exam.id === draft.id ? finalExam : exam),
+      classes,
+      settings: { ...workspaceSettings, provider: providerStatus.provider, model: providerStatus.model },
+    };
+    // A grading result used to exist only in React state until the debounced autosave ran.
+    // If the teacher left the page or closed the app during that window, the scores vanished.
+    // Flush the completed exam now and don't report success unless the server accepted it.
+    const persisted = await syncWorkspace(finalWorkspace);
+
     setRunning(false);
     setHasRun(true);
     setSelectedIds([...failedIds.current]);
     const failedCount = failedIds.current.size;
     notify({
-      title: failedCount ? "اجرای تصحیح با خطا تمام شد" : "تصحیح برگه‌ها تمام شد",
-      description: failedCount ? `${faNumber(failedCount)} برگه ناموفق است؛ می‌توانید فقط همان‌ها را دوباره اجرا کنید.` : "نتایج آمادهٔ بازبینی و تأیید معلم است.",
-      variant: failedCount ? "error" : "success",
+      title: !persisted.ok ? "تصحیح انجام شد، اما ذخیرهٔ نتیجه ناموفق بود" : failedCount ? "اجرای تصحیح با خطا تمام شد" : "تصحیح برگه‌ها تمام شد",
+      description: !persisted.ok
+        ? `${persisted.error || "نتیجه روی سرور ذخیره نشد."} این صفحه را نبندید تا پیش از ذخیرهٔ مجدد نتیجه از دست نرود.`
+        : failedCount ? `${faNumber(failedCount)} برگه ناموفق است؛ می‌توانید فقط همان‌ها را دوباره اجرا کنید.` : "نتایج روی سرور ذخیره شد و برای بازبینی و تأیید معلم آماده است.",
+      variant: !persisted.ok || failedCount ? "error" : "success",
     });
   };
 

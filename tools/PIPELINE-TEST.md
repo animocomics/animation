@@ -2,13 +2,14 @@
 
 The question "does upload → read → score → report work?" is a question about *this* platform. It
 should not be answerable only on a host that has a valid provider key, and a vendor outage should
-not look like a broken product. These three pieces separate the two.
+not look like a broken product. These tools separate the two.
 
 | Piece | What it is |
 | --- | --- |
 | `tools/grade-standin.cjs` | A local server that speaks the provider's request shape and answers with a grading result in the shape the platform's own normaliser validates. |
 | `NOMREH_GRADE_STANDIN` | The environment variable that points the grading route at it: `NOMREH_GRADE_STANDIN=http://127.0.0.1:4870`. |
 | `tools/pipeline-test.cjs` | Sign in, upload a sheet, grade it, poll the job, print what came back. |
+| `tools/full-platform-pipeline-test.ts` | Combine import, teacher-confirmation gate, grading, roster matching, workspace persistence and report/gradebook data checks. |
 
 ## Run it
 
@@ -66,15 +67,86 @@ PDF takes the vision path with all three pages (`letterShare` near zero → no t
 that only claims to be a PDF is refused as `pdf-unreadable`, with the real reason in
 `$NOMREH_DATA_DIR/import-log.txt`.
 
-## What this proves, and what it does not
+## What the pipeline scripts prove, and what they do not
 
-It proves that the parts after the model work: file storage, page preparation, the prompt, the
-normaliser, the quality gate, the rubric arithmetic, the flag rules, the job polling, and the
-review screen. It ran on a 7-page PDF and three photographs, including a page of handwriting.
+`pipeline-test.cjs` exercises file storage, page preparation, grading, normalization, quality gates,
+rubric arithmetic, flags and job polling. `text-layer-test.cjs` exercises PDF import separately. Those
+smaller tools stop at the job result: by themselves, they do **not** prove that the teacher-side
+submission update was written back to the workspace or is available to a report after reload.
 
-It does **not** prove that any model reads handwriting well. The stand-in returns fixed, plausible
-marks. A green run here means "the platform is wired correctly", not "the score is right" — that
-still needs a real key and a real sheet.
+`full-platform-pipeline-test.ts` closes that gap. It uses the product's upload, import, grading and
+workspace APIs, applies the same `applyIdentityMatch` helper as the review UI, saves the result with
+a workspace revision, reloads the workspace, then checks the report eligibility and class/student
+link used by the reports and gradebook screens. It also verifies that an imported draft is blocked
+from grading until the teacher confirms it. See **Run the persisted full path** below.
+
+These are wiring tests, not a claim about model accuracy. The import stand-in reads an available PDF
+text layer; the grading stand-in returns fixed plausible marks and does not inspect the handwriting.
+A successful run proves that the platform routes, transforms, and persists the data; only a real
+provider and a real question sheet can establish whether the model read the image correctly.
+
+## Run the persisted full path
+
+Use a **throwaway** data directory and an exam PDF with selectable text. The student sheet may be a
+JPEG, PNG, WebP or PDF. The import stand-in deliberately does not pretend to read pixels, so this run
+exercises the PDF text layer for questions and the uploaded image transport for the student's sheet.
+
+```sh
+# terminal 1: local stand-in for the question-import provider
+node tools/import-standin.cjs
+
+# terminal 2: local stand-in for the grading provider
+node tools/grade-standin.cjs
+
+# terminal 3: initialize isolated accounts/workspace and point import at terminal 1
+export NOMREH_DATA_DIR=/tmp/nomreh-e2e NOMREH_SECRET_KEY=e2e-only-key
+npx tsx tools/demo-data.ts
+SEED_PROVIDER=kaya SEED_EGRESS_HOST=http://127.0.0.1:4871 npx tsx tools/seed-provider.ts
+
+# terminal 4: the app uses its real routes; only the grading model hop is replaced
+NOMREH_DATA_DIR=/tmp/nomreh-e2e NOMREH_SECRET_KEY=e2e-only-key \
+  NOMREH_GRADE_STANDIN=http://127.0.0.1:4870 npm run dev -- -p 3163
+
+# terminal 5: run the complete upload → import → confirm → grade → save → report check
+npx tsx tools/full-platform-pipeline-test.ts \
+  --base http://127.0.0.1:3163 \
+  --questions path/to/digital-exam.pdf \
+  --sheet path/to/student-sheet.png \
+  --expect-question 'a short phrase copied from the exam PDF'
+```
+
+The runner creates a fresh class/student/exam in the teacher workspace, uploads both files through
+`/api/files`, polls the import and grade jobs, and checks that the imported phrase is present. It then
+saves the imported draft as unconfirmed and asserts `/api/grade` refuses it; after simulating the
+teacher filling/confirming the answer key, it sends the student file to grading. Finally it applies
+the real roster-matching helper, writes the submission result through `/api/workspace`, reloads it,
+and asserts the saved result is attached to the right student and makes the exam eligible for reports.
+The test prints an explicit warning that stand-in scores are not a real assessment.
+
+### Run the separate answer-key path without an exam-question upload
+
+With the same stand-ins and server running, the runner can start from a teacher-authored question,
+upload only a separate answer-key image/PDF, then upload the student's sheet:
+
+```sh
+npx tsx tools/full-platform-pipeline-test.ts \
+  --base http://127.0.0.1:3163 \
+  --answer-key path/to/teacher-answer-key.png \
+  --sheet path/to/student-sheet.png
+```
+
+This branch deliberately does not upload a question PDF. It seeds one existing question as if the
+teacher had entered it in step 2, verifies the key-only API leaves that question and its mark intact
+while adding the answer, checks the teacher-confirmation gate, then grades and reloads the report row.
+The import stand-in returns a fixed test answer and explicitly says it did not inspect the key image;
+this validates the separate-file wiring only, not OCR accuracy. The real provider sees the key image
+in answer-key import, then receives the stored question-and-key data together with each student's
+uploaded paper during grading.
+
+The call to `/api/workspace` models the same persistence boundary used by the app's autosave effect;
+the grading wizard now also awaits an explicit final save before it reports completion and shows an
+error if that write fails. This CLI test does not automate the browser UI itself. A real-provider run
+is still needed to validate vision/OCR quality and model accuracy on handwritten student work.
 
 ## Safety
 
