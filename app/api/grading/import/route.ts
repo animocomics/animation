@@ -477,13 +477,17 @@ export async function POST(request: Request) {
         const recoveryCallsUsed = recovery?.attemptedCalls ?? 0;
 
         /*
-         * A structurally valid JSON row can still be refused by the draft normaliser (for example,
-         * an impossible rubric total) or collapsed as a duplicate. Repair those source numbers too;
-         * otherwise the recovery loop could report success while the teacher still gets fewer rows.
+         * A structurally valid JSON row can still be replaced by a blank slot in the draft normaliser
+         * (for example, an impossible rubric total) or collapsed as an overlapping duplicate. Retry
+         * those source numbers too so recovery can restore readable content, not just row alignment.
          */
         if (
           initialExpectedQuestionCount !== undefined
-          && draft.questions.length < initialExpectedQuestionCount
+          && (
+            draft.questions.length < initialExpectedQuestionCount
+            || draft.droppedSourceQuestionNumbers.length > 0
+            || draft.deduplicatedQuestionNumbers.length > 0
+          )
           && recoveryCallsUsed < recoveryCallLimit
         ) {
           const rawNumbers = new Set(response.result.questions.map((question) => question.number));
@@ -534,7 +538,14 @@ export async function POST(request: Request) {
               candidateResponses.push(...followUpResponses);
               const candidateMerged = mergeQuestionResponses(candidateResponses);
               const candidateDraft = normalizeImportedQuestions(candidateMerged.result);
-              if (candidateDraft.questions.length > draft.questions.length) {
+              const readableTargetCount = (questions: typeof draft.questions) => new Set(
+                questions.filter((question) => targetSet.has(question.number) && question.prompt.trim()).map((question) => question.number),
+              ).size;
+              const candidateImproves = candidateDraft.questions.length > draft.questions.length
+                || candidateDraft.questions.filter((question) => !question.prompt.trim()).length < draft.questions.filter((question) => !question.prompt.trim()).length
+                || candidateDraft.dropped.length < draft.dropped.length
+                || readableTargetCount(candidateDraft.questions) > readableTargetCount(draft.questions);
+              if (candidateImproves) {
                 questionResponses.splice(0, questionResponses.length, ...candidateResponses);
                 response = candidateMerged;
                 draft = candidateDraft;

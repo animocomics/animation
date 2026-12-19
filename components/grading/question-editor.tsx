@@ -27,7 +27,7 @@ export function makeQuestion(type: QuestionType = "short_answer", number = 1): Q
   };
 }
 
-export function QuestionEditor({ questions, onChange }: { questions: Question[]; onChange: (questions: Question[]) => void }) {
+export function QuestionEditor({ questions, onChange, preserveNumbers = false }: { questions: Question[]; onChange: (questions: Question[]) => void; preserveNumbers?: boolean }) {
   const [activeId, setActiveId] = useState(questions[0]?.id ?? "");
   const active = questions.find((question) => question.id === activeId) ?? questions[0];
   const total = useMemo(() => questions.reduce((sum, question) => sum + question.maxScore, 0), [questions]);
@@ -37,26 +37,29 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
     onChange(questions.map((question) => question.id === active.id ? { ...question, ...patch } : question));
   };
 
+  const nextQuestionNumber = Math.max(0, ...questions.map((question) => question.number)) + 1;
+
   const addQuestion = () => {
-    const question = makeQuestion("short_answer", questions.length + 1);
+    const question = makeQuestion("short_answer", preserveNumbers ? nextQuestionNumber : questions.length + 1);
     onChange([...questions, question]);
     setActiveId(question.id);
   };
 
   const deleteQuestion = (id: string) => {
     if (questions.length === 1) return;
-    const next = renumber(questions.filter((question) => question.id !== id));
+    const remaining = questions.filter((question) => question.id !== id);
+    const next = preserveNumbers ? remaining : renumber(remaining);
     onChange(next);
     if (activeId === id) setActiveId(next[0].id);
   };
 
   const duplicateQuestion = () => {
     if (!active) return;
-    const copy = { ...active, id: uid("question"), rubric: active.rubric.map((criterion) => ({ ...criterion, id: uid("rubric") })), prompt: `${active.prompt} (کپی)` };
+    const copy = { ...active, id: uid("question"), number: preserveNumbers ? nextQuestionNumber : active.number, rubric: active.rubric.map((criterion) => ({ ...criterion, id: uid("rubric") })), prompt: `${active.prompt} (کپی)` };
     const index = questions.findIndex((question) => question.id === active.id);
     const next = [...questions];
     next.splice(index + 1, 0, copy);
-    onChange(renumber(next));
+    onChange(preserveNumbers ? next : renumber(next));
     setActiveId(copy.id);
   };
 
@@ -67,7 +70,7 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
     if (target < 0 || target >= questions.length) return;
     const next = [...questions];
     [next[index], next[target]] = [next[target], next[index]];
-    onChange(renumber(next));
+    onChange(preserveNumbers ? next : renumber(next));
   };
 
   const changeType = (type: QuestionType) => {
@@ -134,7 +137,7 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
             <button key={question.id} className={`question-list-item ${active.id === question.id ? "active" : ""}`} onClick={() => setActiveId(question.id)}>
               <GripVertical size={14} className="question-grip" />
               <span className="question-list-number">{faNumber(question.number)}</span>
-              <span><strong>{question.prompt || "سؤال بدون عنوان"}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {question.maxScore > 0 ? `${faNumber(question.maxScore)} نمره` : "نمره تعیین نشده"}</small></span>
+              <span><strong>{question.prompt || (question.maxScore === 0 ? "جای خالی — صورت سؤال وارد نشده" : "سؤال بدون عنوان")}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {question.maxScore > 0 ? `${faNumber(question.maxScore)} نمره` : "نمره تعیین نشده"}</small></span>
               <ChevronLeft size={14} />
             </button>
           ))}
@@ -153,6 +156,7 @@ export function QuestionEditor({ questions, onChange }: { questions: Question[];
           </div>
         </div>
         <div className="question-editor-fields">
+          {!active.prompt.trim() && <div className="notice notice-warning question-score-missing"><AlertTriangle size={17} /><div><strong>جای خالی سؤال {faNumber(active.number)} حفظ شده است</strong><p>متن این شماره از روی برگه خوانده نشد و سؤال‌های بعدی جابه‌جا نشده‌اند. صورت سؤال، پاسخ و نمره را از روی برگه وارد کنید تا آزمون قابل تأیید شود.</p></div></div>}
           <div className="form-grid question-basic-grid">
             <div className="form-field"><label htmlFor={`question-type-${active.id}`}>نوع سؤال</label><select id={`question-type-${active.id}`} className="select" value={active.type} onChange={(event) => changeType(event.target.value as QuestionType)}>{Object.entries(QUESTION_TYPE_LABELS).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></div>
             <div className="form-field"><label htmlFor={`question-score-${active.id}`}>نمرهٔ سؤال <span>*</span></label><NumberInput id={`question-score-${active.id}`} className="input" min={0} step={0.25} value={active.maxScore} onValueChange={(maxScore) => update({ maxScore })} /><span className="form-hint">نمرهٔ کامل این سؤال را از روی برگه یا با تصمیم خودتان وارد کنید.</span></div>

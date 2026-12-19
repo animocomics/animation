@@ -86,13 +86,14 @@ async function pollImportJob(
   }
 }
 
-export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, answerKeyDraft, questionCount = 0, onChange, onBusyChange, beforeRead }: {
+export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, answerKeyDraft, questionCount = 0, questionMapReady = false, onChange, onBusyChange, beforeRead }: {
   examId: string;
   sources: QuestionSourceFile[];
   needsReview?: boolean;
   imported?: boolean;
   answerKeyDraft?: Exam["answerKeyDraft"];
   questionCount?: number;
+  questionMapReady?: boolean;
   warnings?: string[];
   onChange: (patch: ImportPatch) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -141,7 +142,13 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           notify({ title: "کلید مستقل بازیابی شد", description: `${faNumber(finished.answerKeyDraft.answers.length)} ردیف از کلید قبلی ذخیره شد؛ لازم نبود دوباره بفرستید.`, variant: "success" });
         } else if (finished.questions?.length) {
           onChange({ questions: finished.questions, answerKeyDraft: undefined, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
-          notify({ title: `${faNumber(finished.questions.length)} سؤال خوانده شد`, description: "نتیجهٔ خواندن قبلی بازیابی شد؛ لازم نبود دوباره بفرستید.", variant: "success" });
+          const readableCount = finished.questions.filter((question) => question.prompt.trim()).length;
+          const blankCount = finished.questions.length - readableCount;
+          notify({
+            title: blankCount ? `${faNumber(readableCount)} سؤال خوانا شد؛ ${faNumber(blankCount)} جای خالی حفظ شد` : `${faNumber(readableCount)} سؤال خوانده شد`,
+            description: "نتیجهٔ خواندن قبلی بازیابی شد؛ لازم نبود دوباره بفرستید.",
+            variant: "success",
+          });
         }
       } catch {
         // No resumable work, or the network is still down. Saying nothing is right:
@@ -307,16 +314,19 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           questionImportWarnings: finished.warnings ?? [],
           questionsNeedReview: true,
         });
-        // How many questions the sheet actually has is something only the teacher can
-        // see. Saying the number back makes a missing row obvious immediately, instead
-        // of being discovered later when a student's answer has nowhere to go.
+        const readableCount = finished.questions.filter((question) => question.prompt.trim()).length;
+        const blankCount = finished.questions.length - readableCount;
         notify({
           title: keyOnly
             ? `کلید جدا روی ${faNumber(finished.questions.length)} سؤال نشست`
-            : `${faNumber(finished.questions.length)} سؤال خوانده شد`,
+            : blankCount
+              ? `${faNumber(readableCount)} سؤال خوانا شد؛ ${faNumber(blankCount)} جای خالی حفظ شد`
+              : `${faNumber(readableCount)} سؤال خوانده شد`,
           description: keyOnly
             ? "صورت، نمره و بارم تغییر نکرد؛ کلیدها را با پاسخ‌نامه مقایسه و تأیید کنید."
-            : "شمار سؤال‌های برگه را با این عدد مقایسه کنید؛ اگر کمتر است، همان برگه را تک‌صفحه بفرستید تا کل صفحه با جزئیات خوانده شود.",
+            : blankCount
+              ? "شمارهٔ جای خالی در پیش‌نویس ثابت مانده است؛ آن را از روی برگه کامل کنید و سؤال‌های بعدی جابه‌جا نشده‌اند."
+              : "شمار سؤال‌های برگه را با این عدد مقایسه کنید؛ اگر سؤالی جا افتاده، همان بخش را دوباره و واضح‌تر بخوانید.",
           variant: "success",
         });
         return;
@@ -400,7 +410,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         </article>)}
       </div> : <p className="question-source-empty">می‌توانید فقط فایل کلید را وارد کنید؛ اگر سؤال‌ها هنوز آماده نیستند، ردیف‌های شماره‌دار کلید مستقل ذخیره می‌شوند و بعداً می‌توانید آن را با سؤال‌ها تطبیق دهید.</p>}
 
-      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ کلید شماره‌دار به‌تنهایی ذخیره می‌شود." : "اگر سؤال‌ها و گزینه‌های آزمون کامل باشند، پاسخ‌ها به همان‌ها وصل می‌شوند؛ در غیر این صورت کلید مستقل ذخیره می‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
+      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ کلید شماره‌دار به‌تنهایی ذخیره می‌شود." : questionMapReady ? "سؤال‌ها و گزینه‌ها کامل‌اند؛ پاسخ‌های خوانا بر اساس شمارهٔ چاپ‌شده به همان سؤال وصل می‌شوند." : "یک یا چند ردیف سؤال یا گزینه ناقص است؛ کلید شماره‌دار مستقل ذخیره می‌شود و هیچ پاسخ حدسی به ردیف نامطمئن وصل نمی‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
       {answerKeyDraft ? <section className="answer-key-draft" aria-label="کلید مستقل ذخیره‌شده">
         <div className="answer-key-draft-heading">
           <div><strong><KeyRound size={16} />کلید مستقل ذخیره شد</strong><span>{faNumber(answerKeyDraft.answers.length)} ردیف · {answerKeyDraft.sourceNames.join("، ") || "منبع کلید"}</span></div>

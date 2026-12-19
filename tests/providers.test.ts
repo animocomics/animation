@@ -62,7 +62,7 @@ test("question import uses a separate strict schema and no-guessing instructions
   });
 });
 
-test("a multi-image import may carry an unusable transport batch forward as a visible warning", async () => {
+test("a multi-image import preserves a numbered unreadable row for blank-slot normalization", async () => {
   const invalidBatch = {
     questions: [{ number: 1, type: "unknown", prompt: "", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [] }],
     warnings: [],
@@ -73,13 +73,11 @@ test("a multi-image import may carry an unusable transport batch forward as a vi
   }, async () => {
     const input = { provider: "openai" as const, model: "gpt-4.1", apiKey: "secret-openai", prompt: "batch prompt", files: files.slice(0, 1), task: "question-import" as const };
     const tolerant = await callProvider({ ...input, allowEmptyQuestionBatch: true });
-    assert.deepEqual(tolerant.result.questions, []);
-    assert.ok(tolerant.result.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
-    await assert.rejects(
-      callProvider(input),
-      (error) => error instanceof ProviderError && error.status === 422,
-      "a single-call import remains strict when no other batch can supply questions",
-    );
+    assert.equal(tolerant.result.questions.length, 1);
+    assert.equal(tolerant.result.questions[0].number, 1);
+    assert.equal(tolerant.result.questions[0].prompt, "", "an unreadable wording stays empty for the normalizer to preserve as a slot");
+    const singleCall = await callProvider(input);
+    assert.equal(singleCall.result.questions[0].number, 1, "single-call extraction also retains the printed number");
   });
 });
 
@@ -319,7 +317,9 @@ test("a truncated import keeps the early total count and warns about questions m
     assert.equal(response.result.expectedQuestionCount, 3);
     assert.deepEqual(response.result.questions.map((item) => item.prompt), ["سؤال کامل"]);
     const draft = normalizeImportedQuestions(response.result);
-    assert.ok(draft.warnings.some((warning) => warning.includes("3 سؤال") && warning.includes("2 سؤال")));
+    assert.equal(draft.questions.length, 3, "the count and printed number gap produce blank slots");
+    assert.deepEqual(draft.questions.map((item) => [item.number, item.prompt]), [[1, "سؤال کامل"], [2, ""], [3, ""]]);
+    assert.ok(draft.warnings.some((warning) => warning.includes("3 سؤال") && warning.includes("2 جای خالی")));
   });
 });
 

@@ -3,12 +3,8 @@ import assert from "node:assert/strict";
 import { normalizeImportedQuestions, questionImportResultSchema } from "../lib/server/question-import-schema";
 
 /**
- * "دو سؤال داشت ولی یکی‌شو تشخیص داده."
- *
- * A sheet with two questions produced a one-question draft. The second question was
- * read correctly — wording, options and key — and then discarded because its printed
- * number repeated the first one (`1, 1`), which is what a slate numbered by hand
- * produces. Numbering is a label, not evidence, and the draft is renumbered anyway.
+ * Question rows are numbered from the printed sheet. A missing or unreadable question
+ * becomes a blank draft slot; later readable questions retain their original numbers.
  */
 
 function question(overrides: Partial<Record<string, unknown>> = {}) {
@@ -74,11 +70,14 @@ test("a readable question without an explicit score is kept for the teacher to s
   assert.equal(draft.questions[0].maxScore, 0, "the importer must not assume a score");
   assert.deepEqual(draft.questions[0].rubric, [], "an absent detailed rubric remains absent");
   assert.equal(draft.dropped.length, 0);
-  assert.ok(draft.warnings.some((warning) => /نمرهٔ صریح سؤال‌های 1/.test(warning) && /ویرایشگر وارد کنید/.test(warning)));
+  assert.ok(draft.warnings.some((warning) => /نمرهٔ صریح سؤال‌های 2/.test(warning) && /ویرایشگر وارد کنید/.test(warning)));
 });
 
-test("a question with no wording at all is still refused before normalisation", () => {
-  assert.throws(() => normalize([question({ number: 1, prompt: "خوانا" }), question({ number: 2, prompt: "" })]));
+test("a question with no wording keeps its printed row blank instead of being removed", () => {
+  const draft = normalize([question({ number: 1, prompt: "خوانا" }), question({ number: 2, prompt: "" })]);
+  assert.deepEqual(draft.questions.map((item) => item.number), [1, 2]);
+  assert.deepEqual(draft.questions.map((item) => item.prompt), ["خوانا", ""]);
+  assert.ok(draft.warnings.some((warning) => /جای خالی/.test(warning) && /2/.test(warning)));
 });
 
 test("a draft that is shorter than the page says so, with the real numbers", () => {
@@ -87,9 +86,21 @@ test("a draft that is shorter than the page says so, with the real numbers", () 
     warnings: [],
     expectedQuestionCount: 7,
   }));
-  assert.equal(draft.questions.length, 1);
+  assert.equal(draft.questions.length, 7, "the reported total should be represented by numbered rows");
+  assert.deepEqual(draft.questions.map((item) => item.number), [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(draft.questions[0].prompt, "سؤال اول");
+  assert.ok(draft.questions.slice(1).every((item) => item.prompt === ""), "unread questions remain blank instead of being invented");
   assert.ok(draft.warnings.some((warning) => warning.includes("۷ سؤال") || warning.includes("7 سؤال")), "the count must be named");
-  assert.ok(draft.warnings.some((warning) => warning.includes("6 سؤال")), "the gap must be named");
+  assert.ok(draft.warnings.some((warning) => warning.includes("6 جای خالی")), "the gap must be named");
+});
+
+test("a later-numbered page keeps its printed ID when the counted final row is missing", () => {
+  const draft = normalizeImportedQuestions(questionImportResultSchema.parse({
+    questions: [question({ number: 3, prompt: "سؤال سوم" })],
+    warnings: [],
+    expectedQuestionCount: 2,
+  }));
+  assert.deepEqual(draft.questions.map((item) => [item.number, item.prompt]), [[3, "سؤال سوم"], [4, ""]]);
 });
 
 test("a complete draft is not nagged", () => {

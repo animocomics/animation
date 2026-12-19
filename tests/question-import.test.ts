@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_BASE64_LENGTH } from "../lib/file-constraints";
 import { saveUserFile } from "../lib/server/file-storage";
+import { rubricScore } from "../lib/utils";
 import {
   buildQuestionImportPrompt,
   buildQuestionImportRepairPrompt,
@@ -106,7 +107,26 @@ test("one combined-document result carries question text, printed answer, explic
   assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /بارم تفصیلی/);
 });
 
-test("draft rows keep their unique printed numbers even when the UI numbering becomes sequential", () => {
+test("a three-criterion rubric totalling 0.75 matches a 0.75 question score", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [{
+      number: 1, type: "short_answer", prompt: "سؤال اعشاری", maxScore: 0.75, answer: "پاسخ",
+      options: [], acceptedAnswers: [], rubric: [
+        { label: "معیار یک", description: "", points: 0.25 },
+        { label: "معیار دو", description: "", points: 0.25 },
+        { label: "معیار سه", description: "", points: 0.25 },
+      ], complete: true, issues: [],
+    }],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.equal(draft.questions.length, 1);
+  assert.equal(draft.questions[0].maxScore, 0.75);
+  assert.equal(rubricScore(draft.questions[0]), 0.75);
+  assert.deepEqual(draft.dropped, [], "cent-precision comparison must not reject an exactly matching rubric");
+});
+
+test("printed question numbers stay fixed and a missing source number becomes a blank slot", () => {
   const imported = questionImportResultSchema.parse({
     questions: [
       { number: 1, type: "short_answer", prompt: "سؤال یک", maxScore: 1, answer: "پاسخ یک", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
@@ -115,8 +135,24 @@ test("draft rows keep their unique printed numbers even when the UI numbering be
     warnings: [],
   });
   const draft = normalizeImportedQuestions(imported);
-  assert.deepEqual(draft.questions.map((question) => question.number), [1, 2]);
-  assert.deepEqual(draft.sourceQuestionNumbers, [1, 3], "a missing source question must not shift a later answer key onto the wrong row");
+  assert.deepEqual(draft.questions.map((question) => question.number), [1, 2, 3]);
+  assert.deepEqual(draft.questions.map((question) => question.prompt), ["سؤال یک", "", "سؤال سه"]);
+  assert.equal(draft.questions[1].maxScore, 0, "a blank slot must not receive a guessed score");
+  assert.deepEqual(draft.sourceQuestionNumbers, [1, 2, 3], "the source map remains aligned with the printed numbers and blank slot");
+  assert.ok(draft.warnings.some((warning) => /سؤال‌های 2/.test(warning) && /جای خالی/.test(warning)));
+});
+
+test("a marker-only unreadable prompt becomes a blank row at its own printed number", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [
+      { number: 1, type: "short_answer", prompt: "سؤال یک", maxScore: 1, answer: "پاسخ یک", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+      { number: 2, type: "short_answer", prompt: "[ناخوانا]", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: ["متن ناخوانا"] },
+      { number: 3, type: "short_answer", prompt: "سؤال سه", maxScore: 1, answer: "پاسخ سه", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
+    ],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.deepEqual(draft.questions.map((question) => [question.number, question.prompt]), [[1, "سؤال یک"], [2, ""], [3, "سؤال سه"]]);
 });
 
 test("duplicate or unreadable printed numbers are marked un-linkable instead of guessed", () => {
@@ -153,16 +189,18 @@ test("an empty or unusable transport batch is surfaced as a warning only when ot
   assert.ok(emptyBatch.result?.warnings.some((warning) => warning.includes("دسته‌های دیگر")));
   assert.throws(() => normalizeImportedQuestions(emptyBatch.result!), QuestionImportValidationError, "an all-empty document still cannot become a draft");
 
-  const invalidBatch = salvageQuestionImport({
+  const unreadableBatch = salvageQuestionImport({
     questions: [{ number: 1, type: "unknown", prompt: "", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [] }],
     warnings: [],
   }, { allowEmptyBatch: true });
-  assert.deepEqual(invalidBatch.result?.questions, []);
-  assert.ok(invalidBatch.result?.warnings.some((warning) => warning.includes("1 ردیف نامعتبر")));
-  assert.equal(salvageQuestionImport({ questions: [{ type: "unknown" }], warnings: [] }).result, null, "single-call imports keep their strict failure behavior");
+  assert.equal(unreadableBatch.result?.questions.length, 1, "an unreadable printed row survives schema salvage");
+  const blankDraft = normalizeImportedQuestions(unreadableBatch.result!);
+  assert.deepEqual(blankDraft.questions.map((question) => [question.number, question.prompt]), [[1, ""]]);
+  assert.equal(blankDraft.dropped.length, 1, "the unreadable content is not mistaken for a usable question");
+  assert.equal(salvageQuestionImport({ questions: [{ type: "unknown" }], warnings: [] }).result, null, "rows without any trustworthy number or structure remain strict");
 });
 
-test("contradictory extraction is dropped by number and the sound questions survive", () => {
+test("contradictory extraction leaves a blank row at its printed number while sound questions survive", () => {
   const mixed = questionImportResultSchema.parse({
     questions: [
       { number: 1, type: "short_answer", prompt: "تعریف سلول", maxScore: 2, answer: "واحد ساختاری", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
@@ -172,36 +210,36 @@ test("contradictory extraction is dropped by number and the sound questions surv
     warnings: [],
   });
   const result = normalizeImportedQuestions(mixed);
-  // A rubric total that contradicts the score is still a hard drop: the numbers are
-  // contradictory and a grader cannot be built on them. An option the model marked
-  // unreadable is no longer a drop — it is kept with a note, because deleting it is
-  // how a readable question disappears from a two-question sheet.
-  assert.deepEqual(result.questions.map((question) => question.prompt), ["تعریف سلول", "گزینهٔ ناخوانا"]);
+  // A rubric total that contradicts the score remains unusable. The blank slot keeps
+  // question 3 from moving into printed row 2; a partially unreadable option is kept
+  // with a note because the rest of that question is usable.
+  assert.deepEqual(result.questions.map((question) => question.prompt), ["تعریف سلول", "", "گزینهٔ ناخوانا"]);
+  assert.deepEqual(result.questions.map((question) => question.number), [1, 2, 3]);
   assert.deepEqual(result.dropped.map((item) => item.number), [2]);
   assert.deepEqual(result.droppedSourceQuestionNumbers, [2], "keep the original printed number for a safe targeted repair");
   assert.match(result.dropped[0].reasons[0], /جمع بارم/);
   assert.ok(result.warnings.some((warning) => warning.includes("سؤال‌های 2")));
-  assert.ok(importNotesOf(result.questions[1]).some((note) => note.includes("ناخوانا")), "the unreadable option is named as a note");
+  assert.ok(importNotesOf(result.questions[2]).some((note) => note.includes("ناخوانا")), "the unreadable option is named as a note");
 });
 
-test("when nothing is usable the error names each rejected question instead of a generic sentence", () => {
+test("when nothing is usable the original printed row remains as a blank placeholder", () => {
   const nothing = questionImportResultSchema.parse({
     questions: [{ number: 4, type: "unknown", prompt: "متن مبهم", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
     warnings: [],
   });
-  assert.throws(
-    () => normalizeImportedQuestions(nothing),
-    (error) => error instanceof QuestionImportValidationError
-      && /هیچ سؤالی کامل خوانده نشد/.test(error.message)
-      && /سؤال 4/.test(error.message),
-  );
+  const draft = normalizeImportedQuestions(nothing);
+  assert.deepEqual(draft.questions.map((question) => [question.number, question.prompt]), [[4, ""]]);
+  assert.deepEqual(draft.dropped.map((item) => item.number), [4]);
+  assert.ok(draft.warnings.some((warning) => /سؤال‌های 4/.test(warning) && /جای خالی/.test(warning)));
 });
 
-test("a blank prompt never reaches a draft, even though every other field is tolerant", () => {
-  assert.throws(
-    () => questionImportResultSchema.parse({ questions: [{ number: 1, type: "short_answer", prompt: "   ", maxScore: 1, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }], warnings: [] }),
-    /صورت سؤال خالی است/,
-  );
+test("a blank prompt is accepted only as an import placeholder, never as a finished question", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [{ number: 1, type: "short_answer", prompt: "   ", maxScore: 1, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  });
+  const draft = normalizeImportedQuestions(imported);
+  assert.deepEqual(draft.questions.map((question) => [question.number, question.prompt, question.maxScore]), [[1, "", 0]]);
 });
 
 test("question import prompt carries explicit file roles and the storage limit is 100 MiB", () => {

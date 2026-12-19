@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Question, QuestionType } from "../types";
+import { round } from "../utils";
 import { createId } from "./ids";
 import { dedupeQuestions } from "./question-dedupe";
 import { glossaryPromptHint } from "./glossary";
@@ -57,11 +58,13 @@ const importedRubricSchema = z.object({
 const importedQuestionSchema = z.object({
   number: z.preprocess((value) => (typeof value === "string" ? Number(value.replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).trim()) : value), z.number().int().nonnegative().max(200)),
   type: z.enum([...questionTypes, "unknown"]),
-  // A prompt is the one thing that cannot be empty: a question with no wording is not
-  // a question, and accepting it would put a blank row in front of a teacher.
+  // An empty prompt is valid only as an import-draft placeholder for a numbered
+  // question whose wording could not be read. Normalization keeps that numbered slot
+  // blank so later questions never shift; grading still rejects it until the teacher
+  // fills it in.
   prompt: z.preprocess(
     (value) => (value === null || value === undefined ? "" : typeof value === "number" ? String(value) : value),
-    z.string().trim().min(1, "صورت سؤال خالی است").max(20000),
+    z.string().trim().max(20000),
   ),
   maxScore: importedQuestionScore,
   answer: text(20000),
@@ -196,7 +199,7 @@ export const questionImportJsonSchema = {
         properties: {
           number: { type: "integer", minimum: 0, maximum: 200 },
           type: { type: "string", enum: [...questionTypes, "unknown"] },
-          prompt: { type: "string" },
+          prompt: { type: "string", description: "متن واقعاً خوانده‌شده؛ اگر هیچ بخشی از صورت سؤال خوانا نیست، رشتهٔ خالی بگذار و همان شماره را حفظ کن تا جای خالی جابه‌جا نشود." },
           maxScore: { type: "number", minimum: 0, maximum: 1000, description: "نمرهٔ صریح چاپ‌شده؛ اگر غایب/ناخوانا است 0 بگذار (نامشخص) و در issues بگو معلم تعیین کند. هیچ نمرهٔ پیش‌فرضی نساز." },
           answer: { type: "string" },
           options: { type: "array", maxItems: 30, items: { type: "string" } },
@@ -237,7 +240,7 @@ export const QUESTION_IMPORT_BASE_INSTRUCTIONS = `تو «خوانندهٔ سؤا
 - اگر خط کسری، صورت یا مخرج خوانا نیست، هیچ ترکیبی از ارقام را حدس نزن: آن سؤال را complete=false بگذار و در issues بنویس «کسر ناخوانا». یک کسر اشتباه بدتر از یک کسر ناخوانده است، چون در تصحیح به‌عنوان کلید معتبر به کار می‌رود.
 - یک برگه ممکن است به چند «بخش» بریده شده باشد (در نام فایل: «بخش ۲ از ۱۵»). برش بین خطوط است، نه وسط کلمه، و هر بخش معمولاً یک خط از بخش بعدی را هم نشان می‌دهد. این بخش‌ها یک برگهٔ پیوسته‌اند، نه چند برگهٔ جدا: بخش‌ها را به‌ترتیب بخوان، سؤال‌هایی که در دو بخش مجاور تکرار شده‌اند را فقط یک بار بیاور، و بخش‌های هم‌پوشان را سؤال تازه حساب نکن. اگر سؤالی در مرز دو بخش نصفه است، نسخهٔ کامل‌ترش را از بخش مجاور بردار.
 - نخستین فیلد شیء JSON باید expectedQuestionCount باشد؛ آن را پیش از questions بنویس تا اگر خروجی نیمه‌کاره شد، شمار کل سؤال‌ها حفظ شود. اگر همهٔ صفحه‌های مربوط در همین فراخوانی حاضرند، تعداد کل سؤال‌های دیده‌شده روی همان برگه‌ها را بنویس — حتی آن‌هایی که ناخوانا بودند یا complete=false آمدند. اگر پیام صریحاً می‌گوید این فقط بخشی از تصاویر است، مقدار null بگذار؛ تعداد کل از یک دستهٔ ناقص قابل تشخیص نیست.
-- هیچ سؤالی را جا نینداز. اگر برگه شماره‌های ۱ تا ۵ دارد، خروجی باید هر پنج سؤال را داشته باشد؛ اگر یکی خوانا نیست، همان را با نوع unknown یا complete=false و issues بیاور تا معلم ببیند، نه اینکه حذفش کنی. سؤالِ حذف‌شده از سؤالِ ناخوانا بدتر است، چون هیچ‌کس نمی‌فهمد گم شده است.
+- هیچ سؤالی را جا نینداز و شمارهٔ چاپ‌شدهٔ هر سؤال را دقیقاً نگه دار. اگر برگه شماره‌های ۱ تا ۵ دارد، خروجی باید هر پنج شماره را داشته باشد؛ اگر متن یک سؤال اصلاً خوانا نیست، همان number را با prompt خالی، type=unknown، complete=false و توضیح issues برگردان. متن بعدی را به شمارهٔ قبلی نچسبان و برای سؤال ناخوانا متن یا پاسخ نساز؛ برنامه جای خالی همان شماره را نگه می‌دارد تا سؤال‌های بعدی جابه‌جا نشوند.
 - اگر شمارهٔ سؤال روی برگه تکراری یا ناخوانا بود، همان ترتیب محل سؤال در صفحه را به‌عنوان number بنویس و در issues بگو شماره خوانا نبود؛ به‌خاطر شماره، سؤال را حذف نکن.
 - برای شکل و نمودار فقط نوع diagram را هنگامی انتخاب کن که ساختار روشن باشد؛ جزئیات ناخوانای شکل را با توصیف احتمالی جایگزین نکن و complete=false بگذار.
 - سؤال و کلید را فقط با شمارهٔ صریح و تطبیق روشن به هم وصل کن. اگر تطبیق روشن نیست، complete=false بگذار و در issues بنویس؛ پاسخ احتمالی انتخاب نکن.
@@ -276,9 +279,9 @@ function hasUnreadableMarker(value: string): boolean {
  * `complete=false`, so one blurred line cost the teacher the whole sheet and prompted
  * a resend (and a second bill for the same page images). A readable question is now
  * retained even when its score or answer key is missing: the unknown stays unknown
- * and the teacher gets a clear note. Unreadable wording/type/options or a malformed
- * or contradictory printed rubric can still make a row unusable. A missing detailed
- * rubric is normal and remains an empty list; the importer never makes one.
+ * and the teacher gets a clear note. If wording/type/options or a contradictory rubric
+ * make a row unusable, its printed-number slot is kept blank rather than shifting later
+ * questions. A missing detailed rubric is normal and remains empty; none is invented.
  */
 export function normalizeImportedQuestions(result: QuestionImportResult):
   { questions: Question[]; warnings: string[]; dropped: Array<{ number: number; reasons: string[] }>; droppedSourceQuestionNumbers: number[]; sourceQuestionNumbers: Array<number | null>; deduplicatedQuestionNumbers: number[] } {
@@ -286,49 +289,98 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
   const dropped: Array<{ number: number; reasons: string[] }> = [];
   const droppedSourceQuestionNumbers: number[] = [];
   const missingKeys: number[] = [];
-  const sorted = [...result.questions].sort((left, right) => left.number - right.number);
+  const missingScoreNumbers: number[] = [];
 
-  type Kept = { draft: QuestionImportResult["questions"][number]; questions: string[]; rubric: Array<{ label: string; description: string; points: number }> };
-  const kept: Kept[] = [];
-  const duplicateNumbers: number[] = [];
+  type SourceQuestion = {
+    draft: QuestionImportResult["questions"][number];
+    originalIndex: number;
+    displayNumber: number;
+    sourceQuestionNumber: number | null;
+  };
+  const sourceQuestions: SourceQuestion[] = result.questions.map((draft, originalIndex) => ({
+    draft,
+    originalIndex,
+    displayNumber: draft.number,
+    sourceQuestionNumber: draft.number > 0 ? draft.number : null,
+  }));
 
   // Two questions must never collapse into one because of how they were numbered.
-  //
-  // The operator photographed a sheet with two questions and got a draft with one.
-  // The cause was here: a repeated or missing number (`1, 1` — which is what a slate
-  // that labels both rows "1)" produces) was treated as a reason to throw the second
-  // question away. Its wording, its options and its key had all been read; only the
-  // label the model transcribed was wrong. Numbering is a label, and the app
-  // renumbers every draft sequentially anyway, so the second question keeps its
-  // position and says which number was ambiguous instead of vanishing.
-  const seenNumbers = new Set<number>();
-  for (const question of sorted) {
-    if (question.number && seenNumbers.has(question.number)) duplicateNumbers.push(question.number);
-    if (question.number) seenNumbers.add(question.number);
+  // Keep every repeated label visible, but do not claim that a separate answer key can
+  // safely map a duplicate number to either row.
+  const numberCounts = new Map<number, number>();
+  for (const { draft } of sourceQuestions) {
+    if (draft.number > 0) numberCounts.set(draft.number, (numberCounts.get(draft.number) ?? 0) + 1);
+  }
+  const duplicateNumbers = [...numberCounts.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([number]) => number);
+  for (const source of sourceQuestions) {
+    if (source.draft.number > 0 && numberCounts.get(source.draft.number) === 1) {
+      source.sourceQuestionNumber = source.draft.number;
+    } else {
+      source.sourceQuestionNumber = null;
+    }
   }
 
-  for (const [index, question] of sorted.entries()) {
-    const number = question.number || index + 1;
-    const label = `سؤال ${number}`;
+  // A row whose printed number could not be read still deserves its own position.
+  // Use an unoccupied number between its neighbours when possible; otherwise put it
+  // after the known range. Its source mapping remains null, since the label is inferred.
+  const usedNumbers = new Set(sourceQuestions.filter((source) => source.draft.number > 0).map((source) => source.draft.number));
+  for (const source of sourceQuestions.filter((item) => item.draft.number === 0)) {
+    const previousNumber = [...sourceQuestions.slice(0, source.originalIndex)]
+      .reverse()
+      .find((item) => item.draft.number > 0)?.draft.number;
+    const nextNumber = sourceQuestions.slice(source.originalIndex + 1).find((item) => item.draft.number > 0)?.draft.number;
+    const hasForwardGap = nextNumber !== undefined && nextNumber > (previousNumber ?? 0) + 1;
+    let displayNumber = previousNumber === undefined ? 1 : previousNumber + 1;
+    if (hasForwardGap) {
+      while (displayNumber < nextNumber! && usedNumbers.has(displayNumber)) displayNumber += 1;
+    }
+    if (!hasForwardGap || displayNumber >= nextNumber!) {
+      if (hasForwardGap) displayNumber = Math.max(0, ...usedNumbers) + 1;
+      while (usedNumbers.has(displayNumber)) displayNumber += 1;
+    }
+    if (displayNumber > 200) {
+      displayNumber = Array.from({ length: 200 }, (_, index) => index + 1).find((number) => !usedNumbers.has(number)) ?? 200;
+    }
+    source.displayNumber = displayNumber;
+    usedNumbers.add(displayNumber);
+  }
+  const sorted = [...sourceQuestions].sort((left, right) =>
+    left.displayNumber - right.displayNumber || left.originalIndex - right.originalIndex,
+  );
+
+  type Kept = {
+    draft: QuestionImportResult["questions"][number];
+    questions: string[];
+    rubric: Array<{ label: string; description: string; points: number }>;
+    displayNumber: number;
+    sourceQuestionNumber: number | null;
+    originalIndex: number;
+  };
+  const kept: Kept[] = [];
+  const droppedSlots: Array<{ number: number; sourceQuestionNumber: number | null; originalIndex: number }> = [];
+
+  for (const source of sorted) {
+    const { draft: question, displayNumber, sourceQuestionNumber, originalIndex } = source;
+    const label = `سؤال ${displayNumber}`;
     const reasons: string[] = [];
     const notes: string[] = [];
 
-    // A missing number is not a reason to drop a question either: a question with
-    // readable wording and a readable key is worth having whatever its label says.
-    if (!question.number) notes.push("شمارهٔ این سؤال روی برگه خوانده نشد؛ شمارهٔ نمایشی به‌ترتیب تعیین شد");
-    else if (duplicateNumbers.includes(question.number)) notes.push(`شمارهٔ ${question.number} در برگه تکراری بود؛ ترتیب نمایش بر اساس محل سؤال در برگه تعیین شد — شماره را با برگهٔ اصلی مقایسه کنید`);
-    if (!question.prompt.trim()) reasons.push("صورت سؤال خوانده نشده است");
+    if (question.number === 0) {
+      notes.push(`شمارهٔ چاپی این سؤال خوانده نشد؛ برای حفظ ترتیب، فعلاً در جایگاه ${displayNumber} قرار گرفت و شمارهٔ کلید آن قابل‌اتصال خودکار نیست`);
+    } else if (duplicateNumbers.includes(question.number)) {
+      notes.push(`شمارهٔ چاپی ${question.number} تکراری است؛ هر دو ردیف حفظ شده‌اند و کلید جداگانه به این شماره خودکار وصل نمی‌شود`);
+    }
+    if (!question.prompt.trim() || isUnreadableOnly(question.prompt)) reasons.push("صورت سؤال خوانده نشده است");
     if (question.type === "unknown") reasons.push("نوع سؤال از روی برگه روشن نیست");
     if (["multiple_choice", "multiple_response", "true_false"].includes(question.type) && question.options.filter((option) => option.trim()).length < 2) {
       reasons.push("کمتر از دو گزینهٔ خوانا دارد");
     }
     // A phrase like "ناخوانا" is the model being honest about one word — usually the last
-  // line of a sheet or a smudged digit — not a reason to delete a whole question whose
-  // wording, options and key were all read. The question is kept and the phrase becomes
-  // a visible note for the teacher ("this line needs a look"), which is what the model
-  // was asking for in the first place. Dropping it is what makes a two-question sheet
-  // arrive as one question.
-  const extractedText = [question.prompt, question.answer, ...question.options, ...question.acceptedAnswers, ...question.rubric.flatMap((criterion) => [criterion.label, criterion.description])];
+    // line of a sheet or a smudged digit — not a reason to delete a whole question whose
+    // wording, options and key were all read. Keep partial text with a visible note.
+    const extractedText = [question.prompt, question.answer, ...question.options, ...question.acceptedAnswers, ...question.rubric.flatMap((criterion) => [criterion.label, criterion.description])];
     const unreadableField = extractedText.find(hasUnreadableMarker);
     if (unreadableField) notes.push(`بخشی از این سؤال در برگه ناخوانا بود («${unreadableField.trim().slice(0, 80)}»)؛ همان بخش را با برگهٔ اصلی مقابله کنید`);
 
@@ -336,43 +388,38 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
     // guessed, but an empty key on a sheet that was read fine is a gap to fill in by
     // hand, not a reason to throw the question (and the billed pages) away.
     if (!question.answer.trim()) {
-      // On a test item the key is one of the options, so an empty answer is the exact
-      // symptom of a key that was never read — the operator reported this as "it did
-      // not read the answer in the middle of a test question". Keep the question (its
-      // wording and options are worth having) but say plainly that the key is missing
-      // instead of handing back a blank row that looks finished.
       const isTest = ["multiple_choice", "multiple_response", "true_false"].includes(question.type);
-      // A missing key is never a reason to discard the question. Its wording, options
-      // and score were read; only the answer is absent, and a teacher can fill that in
-      // in seconds. Throwing the question away is what made a partly-read sheet look
-      // like a total failure — and pushed the operator to re-send and pay again.
       notes.push(isTest
         ? "کلید این سؤال تستی خوانده نشد؛ گزینهٔ درست را خودتان علامت بزنید یا عکس واضح‌تری از همان سؤال بفرستید"
         : "پاسخ مرجع خوانده نشد و باید دستی نوشته شود");
-      missingKeys.push(number);
+      missingKeys.push(displayNumber);
     }
 
     const rubric = question.rubric;
     if (rubric.length) {
       const badCriterion = rubric.find((criterion) => !criterion.label.trim() || criterion.points < 0);
-      const rubricScore = rubric.reduce((sum, criterion) => sum + criterion.points, 0);
+      const rubricTotal = round(rubric.reduce((sum, criterion) => sum + criterion.points, 0), 2);
+      const questionScore = round(question.maxScore, 2);
       if (badCriterion) reasons.push("یکی از معیارهای بارم کامل نیست");
-      // A zero score means the printed score was absent or unreadable, not that it
-      // contradicts the rubric. Keep the real rubric (if any) for teacher review.
-      else if (question.maxScore > 0 && Math.abs(rubricScore - question.maxScore) > 0.001) reasons.push(`جمع بارم (${rubricScore}) با نمرهٔ سؤال (${question.maxScore}) برابر نیست`);
+      // Compare at cent precision so values such as 0.25 + 0.25 + 0.25 remain 0.75;
+      // binary floating-point noise must never turn a correct rubric into a rejection.
+      else if (question.maxScore > 0 && Math.abs(rubricTotal - questionScore) > 0.001) reasons.push(`جمع بارم (${rubricTotal}) با نمرهٔ سؤال (${questionScore}) برابر نیست`);
     }
 
     if (reasons.length) {
-      dropped.push({ number, reasons });
+      dropped.push({ number: displayNumber, reasons });
+      droppedSlots.push({ number: displayNumber, sourceQuestionNumber, originalIndex });
       if (question.number > 0) droppedSourceQuestionNumbers.push(question.number);
       continue;
     }
+    if (question.maxScore <= 0) missingScoreNumbers.push(displayNumber);
     if (!question.complete) notes.push(...question.issues.map((issue) => issue.trim()).filter(Boolean));
-    kept.push({ draft: question, questions: notes, rubric });
+    kept.push({ draft: question, questions: notes, rubric, displayNumber, sourceQuestionNumber, originalIndex });
   }
 
   // Overlapping bands return the same question twice; collapse those before anything
-  // else looks at the list, so a seven-question sheet cannot arrive as nine rows.
+  // else looks at the list. A duplicate reading does not create a blank slot: its
+  // printed number was present in the source, even though only one copy is kept.
   const deduped = dedupeQuestions(kept.map((item) => ({ ...item, prompt: item.draft.prompt, answer: item.draft.answer })));
   const deduplicatedQuestionNumbers = [...new Set(
     deduped.groups.flatMap((group) => group.dropped.map((item) => item.draft.number).filter((number) => number > 0)),
@@ -384,73 +431,143 @@ export function normalizeImportedQuestions(result: QuestionImportResult):
     warnings.push(`${deduped.groups.length} سؤال در دو بخش مجاورِ هم‌پوشان یک بار خوانده شده بود (${removed} تکرار) و فقط یک بار آورده شد؛ نسخه‌ای که کلید داشت نگه داشته شد.`);
   }
 
-  if (!kept.length) {
+  const hasExpectedSlots = typeof result.expectedQuestionCount === "number" && result.expectedQuestionCount > 0;
+  if (!sorted.length && !hasExpectedSlots) {
     throw new QuestionImportValidationError([
-      dropped.length
-        ? `هیچ سؤالی کامل خوانده نشد؛ ${dropped.length} سؤال رد شد: ${dropped.slice(0, 6).map((item) => `سؤال ${item.number} (${item.reasons[0]})`).join("، ")}${dropped.length > 6 ? " و بقیه" : ""}. برگهٔ واضح‌تر یا برش نزدیک‌تر بفرستید.`
-        : "هیچ سؤال خوانایی در برگه پیدا نشد.",
+      "هیچ سؤال خوانایی در برگه پیدا نشد.",
       ...warnings.map((warning) => `هشدار مدل: ${warning}`),
     ].slice(0, 12));
   }
 
-  const missingScoreNumbers = kept.flatMap((item, index) => item.draft.maxScore > 0 ? [] : [index + 1]);
+  const placeholderRows: Array<{ question: Question & { importNotes?: string[] }; sourceQuestionNumber: number | null; originalIndex: number }> = [];
+  const addBlankSlot = (number: number, sourceQuestionNumber: number | null, originalIndex: number) => {
+    const question: Question & { importNotes?: string[] } = {
+      id: createId("question"),
+      number,
+      type: "short_answer",
+      prompt: "",
+      maxScore: 0,
+      answer: "",
+      options: [],
+      acceptedAnswers: [],
+      partialCredit: true,
+      errorCarriedForward: false,
+      rubric: [],
+      importNotes: [`صورت سؤال شمارهٔ ${number} خوانده نشد؛ جای خالی همین شماره حفظ شده است. متن، پاسخ و نمره را از روی برگه وارد کنید؛ هیچ موردی حدس زده نشده است.`],
+    };
+    placeholderRows.push({ question, sourceQuestionNumber, originalIndex });
+  };
 
-  // The count the model reported is the only outward check that a question was not
-  // silently skipped. It is a warning, never a failure: a draft that is merely short is
-  // still far more useful than no draft, and the teacher can see exactly which sheet
-  // row to re-send.
+  // A dropped but numbered row gets a blank at its own printed number. It is not
+  // removed from the teacher's view and it cannot shift the next question upward.
+  for (const slot of droppedSlots) addBlankSlot(slot.number, slot.sourceQuestionNumber, slot.originalIndex);
+
+  // Fill only holes bounded by observed printed numbers unless the model also gave a
+  // whole-document count. This avoids inventing earlier questions when a teacher only
+  // uploaded a later page, while still keeping an obvious 1, 3 gap as blank question 2.
+  const observedNumbers = new Set(sorted.map((source) => source.displayNumber));
+  const allObserved = [...observedNumbers].sort((left, right) => left - right);
+  if (allObserved.length) {
+    const lower = result.expectedQuestionCount && result.expectedQuestionCount >= allObserved[allObserved.length - 1]
+      ? 1
+      : allObserved[0];
+    for (let number = lower; number <= allObserved[allObserved.length - 1]; number += 1) {
+      if (observedNumbers.has(number)) continue;
+      addBlankSlot(number, number, Number.MAX_SAFE_INTEGER - number);
+    }
+  }
+
+  // When the reader supplies a whole-document count, also fill the missing numbered
+  // slots. If the known range begins at 1, missing numbers are filled inside that range;
+  // if this is a later-numbered page, missing rows are placed after its last printed ID.
+  // The row-count guard prevents duplicate labels from creating extra questions.
   const expected = result.expectedQuestionCount;
-  if (typeof expected === "number" && expected > 0 && expected > kept.length) {
-    const missing = expected - kept.length;
-    warnings.push(`مدل ${expected} سؤال روی برگه شمرد ولی ${kept.length} سؤال برگرداند؛ ${missing} سؤال در پیش‌نویس نیست. آن سؤال‌ها را دستی اضافه کنید یا فقط همان بخش از برگه را جداگانه بفرستید.`);
+  const maxObservedNumber = allObserved.length ? allObserved[allObserved.length - 1] : 0;
+  let draftRowCount = kept.length + placeholderRows.length;
+  if (typeof expected === "number" && expected > draftRowCount) {
+    const occupiedNumbers = new Set([
+      ...observedNumbers,
+      ...placeholderRows.map((slot) => slot.question.number),
+    ]);
+    if (expected >= maxObservedNumber) {
+      for (let number = 1; number <= expected && draftRowCount < expected; number += 1) {
+        if (occupiedNumbers.has(number)) continue;
+        addBlankSlot(number, number, Number.MAX_SAFE_INTEGER - number);
+        occupiedNumbers.add(number);
+        draftRowCount += 1;
+      }
+    } else {
+      for (let number = maxObservedNumber + 1; number <= 200 && draftRowCount < expected; number += 1) {
+        if (occupiedNumbers.has(number)) continue;
+        addBlankSlot(number, number, Number.MAX_SAFE_INTEGER - number);
+        occupiedNumbers.add(number);
+        draftRowCount += 1;
+      }
+    }
+  }
+
+  if (typeof expected === "number" && expected > result.questions.length) {
+    const missing = expected - result.questions.length;
+    warnings.push(`مدل ${expected} سؤال روی برگه شمرد ولی ${result.questions.length} ردیف برگرداند؛ ${missing} جای خالی مطابق شماره‌ها در پیش‌نویس حفظ شد. هیچ صورت، پاسخ یا نمره‌ای برای آن‌ها حدس زده نشده است.`);
   }
 
   if (duplicateNumbers.length) {
-    warnings.push(`شمارهٔ ${[...new Set(duplicateNumbers)].join("، ")} در برگه بیش از یک بار آمده بود؛ سؤال‌ها دور ریخته نشدند و به‌ترتیب محلشان شماره‌گذاری شدند. شماره‌ها را یک بار با برگهٔ اصلی مقایسه کنید.`);
+    warnings.push(`شمارهٔ ${duplicateNumbers.join("، ")} در برگه بیش از یک بار آمده بود؛ همهٔ ردیف‌ها حفظ شدند اما به‌دلیل شمارهٔ تکراری، کلید جداگانه به هیچ‌کدام خودکار وصل نمی‌شود. شماره‌ها را با برگهٔ اصلی مقایسه کنید.`);
   }
   if (missingKeys.length) {
-    warnings.push(`کلید سؤال‌های ${missingKeys.join("، ")} در برگه خوانده نشد؛ پیش‌نویس ساخته شد ولی باید پاسخ مرجع (یا گزینهٔ درست در تستی) را دستی مشخص کنید.`);
+    warnings.push(`کلید سؤال‌های ${[...new Set(missingKeys)].join("، ")} در برگه خوانده نشد؛ پیش‌نویس ساخته شد ولی باید پاسخ مرجع (یا گزینهٔ درست در تستی) را دستی مشخص کنید.`);
   }
   if (missingScoreNumbers.length) {
-    warnings.push(`نمرهٔ صریح سؤال‌های ${missingScoreNumbers.join("، ")} در برگه مشخص نبود؛ خود سؤال‌ها با نمرهٔ نامشخص در پیش‌نویس نگه داشته شدند و هیچ نمره‌ای حدس زده نشده است. اگر هنوز تعیین نکرده‌اید، نمرهٔ هرکدام را در ویرایشگر وارد کنید.`);
+    warnings.push(`نمرهٔ صریح سؤال‌های ${[...new Set(missingScoreNumbers)].join("، ")} در برگه مشخص نبود؛ خود سؤال‌ها با نمرهٔ نامشخص در پیش‌نویس نگه داشته شدند و هیچ نمره‌ای حدس زده نشده است. اگر هنوز تعیین نکرده‌اید، نمرهٔ هرکدام را در ویرایشگر وارد کنید.`);
   }
   if (dropped.length) {
-    warnings.push(`سؤال‌های ${dropped.map((item) => item.number).join("، ")} خوانا نبودند و در پیش‌نویس نیامدند؛ آن‌ها را دستی وارد یا فقط همان برگه را دوباره بخوانید.`);
+    warnings.push(`سؤال‌های ${[...new Set(dropped.map((item) => item.number))].join("، ")} خوانا یا سازگار نبودند؛ جای خالی همان شماره‌ها در پیش‌نویس حفظ شد تا سؤال‌های بعدی جابه‌جا نشوند. متن و نمره را از روی برگهٔ اصلی وارد کنید.`);
   }
-  const sourceNumbers = sorted.filter((question) => kept.some((item) => item.draft === question)).map((question) => question.number);
-  if (sourceNumbers.some((number) => number !== 0) && sourceNumbers.some((number, index) => number !== index + 1)) {
-    warnings.push("شمارهٔ سؤال‌ها برای نمایش متوالی شد؛ متن و کلید هر سؤال تغییر نکرده است.");
+  const blankNumbers = [...new Set(placeholderRows.map((slot) => slot.question.number))].sort((left, right) => left - right);
+  if (blankNumbers.length && !dropped.length) {
+    warnings.push(`متن کامل سؤال‌های ${blankNumbers.join("، ")} خوانده نشد؛ جای خالی هر شماره در پیش‌نویس حفظ شد تا سؤال‌های بعدی جابه‌جا نشوند.`);
   }
 
   const finalWarnings = [...new Set(warnings)].slice(0, 30);
-  const sourceQuestionNumbers = kept.map(({ draft }) =>
-    draft.number > 0 && !duplicateNumbers.includes(draft.number) ? draft.number : null,
-  );
+  const finalRows = [
+    ...kept.map((item) => ({
+      question: (() => {
+        const type = item.draft.type as QuestionType;
+        const question: Question & { importNotes?: string[] } = {
+          id: createId("question"),
+          number: item.displayNumber,
+          type,
+          prompt: item.draft.prompt.trim(),
+          maxScore: item.draft.maxScore,
+          answer: item.draft.answer.trim(),
+          options: item.draft.options.map((option) => option.trim()).filter(Boolean),
+          acceptedAnswers: item.draft.acceptedAnswers.map((answer) => answer.trim()).filter(Boolean),
+          partialCredit: !["multiple_choice", "true_false", "fill_blank"].includes(type),
+          errorCarriedForward: type === "math",
+          rubric: item.rubric.map((criterion) => ({ id: createId("rubric"), label: criterion.label.trim(), description: criterion.description.trim(), points: criterion.points })),
+        };
+        if (item.questions.length) question.importNotes = item.questions;
+        return question;
+      })(),
+      sourceQuestionNumber: item.sourceQuestionNumber,
+      originalIndex: item.originalIndex,
+    })),
+    ...placeholderRows,
+  ].sort((left, right) => left.question.number - right.question.number || left.originalIndex - right.originalIndex);
+
   return {
     warnings: finalWarnings,
     dropped,
     droppedSourceQuestionNumbers: [...new Set(droppedSourceQuestionNumbers)],
-    sourceQuestionNumbers,
+    sourceQuestionNumbers: finalRows.map((row) => row.sourceQuestionNumber),
     deduplicatedQuestionNumbers,
-    questions: kept.map((item, index) => {
-      const type = item.draft.type as QuestionType;
-      const question: Question & { importNotes?: string[] } = {
-        id: createId("question"),
-        number: index + 1,
-        type,
-        prompt: item.draft.prompt.trim(),
-        maxScore: item.draft.maxScore,
-        answer: item.draft.answer.trim(),
-        options: item.draft.options.map((option) => option.trim()).filter(Boolean),
-        acceptedAnswers: item.draft.acceptedAnswers.map((answer) => answer.trim()).filter(Boolean),
-        partialCredit: !["multiple_choice", "true_false", "fill_blank"].includes(type),
-        errorCarriedForward: type === "math",
-        rubric: item.rubric.map((criterion) => ({ id: createId("rubric"), label: criterion.label.trim(), description: criterion.description.trim(), points: criterion.points })),
-      };
-      if (item.questions.length) question.importNotes = item.questions;
-      return question;
-    }),
+    questions: finalRows.map((row) => row.question),
   };
+}
+
+function isUnreadableOnly(value: string): boolean {
+  const text = value.trim().replace(/^[\s\[\]({«»"'`]+|[\s\[\])}«»"'`.,،؛;!?؟]+$/g, "");
+  return /^(?:ناخوانا|نامشخص|unreadable|illegible|unclear|صورت\s*سؤال\s*ناخوانا|سؤال\s*ناخوانا|متن\s*ناخوانا)$/i.test(text);
 }
 
 /**
@@ -464,7 +581,7 @@ export function importNotesOf(question: Question): string[] {
 }
 
 export function buildQuestionImportPrompt(manifest: string): string {
-  return `همهٔ صفحه‌های پیوست، یک سند آزمون هستند. آن‌ها را یک‌جا و به‌ترتیب بخوان و در یک خروجی، صورت و گزینه‌های هر سؤال، پاسخ مرجعِ واقعاً دیده‌شده، نمرهٔ صریح و بارم تفصیلیِ واقعاً چاپ‌شده را ثبت کن.\n\nفهرست فایل‌ها و نقش مشخص‌شده توسط معلم:\n${manifest}\n\nفایل‌های «سؤال و کلید با هم» هر دو بخش را دارند. در فایل‌های «فقط سؤال» پاسخ مرجع نساز و در فایل‌های «فقط کلید» سؤال تازه نساز؛ تطبیق فقط با شماره و مدرک روشن انجام شود. در فهرست، file شمارهٔ پیوست نهایی و sourceFile شمارهٔ برگهٔ اصلی است؛ صفحات تبدیل‌شدهٔ یک PDF نقش همان sourceFile را دارند.\n\nاگر صفحه‌ای ناخوانا یا تطبیق سؤال و کلید مبهم است، همان سؤال را complete=false و دارای issues کن؛ هیچ پاسخ، نمره یا معیار احتمالی نساز. خروجی نهایی باید فقط JSON Schema داده‌شده باشد.`;
+  return `همهٔ صفحه‌های پیوست، یک سند آزمون هستند. آن‌ها را یک‌جا و به‌ترتیب بخوان و در یک خروجی، صورت و گزینه‌های هر سؤال، پاسخ مرجعِ واقعاً دیده‌شده، نمرهٔ صریح و بارم تفصیلیِ واقعاً چاپ‌شده را ثبت کن.\n\nفهرست فایل‌ها و نقش مشخص‌شده توسط معلم:\n${manifest}\n\nفایل‌های «سؤال و کلید با هم» هر دو بخش را دارند. در فایل‌های «فقط سؤال» پاسخ مرجع نساز و در فایل‌های «فقط کلید» سؤال تازه نساز؛ تطبیق فقط با شماره و مدرک روشن انجام شود. در فهرست، file شمارهٔ پیوست نهایی و sourceFile شمارهٔ برگهٔ اصلی است؛ صفحات تبدیل‌شدهٔ یک PDF نقش همان sourceFile را دارند.\n\nاگر صفحه‌ای ناخوانا یا تطبیق سؤال و کلید مبهم است، همان سؤال را با شمارهٔ چاپ‌شده و complete=false و دارای issues نگه دار؛ اگر هیچ بخشی از صورت سؤال خوانا نیست prompt را رشتهٔ خالی بگذار تا جای همان شماره حفظ شود. هیچ پاسخ، نمره یا معیار احتمالی نساز. خروجی نهایی باید فقط JSON Schema داده‌شده باشد.`;
 }
 
 /** A bounded continuation prompt for question numbers omitted by a truncated whole-document read. */
@@ -474,5 +591,5 @@ export function buildQuestionImportRepairPrompt(
   questionNumbers: number[],
 ): string {
   const numbers = [...new Set(questionNumbers)].sort((left, right) => left - right);
-  return `${buildQuestionImportPrompt(manifest)}\n\nاین تماس، بازیابی هدفمند پس از ناقص‌ماندن JSON قبلی است و همهٔ صفحه‌های سند همچنان پیوست‌اند. دستور ویژهٔ این تماس بر درخواست «همهٔ سؤال‌ها» در بالا اولویت دارد: فقط سؤال‌هایی را برگردان که شمارهٔ چاپ‌شده‌شان دقیقاً یکی از این شماره‌هاست: ${numbers.join("، ")}؛ هیچ شمارهٔ دیگری را تکرار نکن. اگر شماره‌ای از این فهرست در تصویرها واقعاً وجود دارد اما خوانا نیست، همان سؤال را با همان number، complete=false و توضیح issue برگردان؛ اگر شواهدش در صفحه‌ها نیست، چیزی نساز. مقدار expectedQuestionCount باید ${expectedQuestionCount} بماند، چون کل صفحه‌های سند حاضرند. سؤال‌های هر شماره را کوتاه و وفادار به برگه ثبت کن و فقط JSON مطابق Schema برگردان.`;
+  return `${buildQuestionImportPrompt(manifest)}\n\nاین تماس، بازیابی هدفمند پس از ناقص‌ماندن JSON قبلی است و همهٔ صفحه‌های سند همچنان پیوست‌اند. دستور ویژهٔ این تماس بر درخواست «همهٔ سؤال‌ها» در بالا اولویت دارد: فقط سؤال‌هایی را برگردان که شمارهٔ چاپ‌شده‌شان دقیقاً یکی از این شماره‌هاست: ${numbers.join("، ")}؛ هیچ شمارهٔ دیگری را تکرار نکن. اگر شماره‌ای از این فهرست در تصویرها واقعاً وجود دارد اما صورتش هیچ بخش خوانایی ندارد، همان number را با prompt خالی، type=unknown، complete=false و توضیح issue برگردان؛ اگر فقط بخشی خوانا است، همان بخش را وفادارانه بنویس و ابهام را در issues ثبت کن. اگر شواهد آن شماره در صفحه‌ها نیست، چیزی نساز. مقدار expectedQuestionCount باید ${expectedQuestionCount} بماند، چون کل صفحه‌های سند حاضرند. سؤال‌های هر شماره را کوتاه و وفادار به برگه ثبت کن و فقط JSON مطابق Schema برگردان.`;
 }

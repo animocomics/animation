@@ -16,7 +16,7 @@ export function round(value: number, digits = 1): number {
   return Math.round((value + Number.EPSILON) * factor) / factor;
 }
 
-export function faNumber(value: number | string, maximumFractionDigits = 1): string {
+export function faNumber(value: number | string, maximumFractionDigits = 2): string {
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric)) return "—";
   return new Intl.NumberFormat("fa-IR", { maximumFractionDigits }).format(numeric);
@@ -51,12 +51,12 @@ export function faDate(value: string | Date, options?: Intl.DateTimeFormatOption
 }
 
 export function totalExamScore(exam: Pick<Exam, "questions">): number {
-  return round(exam.questions.reduce((sum, question) => sum + Number(question.maxScore || 0), 0));
+  return round(exam.questions.reduce((sum, question) => sum + Number(question.maxScore || 0), 0), 2);
 }
 
 export function rubricScore(question: Question): number {
-  if (!question.rubric.length) return question.maxScore;
-  return round(question.rubric.reduce((sum, criterion) => sum + Number(criterion.points || 0), 0));
+  if (!question.rubric.length) return round(Number(question.maxScore || 0), 2);
+  return round(question.rubric.reduce((sum, criterion) => sum + Number(criterion.points || 0), 0), 2);
 }
 
 export function average(values: number[]): number {

@@ -239,6 +239,11 @@ export function GradingWizard() {
         notify({ title: "تأیید سؤال و کلید لازم است", description: "پیش‌نویس را با برگهٔ اصلی مقایسه کنید و دکمهٔ «تأیید سؤال‌ها و کلید» را بزنید.", variant: "error" });
         return false;
       }
+      const missingPrompt = draft.questions.find((question) => !question.prompt.trim());
+      if (missingPrompt) {
+        notify({ title: `صورت سؤال ${faNumber(missingPrompt.number)} خوانده نشده`, description: "جای خالی همان شماره حفظ شده است؛ متن سؤال را از روی برگه وارد کنید تا شماره‌های بعدی جابه‌جا نشوند.", variant: "error" });
+        return false;
+      }
       const missingScore = draft.questions.find((question) => !(question.maxScore > 0));
       if (missingScore) {
         notify({ title: `نمرهٔ سؤال ${faNumber(missingScore.number)} تعیین نشده`, description: "سؤال در پیش‌نویس حفظ شده است؛ نمرهٔ صریح آن را در ویرایشگر وارد کنید تا بتوانید آزمون را تأیید کنید.", variant: "error" });
@@ -548,9 +553,9 @@ export function GradingWizard() {
 
         {step === 2 && <section className="card questions-wizard-card">
           <div className="wizard-section-heading questions-heading"><span className="section-heading-icon"><ListChecks size={21} /></span><div><h3>سؤال‌ها، کلید و بارم تفصیلی</h3><p>سؤال و کلید را دستی وارد کنید یا از برگه بخوانید؛ خروجی پیش‌نویس قابل ویرایش است. بارم تفصیلی اختیاری است و اگر در برگه نیامده، خالی بماند.</p></div><div className="questions-total-chip"><span>جمع نمره‌های تعیین‌شده</span><strong>{faNumber(totalExamScore(draft))}</strong></div></div>
-          <QuestionSourceImporter examId={draft.id} sources={draft.questionSources ?? []} needsReview={draft.questionsNeedReview} imported={draft.questionsImported} warnings={draft.questionImportWarnings} answerKeyDraft={draft.answerKeyDraft} questionCount={draft.questions.filter((question) => question.prompt.trim()).length} onChange={updateDraft} onBusyChange={setImportBusy} beforeRead={prepareQuestionImport} />
+          <QuestionSourceImporter examId={draft.id} sources={draft.questionSources ?? []} needsReview={draft.questionsNeedReview} imported={draft.questionsImported} warnings={draft.questionImportWarnings} answerKeyDraft={draft.answerKeyDraft} questionCount={draft.questions.length} questionMapReady={draft.questions.length > 0 && draft.questions.every((question) => question.prompt.trim() && (!["multiple_choice", "multiple_response"].includes(question.type) || question.options.filter((option) => option.trim()).length >= 2))} onChange={updateDraft} onBusyChange={setImportBusy} beforeRead={prepareQuestionImport} />
           {draft.questionsNeedReview ? <div className="notice notice-warning imported-questions-review"><CircleAlert size={19} /><div><strong>پیش‌نویس سؤال و کلید نیازمند تأیید معلم است</strong><p>صورت سؤال، نمره و کلید را با تصویر اصلی مقایسه کنید. اگر نمره‌ای روی برگه نیست، برای همان سؤال نمره تعیین کنید؛ بارم تفصیلی اختیاری است و فقط اگر روی برگه آمده واردش کنید. در صورت ویرایش، تأیید دوباره لازم است.</p><button type="button" className="btn btn-primary" disabled={importBusy} onClick={confirmQuestions}><CheckCircle2 size={17} />تأیید سؤال‌ها و کلید</button></div></div> : null}
-          <QuestionEditor questions={draft.questions} onChange={updateQuestions} />
+          <QuestionEditor questions={draft.questions} onChange={updateQuestions} preserveNumbers={Boolean(draft.questionsImported)} />
         </section>}
 
         {step === 3 && <section className="card upload-wizard-card">
