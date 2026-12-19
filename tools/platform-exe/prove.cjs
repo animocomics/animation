@@ -214,9 +214,16 @@ async function main() {
     const adminPage = await request(`${base}/admin`, { headers: { cookie: admin.cookie } });
     check("admin opens /admin", adminPage.status === 200, `HTTP ${adminPage.status}`);
     check(
-      "admin page ships the model chat, file picker and detailed-error panel",
-      adminPage.status === 200 && adminPage.body.includes("چت آزمایشی مدل فعال") && adminPage.body.includes("افزودن فایل") && adminPage.body.includes("جزئیات دقیق خطا برای مدیر"),
+      "admin page renders the model chat and file picker",
+      adminPage.status === 200 && adminPage.body.includes("چت آزمایشی مدل فعال") && adminPage.body.includes("افزودن فایل"),
       `HTTP ${adminPage.status}`,
+    );
+    const adminPageScriptPath = (adminPage.body.match(/src="([^"]*\/_next\/static\/chunks\/app\/admin\/page-[^\"]+\.js)"/) || [])[1];
+    const adminPageScript = adminPageScriptPath ? await request(`${base}${adminPageScriptPath}`) : { status: 0, body: "" };
+    check(
+      "admin client bundle includes the detailed provider-error panel",
+      adminPageScript.status === 200 && adminPageScript.body.includes("جزئیات دقیق خطا برای مدیر"),
+      `${adminPageScriptPath || "admin page script not found"} → HTTP ${adminPageScript.status}`,
     );
     const adminChatBody = multipart([["message", "سلام"], ["history", "[]"]], "----nomreh-admin-chat");
     const adminChat = await request(`${base}/api/admin/provider-chat`, {
