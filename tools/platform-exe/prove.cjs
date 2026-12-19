@@ -77,6 +77,13 @@ async function loginForm(username, password) {
   });
 }
 
+function multipart(fields, boundary) {
+  const body = fields.map(([name, value]) =>
+    `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+  ).join("") + `--${boundary}--\r\n`;
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
 async function main() {
   if (!fs.existsSync(exe)) throw new Error("no executable at " + exe);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-proof-"));
@@ -130,6 +137,13 @@ async function main() {
     check("teacher is denied the knowledge-base API", teacherKb.status === 403, `HTTP ${teacherKb.status}`);
     const teacherAdminApi = await request(`${base}/api/admin/users`, { headers: { cookie: teacher.cookie } });
     check("teacher is denied administrator APIs", teacherAdminApi.status === 403, `HTTP ${teacherAdminApi.status}`);
+    const teacherChatBody = multipart([["message", "سلام"], ["history", "[]"]], "----nomreh-teacher-chat");
+    const teacherChat = await request(`${base}/api/admin/provider-chat`, {
+      method: "POST",
+      headers: { cookie: teacher.cookie, "content-type": teacherChatBody.contentType },
+      body: teacherChatBody.body,
+    });
+    check("teacher is denied the admin model-chat endpoint", teacherChat.status === 403, `HTTP ${teacherChat.status}`);
     const examNew = await request(`${base}/exams/new`, { headers: { cookie: teacher.cookie } });
     check("teacher can open a new exam", examNew.status === 200, `HTTP ${examNew.status}`);
 
@@ -199,6 +213,24 @@ async function main() {
     check("all three seeded users have different ids", new Set([teacher.user?.id, knowledgeAccount.user?.id, admin.user?.id]).size === 3);
     const adminPage = await request(`${base}/admin`, { headers: { cookie: admin.cookie } });
     check("admin opens /admin", adminPage.status === 200, `HTTP ${adminPage.status}`);
+    check(
+      "admin page ships the model chat, file picker and detailed-error panel",
+      adminPage.status === 200 && adminPage.body.includes("چت آزمایشی مدل فعال") && adminPage.body.includes("افزودن فایل") && adminPage.body.includes("جزئیات دقیق خطا برای مدیر"),
+      `HTTP ${adminPage.status}`,
+    );
+    const adminChatBody = multipart([["message", "سلام"], ["history", "[]"]], "----nomreh-admin-chat");
+    const adminChat = await request(`${base}/api/admin/provider-chat`, {
+      method: "POST",
+      headers: { cookie: admin.cookie, "content-type": adminChatBody.contentType },
+      body: adminChatBody.body,
+    });
+    let adminChatJson = null;
+    try { adminChatJson = JSON.parse(adminChat.body); } catch { /* reported by the check */ }
+    check(
+      "admin chat endpoint returns a structured setup error when no provider is configured",
+      adminChat.status === 400 && adminChatJson?.ok === false && typeof adminChatJson?.requestId === "string" && /پیکربندی نشده/.test(adminChatJson?.error || ""),
+      `HTTP ${adminChat.status}`,
+    );
     const adminUsers = await request(`${base}/api/admin/users`, { headers: { cookie: admin.cookie } });
     check("admin retains access to administrator APIs", adminUsers.status === 200, `HTTP ${adminUsers.status}`);
     const adminKnowledgePage = await request(`${base}/knowledge`, { headers: { cookie: admin.cookie } });

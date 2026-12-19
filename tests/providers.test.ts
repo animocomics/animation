@@ -379,3 +379,101 @@ test("anonymous prompt excludes roster identity while non-anonymous mode labels 
   assert.ok(visible.includes("نام محرمانه دانش‌آموز"));
   assert.match(visible, /فقط برای تطبیق/);
 });
+
+test("admin chat sends free-form text to the selected OpenAI model and parses plain text", async () => {
+  await mockFetch((url, init) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.model, "gpt-4.1");
+    assert.match(body.instructions, /دستیار گفت‌وگوی آزمایشی/);
+    assert.equal(body.max_output_tokens, 4096);
+    assert.equal(body.text, undefined, "the chat call must not request a grading JSON schema");
+    assert.ok(body.input[0].content.some((part: { type: string; text?: string }) => part.type === "input_text" && part.text === "سلام، فایل را خلاصه کن"));
+    assert.ok(body.input[0].content.some((part: { type: string }) => part.type === "input_image"), "image attachments travel to the provider");
+    return Response.json({ output_text: "این فایل دربارهٔ آزمون زیست است.", usage: { input_tokens: 28, output_tokens: 12 } });
+  }, async () => {
+    const response = await callProvider({
+      provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "سلام، فایل را خلاصه کن",
+      files: files.slice(0, 1), task: "admin-chat",
+    });
+    assert.equal(response.result.text, "این فایل دربارهٔ آزمون زیست است.");
+    assert.deepEqual(response.usage, { inputTokens: 28, outputTokens: 12 });
+  });
+});
+
+test("admin chat uses the selected OpenRouter model without JSON mode or silent fallback", async () => {
+  let calls = 0;
+  await mockFetch((url, init) => {
+    calls += 1;
+    assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.model, "openai/gpt-4o-mini:free");
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(body.response_format, undefined);
+    assert.match(body.messages[0].content, /دستیار گفت‌وگوی آزمایشی/);
+    return Response.json({ error: { message: "selected model is rate limited" } }, { status: 429 });
+  }, async () => {
+    await assert.rejects(
+      callProvider({ provider: "openrouter", model: "openai/gpt-4o-mini:free", apiKey: "secret-openrouter", prompt: "سلام", files: [], task: "admin-chat" }),
+      (error) => error instanceof ProviderError && error.status === 429 && error.message.includes("selected model is rate limited"),
+    );
+    assert.equal(calls, 1, "admin model tests never silently bill a substitute model");
+  });
+});
+
+test("admin chat reports the provider's exact OpenAI refusal detail", async () => {
+  await mockFetch(() => Response.json({ error: { message: "model access denied for this account" } }, { status: 403 }), async () => {
+    await assert.rejects(
+      callProvider({ provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "سلام", files: [], task: "admin-chat" }),
+      (error) => error instanceof ProviderError && error.status === 403 && error.message.includes("HTTP 403") && error.message.includes("model access denied"),
+    );
+  });
+});
+
+test("admin chat uses a free-form response mode across every configured provider adapter", async () => {
+  const cases: Array<{ provider: ProviderId; model: string; url: string }> = [
+    { provider: "openai", model: "gpt-4.1", url: "https://api.openai.com/v1/responses" },
+    { provider: "deepseek", model: "deepseek-chat", url: "https://api.deepseek.com/responses" },
+    { provider: "gemini", model: "gemini-2.5-flash", url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" },
+    { provider: "zai", model: "glm-5.3-flash", url: "https://api.z.ai/api/paas/v4/chat/completions" },
+    { provider: "minimax", model: "MiniMax-M3.1-Flash", url: "https://api.minimax.io/v1/chat/completions" },
+    { provider: "inkling", model: "thinkingmachines/Inkling-Small", url: "https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api/v1/messages" },
+    { provider: "mistral", model: "mistral-large-4", url: "https://api.mistral.ai/v1/chat/completions" },
+    { provider: "kaya", model: "kaya-model", url: "https://kayaai.ir/api/chat/completions" },
+    { provider: "gapgpt", model: "gap-model", url: "https://api.gapgpt.ir/v1/chat/completions" },
+    { provider: "openrouter", model: "openai/gpt-4o-mini", url: "https://openrouter.ai/api/v1/chat/completions" },
+    { provider: "tokenrouter", model: "deepseek/deepseek-v4.1-flash-free", url: "https://api.tokenrouter.com/v1/chat/completions" },
+  ];
+  for (const item of cases) {
+    await mockFetch((url, init) => {
+      assert.equal(url, item.url, `${item.provider} endpoint`);
+      const body = JSON.parse(String(init.body));
+      if (item.provider !== "gemini") assert.equal(body.model, item.model, `${item.provider} keeps the selected model`);
+      if (item.provider === "openai" || item.provider === "deepseek") {
+        assert.equal(body.text, undefined, `${item.provider} does not request a grading schema`);
+        return Response.json({ output_text: "پاسخ آزاد مدل" });
+      }
+      if (item.provider === "gemini") {
+        assert.equal(body.generationConfig.responseMimeType, undefined);
+        assert.equal(body.generationConfig.responseJsonSchema, undefined);
+        return Response.json({ candidates: [{ content: { parts: [{ text: "پاسخ آزاد مدل" }] } }] });
+      }
+      if (item.provider === "inkling") {
+        assert.doesNotMatch(body.system, /JSON Schema/);
+        return Response.json({ content: [{ type: "text", text: "پاسخ آزاد مدل" }], usage: { input_tokens: 2, output_tokens: 3 } });
+      }
+      assert.equal(body.response_format, undefined, `${item.provider} does not force JSON mode`);
+      return Response.json({ choices: [{ message: { content: "پاسخ آزاد مدل" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 3 } });
+    }, async () => {
+      const response = await callProvider({
+        provider: item.provider,
+        model: item.model,
+        apiKey: `secret-${item.provider}`,
+        prompt: "سلام، توضیح بده",
+        files: [],
+        task: "admin-chat",
+      });
+      assert.equal(response.result.text, "پاسخ آزاد مدل", `${item.provider} parses free-form text`);
+    });
+  }
+});

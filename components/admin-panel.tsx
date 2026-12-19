@@ -3,6 +3,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, BrainCircuit, CheckCircle2, CircleUserRound, Clock3, Eye, EyeOff, KeyRound, LoaderCircle, LockKeyhole, RefreshCw, ShieldCheck, ToggleLeft, ToggleRight, TriangleAlert, UserPlus, UserRoundCog, UsersRound, X, Zap } from "lucide-react";
 import { ApiConnection } from "./api-connection";
+import { AdminProviderChat } from "./admin-provider-chat";
 import { useApp } from "@/lib/app-context";
 import type { AuthUser } from "@/lib/types";
 import { faDate, faNumber } from "@/lib/utils";
@@ -96,6 +97,8 @@ export function AdminPanel() {
     </div>
 
     {tab === "connection" && <section className="card settings-card admin-connection-card"><div className="settings-card-heading"><span className="settings-heading-icon teal"><KeyRound size={20} /></span><div><h3>پیکربندی سراسری مدل</h3><p>تنها مدیر می‌تواند این مقادیر را ببیند یا تغییر دهد.</p></div></div><div className="settings-card-body"><ApiConnection /><div className="notice notice-info" dir="rtl" style={{ marginBottom: 10 }}><strong>اتصال مستقیم است.</strong> هر درخواست از همین سرور به سرویس‌دهنده می‌رود؛ هیچ واسطه، تونل، پروکسی یا برنامهٔ کمکی در مسیر نیست. اگر سرویس‌دهنده این سرور را نپذیرد، در «تشخیص شبکه» می‌بینید که مقصد پاسخ نمی‌دهد و این را باید هاستینگ یا خود سرویس‌دهنده باز کند.</div><div className="admin-security-note"><ShieldCheck size={18} /><div><strong>مرز امنیتی نقش‌ها</strong><p>معلم فقط وضعیت «متصل / غیرفعال» را می‌بیند. نام مدل برای اجرای لازم است، اما کلید، آزمایش اتصال و صفحهٔ مدیریت هرگز در دسترس او نیست.</p></div></div></div></section>}
+
+    {tab === "connection" && <AdminProviderChat />}
 
     {tab === "users" && <section className="card admin-users-card">
       <div className="admin-section-heading"><div><h3>حساب‌های معلم و پایگاه دانش</h3><p>معلم به فضای کاری خودش و حساب پایگاه دانش فقط به همان پایگاه دسترسی دارد.</p></div><button className="btn btn-primary" onClick={openCreateUser}><UserPlus size={16} /> ساخت حساب</button></div>
