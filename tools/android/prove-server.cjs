@@ -5,9 +5,10 @@
  * Exercise the actual production server that will be copied into the APK.
  *
  * This is deliberately separate from a page-only smoke test: it boots .next/standalone/server.js,
- * opens SQLite in a temporary app-data directory, logs in as admin and teacher, calls workspace and
- * provider APIs, uploads and reads a real stored image, and fetches the generated stylesheet. No API
- * key or request to a paid provider is used.
+ * opens SQLite in a temporary app-data directory, logs in as admin and teacher, verifies the admin
+ * model-chat and PDF/image picker, sends a real PNG plus a rendered one-page PDF through the chat to
+ * a local mock provider, calls workspace/provider APIs, uploads and reads a stored image, and fetches
+ * the generated stylesheet. No API key or request to a paid provider is used.
  */
 const fs = require("node:fs");
 const os = require("node:os");
@@ -15,6 +16,7 @@ const path = require("node:path");
 const http = require("node:http");
 const { spawn } = require("node:child_process");
 const { File } = require("node:buffer");
+const { PDFDocument, StandardFonts } = require("pdf-lib");
 
 const ROOT = path.resolve(__dirname, "../..");
 const APP = path.join(ROOT, ".next", "standalone");
@@ -101,6 +103,42 @@ async function main() {
     NOMREH_OUTBOUND_WINDOW_LIMIT: "100000",
   };
   delete environment.NOMREH_SECRET_KEY;
+  const providerProofPath = path.join(home, "mock-provider-request.json");
+  const providerMockPath = path.join(home, "mock-provider-fetch.cjs");
+  fs.writeFileSync(providerMockPath, `
+"use strict";
+const fs = require("node:fs");
+const realFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (resource, options = {}) => {
+  const url = typeof resource === "string" ? resource : resource && resource.url;
+  if (url === "https://api.openai.com/v1/responses") {
+    const body = JSON.parse(typeof options.body === "string" ? options.body : "{}");
+    const content = (body.input || []).flatMap((item) => Array.isArray(item.content) ? item.content : []);
+    const imageParts = content.filter((part) => part && part.type === "input_image");
+    const imageDataUrls = imageParts.map((part) => typeof part.image_url === "string" ? part.image_url : "");
+    const attachmentLabels = content
+      .filter((part) => part && part.type === "input_text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .filter((text) => text.startsWith("فایل "));
+    fs.writeFileSync(process.env.NOMREH_ANDROID_PROVIDER_PROOF_LOG, JSON.stringify({
+      model: body.model,
+      imageCount: imageParts.length,
+      imageDataUrlsValid: imageDataUrls.length > 0 && imageDataUrls.every((value) =>
+        ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"].some((prefix) => value.startsWith(prefix))
+        && /^[A-Za-z0-9+/=]+$/.test(value.slice(value.indexOf(",") + 1)),
+      ),
+      attachmentLabels,
+    }));
+    return new Response(JSON.stringify({
+      output_text: "Android test provider received the attached image and PDF page.",
+      usage: { input_tokens: 23, output_tokens: 9 },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  return realFetch(resource, options);
+};
+`);
+  environment.NOMREH_ANDROID_PROVIDER_PROOF_LOG = providerProofPath;
+  environment.NODE_OPTIONS = [environment.NODE_OPTIONS, `--require=${providerMockPath}`].filter(Boolean).join(" ");
   const child = spawn(process.execPath, ["server.js"], {
     cwd: APP,
     env: environment,
@@ -125,7 +163,19 @@ async function main() {
     const admin = await login("admin", "123456789");
     check("the seeded administrator can authenticate", admin.response.status === 200 && admin.payload?.user?.role === "admin" && Boolean(admin.cookie), `HTTP ${admin.response.status}`);
     const adminPage = await request(`${BASE}/admin`, { headers: { cookie: admin.cookie } });
+    const adminHtml = adminPage.body.toString("utf8");
     check("the admin console renders", adminPage.status === 200, `HTTP ${adminPage.status}`);
+    check(
+      "the admin console includes the active-model test chat",
+      adminPage.status === 200 && adminHtml.includes("چت آزمایشی مدل فعال") && adminHtml.includes("همان ارائه‌دهنده و همان مدلی"),
+      `HTTP ${adminPage.status}`,
+    );
+    const acceptedChatFiles = /<input[^>]*type="file"[^>]*accept="([^"]+)"/.exec(adminHtml)?.[1] || "";
+    check(
+      "the admin chat picker accepts PDF and common image formats",
+      [".jpg", ".jpeg", ".png", ".webp", ".pdf"].every((extension) => acceptedChatFiles.split(",").includes(extension)),
+      acceptedChatFiles || "file picker not found",
+    );
     const adminUsers = await request(`${BASE}/api/admin/users`, { headers: { cookie: admin.cookie } });
     check("administrator user-management API is active", adminUsers.status === 200, `HTTP ${adminUsers.status}`);
     const provider = await request(`${BASE}/api/provider`, { headers: { cookie: admin.cookie } });
@@ -149,6 +199,40 @@ async function main() {
     const localEncryptionKeyIsPrivate = fs.existsSync(localEncryptionKey) && /^[a-f0-9]{64}\s*$/i.test(fs.readFileSync(localEncryptionKey, "utf8"));
     check("the encryption key is persisted under the private local data directory", localEncryptionKeyIsPrivate, localEncryptionKey);
 
+    const chatPdf = await PDFDocument.create();
+    const chatPdfPage = chatPdf.addPage([360, 240]);
+    const chatPdfFont = await chatPdf.embedFont(StandardFonts.Helvetica);
+    chatPdfPage.drawText("Nomreh Android chat PDF probe", { x: 24, y: 112, size: 18, font: chatPdfFont });
+    const chatPdfBytes = Buffer.from(await chatPdf.save());
+    const chatPngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm04AAAAASUVORK5CYII=", "base64");
+    const chatForm = new FormData();
+    chatForm.set("message", "Read the attached image and one-page PDF.");
+    chatForm.set("history", "[]");
+    chatForm.append("files", new File([chatPngBytes], "android-chat-image.png", { type: "image/png" }));
+    chatForm.append("files", new File([chatPdfBytes], "android-chat-pdf.pdf", { type: "application/pdf" }));
+    const chatResponse = await fetch(`${BASE}/api/admin/provider-chat`, {
+      method: "POST",
+      headers: { cookie: admin.cookie },
+      body: chatForm,
+    });
+    const chatPayload = await chatResponse.json().catch(() => null);
+    let mockProviderRequest = null;
+    try { mockProviderRequest = JSON.parse(fs.readFileSync(providerProofPath, "utf8")); } catch { /* described by the attachment check */ }
+    const mockLabels = Array.isArray(mockProviderRequest?.attachmentLabels) ? mockProviderRequest.attachmentLabels : [];
+    check(
+      "admin test chat sends a real image and a rendered PDF page to the local provider mock",
+      chatResponse.status === 200 && chatPayload?.ok === true
+        && chatPayload.response === "Android test provider received the attached image and PDF page."
+        && chatPayload.attachments?.includes("android-chat-image.png")
+        && chatPayload.attachments?.includes("android-chat-pdf.pdf")
+        && chatPayload.imageParts >= 2
+        && mockProviderRequest?.imageCount >= 2
+        && mockProviderRequest?.imageDataUrlsValid === true
+        && mockLabels.some((label) => label.includes("android-chat-image"))
+        && mockLabels.some((label) => label.includes("android-chat-pdf")),
+      `HTTP ${chatResponse.status}, imageParts=${chatPayload?.imageParts ?? "none"}`,
+    );
+
     const teacher = await login("teacher", "123456789");
     check("the seeded teacher can authenticate independently", teacher.response.status === 200 && teacher.payload?.user?.role === "teacher" && Boolean(teacher.cookie), `HTTP ${teacher.response.status}`);
     const workspace = await request(`${BASE}/api/workspace`, { headers: { cookie: teacher.cookie } });
@@ -157,6 +241,12 @@ async function main() {
     check("the product's class-management page renders", classesPage.status === 200, `HTTP ${classesPage.status}`);
     const deniedAdmin = await request(`${BASE}/api/admin/users`, { headers: { cookie: teacher.cookie } });
     check("teacher credentials cannot access admin APIs", deniedAdmin.status === 403, `HTTP ${deniedAdmin.status}`);
+    const deniedChat = await request(`${BASE}/api/admin/provider-chat`, {
+      method: "POST",
+      headers: { cookie: teacher.cookie, "content-type": "application/json" },
+      body: "{}",
+    });
+    check("teacher credentials cannot use the administrator's model-test chat", deniedChat.status === 403, `HTTP ${deniedChat.status}`);
 
     const fileId = "android-proof-image";
     const form = new FormData();
