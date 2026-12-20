@@ -121,6 +121,7 @@ jobs:
                   raise SystemExit("full benchmark evaluation requires max_samples_per_split=0")
               if values["HF_INCLUDE_IMAGES"] != "false":
                   raise SystemExit("benchmark evaluation must not upload raw images or labels")
+          values["HF_IMAGE_TARGET_HEIGHT"] = "48" if values["HF_EVALUATE_BENCHMARK"] == "true" else "0"
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
               for name, value in values.items():
@@ -128,6 +129,7 @@ jobs:
           print(
               f"Resolved HF request: dataset={values['HF_DATASET_SELECTION']}, "
               f"max_samples_per_split={max_samples or 'all'}, max_total_gib={max_gib}, "
+              f"image_target_height={values['HF_IMAGE_TARGET_HEIGHT']}, "
               f"include_images={values['HF_INCLUDE_IMAGES']}, evaluate_benchmark={values['HF_EVALUATE_BENCHMARK']}"
           )
           PY
@@ -139,6 +141,7 @@ jobs:
           --dataset "$HF_DATASET_SELECTION"
           --max-samples-per-split "$HF_MAX_SAMPLES"
           --max-total-gib "$HF_MAX_TOTAL_GIB"
+          --image-target-height "$HF_IMAGE_TARGET_HEIGHT"
           --output "$RUNNER_TEMP/persian-ocr-hf-data"
 
       - name: Add the split/schema report to the run summary
@@ -254,6 +257,10 @@ jobs:
           target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n## External benchmark evaluation\n\nThis attempt did not produce metrics; no raw benchmark data was retained. See the failed step above.\n")
+              fetch_summary = Path(os.environ["RUNNER_TEMP"]) / "persian-ocr-hf-data" / "summary.md"
+              if fetch_summary.is_file():
+                  summary.write("\n### Partial fetch report (metadata only)\n\n")
+                  summary.write(fetch_summary.read_text(encoding="utf-8"))
           PY
 
       - name: Upload aggregate-only benchmark evaluation results
@@ -291,7 +298,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Evaluate DastKhat on the external Persian OCR benchmark"
+          git commit -m "Evaluate DastKhat on the external Persian OCR benchmark [skip actions]"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
   training_request:

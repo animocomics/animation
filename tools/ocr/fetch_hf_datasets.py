@@ -2,8 +2,9 @@
 """Fetch small, auditable image/text slices of the Persian OCR datasets from Hugging Face.
 
 The script streams rows instead of cloning a dataset repository wholesale. It preserves the
-upstream split names and writes a JSONL manifest plus lossless PNG copies under a temporary output
-folder. It never commits dataset content into the source repository.
+upstream split names and writes a JSONL manifest plus lossless PNGs under a temporary output folder.
+For evaluation-only runs it can resize those PNGs to model height while retaining source geometry
+in the manifest. It never commits dataset content into the source repository.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import re
 import sys
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 DATASETS = {
     "dastkhat": "MrFarahmand/DastKhat",
@@ -109,21 +110,48 @@ def _image_from_value(value: Any, repo_id: str, token: str | None):
     raise ValueError(f"unsupported image value type: {type(value).__name__}")
 
 
-def save_image(value: Any, destination: Path, repo_id: str, token: str | None) -> tuple[int, int, int, str]:
+def _model_input_dimensions(width: int, height: int, target_height: int) -> tuple[int, int]:
+    """Return the same stride-four dimensions used by the CRNN image loader."""
+    if width <= 0 or height <= 0 or target_height <= 0:
+        raise ValueError("source and target image dimensions must be positive")
+    scaled_width = max(4, round(width * target_height / height))
+    return ((scaled_width + 3) // 4 * 4, target_height)
+
+
+def save_image(
+    value: Any,
+    destination: Path,
+    repo_id: str,
+    token: str | None,
+    target_height: int = 0,
+) -> tuple[int, int, int, str]:
+    """Save a lossless PNG; optionally normalize it to compact grayscale model geometry."""
     from PIL import Image, ImageOps
 
     source_image = _image_from_value(value, repo_id, token)
     oriented = None
     rgb = None
+    grayscale = None
+    resized = None
     try:
         oriented = ImageOps.exif_transpose(source_image)
         width, height = oriented.size
         if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
             raise ValueError(f"image dimensions are invalid or exceed {MAX_IMAGE_PIXELS:,} pixels: {width}x{height}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        rgb = oriented.convert("RGB")
-        rgb.save(destination, format="PNG", optimize=False)
+        if target_height:
+            target_width, target_height = _model_input_dimensions(width, height, target_height)
+            grayscale = oriented.convert("L")
+            resized = grayscale.resize((target_width, target_height), Image.Resampling.BILINEAR)
+            resized.save(destination, format="PNG", optimize=False)
+        else:
+            rgb = oriented.convert("RGB")
+            rgb.save(destination, format="PNG", optimize=False)
     finally:
+        if resized is not None:
+            resized.close()
+        if grayscale is not None:
+            grayscale.close()
         if rgb is not None and rgb is not oriented:
             rgb.close()
         if oriented is not None and oriented is not source_image:
@@ -131,6 +159,7 @@ def save_image(value: Any, destination: Path, repo_id: str, token: str | None) -
         source_image.close()
     with destination.open("rb") as image_file:
         digest = hashlib.file_digest(image_file, "sha256").hexdigest()
+    # Preserve the upstream geometry in the manifest even when the temporary PNG is resized.
     return width, height, destination.stat().st_size, digest
 
 
@@ -183,16 +212,47 @@ def fetch_dataset(
     max_samples_per_split: int,
     max_total_bytes: int,
     already_written_bytes: int,
+    image_target_height: int = 0,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], int]:
     from datasets import load_dataset
 
     license_name, revision = _read_license(repo_id, token)
+    dataset_report: dict[str, Any] = {
+        "key": key,
+        "repo_id": repo_id,
+        "attribution": DATASET_ATTRIBUTION[key],
+        "source_revision": revision,
+        "license": license_name,
+        "streaming": True,
+        "prepared_image_target_height": image_target_height or None,
+        "status": "in_progress",
+        "splits": [],
+    }
+    if on_progress is not None:
+        on_progress(dataset_report)
     print(f"\n[{key}] loading {repo_id} (streaming; license={license_name or 'unspecified'})")
-    loaded = load_dataset(repo_id, streaming=True, token=token or None)
-    reports: list[dict[str, Any]] = []
     total_written = already_written_bytes
+    try:
+        loaded = load_dataset(repo_id, streaming=True, token=token or None)
+    except Exception as error:  # noqa: BLE001 - retain a metadata-only partial report on fetch failures.
+        dataset_report["status"] = "failed"
+        dataset_report["error_type"] = type(error).__name__
+        if on_progress is not None:
+            on_progress(dataset_report)
+        raise
 
-    for split_name, stream in _iter_splits(loaded):
+    reports = dataset_report["splits"]
+    try:
+        split_items = _iter_splits(loaded)
+    except Exception as error:  # noqa: BLE001 - preserve metadata when split discovery fails.
+        dataset_report["status"] = "failed"
+        dataset_report["error_type"] = type(error).__name__
+        if on_progress is not None:
+            on_progress(dataset_report)
+        raise
+
+    for split_name, stream in split_items:
         columns = list(getattr(stream, "column_names", []) or [])
         features = _feature_summary(getattr(stream, "features", None))
         image_column = choose_column(columns, IMAGE_COLUMNS)
@@ -209,72 +269,150 @@ def fetch_dataset(
             "rows_written": 0,
             "images_bytes": 0,
             "manifest": manifest_path.relative_to(output_dir).as_posix(),
+            "status": "in_progress",
         }
-        print(f"[{key}/{split_name}] columns={columns}; image={image_column}; text={text_column}")
-        if image_column is None or text_column is None:
-            reports.append(report)
-            raise RuntimeError(
-                f"{repo_id}/{split_name} does not expose a recognized image/text pair. "
-                f"Columns: {columns}. Features: {features}"
-            )
-
-        id_column = choose_column(columns, ID_COLUMNS)
-        writer_column = choose_column(columns, WRITER_COLUMNS)
-        split_root.mkdir(parents=True, exist_ok=True)
-        row_count = 0
-        with manifest_path.open("w", encoding="utf-8", newline="\n") as manifest:
-            for row_index, row in enumerate(stream):
-                if max_samples_per_split and row_count >= max_samples_per_split:
-                    break
-                text = value_as_text(row.get(text_column))
-                image_rel = Path("datasets") / key / split_slug / "images" / f"{row_count:06d}.png"
-                image_path = output_dir / image_rel
-                width, height, byte_size, digest = save_image(row.get(image_column), image_path, repo_id, token)
-                total_written += byte_size
-                if max_total_bytes and total_written > max_total_bytes:
-                    image_path.unlink(missing_ok=True)
-                    raise RuntimeError(
-                        f"prepared image data exceeded the {max_total_bytes / (1024**3):.2f} GiB safety budget; "
-                        "rerun with fewer rows or raise --max-total-gib"
-                    )
-                record = {
-                    "dataset": repo_id,
-                    "source_revision": revision,
-                    "split": split_name,
-                    "row_index": row_index,
-                    "sample_id": str(row.get(id_column)) if id_column and row.get(id_column) is not None else None,
-                    # Preserve DastKhat's actual participant column for strict writer-disjoint splitting.
-                    "participant_id": str(row.get(writer_column)) if writer_column and writer_column.casefold() == "participant_id" and row.get(writer_column) is not None else None,
-                    # Keep a generic writer field for future datasets whose identifier has another name.
-                    "writer_id": str(row.get(writer_column)) if writer_column and row.get(writer_column) is not None else None,
-                    "image": image_rel.as_posix(),
-                    "width": width,
-                    "height": height,
-                    "sha256": digest,
-                    "text": text,
-                }
-                manifest.write(json.dumps(record, ensure_ascii=False) + "\n")
-                row_count += 1
-                report["images_bytes"] += byte_size
-        report["rows_written"] = row_count
         reports.append(report)
-        print(f"[{key}/{split_name}] prepared {row_count} rows ({report['images_bytes'] / (1024**2):.1f} MiB)")
-        _workflow_notice(
-            f"{repo_id}/{split_name}: rows={row_count}, columns={','.join(columns)}, "
-            f"image={image_column}, text={text_column}, writer={writer_column or 'none'}, "
-            f"license={license_name or 'unspecified'}"
-        )
+        print(f"[{key}/{split_name}] columns={columns}; image={image_column}; text={text_column}")
+        row_count = 0
+        split_bytes = 0
+        try:
+            if image_column is None or text_column is None:
+                raise RuntimeError(
+                    f"{repo_id}/{split_name} does not expose a recognized image/text pair. "
+                    f"Columns: {columns}. Features: {features}"
+                )
 
-    dataset_report = {
-        "key": key,
-        "repo_id": repo_id,
-        "attribution": DATASET_ATTRIBUTION[key],
-        "source_revision": revision,
-        "license": license_name,
-        "streaming": True,
-        "splits": reports,
-    }
+            id_column = choose_column(columns, ID_COLUMNS)
+            writer_column = choose_column(columns, WRITER_COLUMNS)
+            split_root.mkdir(parents=True, exist_ok=True)
+            with manifest_path.open("w", encoding="utf-8", newline="\n") as manifest:
+                for row_index, row in enumerate(stream):
+                    if max_samples_per_split and row_count >= max_samples_per_split:
+                        break
+                    text = value_as_text(row.get(text_column))
+                    image_rel = Path("datasets") / key / split_slug / "images" / f"{row_count:06d}.png"
+                    image_path = output_dir / image_rel
+                    width, height, byte_size, digest = save_image(
+                        row.get(image_column),
+                        image_path,
+                        repo_id,
+                        token,
+                        target_height=image_target_height,
+                    )
+                    next_total = total_written + byte_size
+                    if max_total_bytes and next_total > max_total_bytes:
+                        image_path.unlink(missing_ok=True)
+                        raise RuntimeError(
+                            f"prepared image data exceeded the {max_total_bytes / (1024**3):.2f} GiB safety budget; "
+                            "rerun with fewer rows or raise --max-total-gib"
+                        )
+                    record = {
+                        "dataset": repo_id,
+                        "source_revision": revision,
+                        "split": split_name,
+                        "row_index": row_index,
+                        "sample_id": str(row.get(id_column)) if id_column and row.get(id_column) is not None else None,
+                        # Preserve DastKhat's actual participant column for strict writer-disjoint splitting.
+                        "participant_id": str(row.get(writer_column)) if writer_column and writer_column.casefold() == "participant_id" and row.get(writer_column) is not None else None,
+                        # Keep a generic writer field for future datasets whose identifier has another name.
+                        "writer_id": str(row.get(writer_column)) if writer_column and row.get(writer_column) is not None else None,
+                        "image": image_rel.as_posix(),
+                        "width": width,
+                        "height": height,
+                        "sha256": digest,
+                        "text": text,
+                    }
+                    manifest.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    total_written = next_total
+                    row_count += 1
+                    split_bytes += byte_size
+                    report["rows_written"] = row_count
+                    report["images_bytes"] = split_bytes
+                    if on_progress is not None and row_count % 250 == 0:
+                        on_progress(dataset_report)
+            report["status"] = "complete"
+            print(f"[{key}/{split_name}] prepared {row_count} rows ({split_bytes / (1024**2):.1f} MiB)")
+            _workflow_notice(
+                f"{repo_id}/{split_name}: rows={row_count}, columns={','.join(columns)}, "
+                f"image={image_column}, text={text_column}, writer={writer_column or 'none'}, "
+                f"license={license_name or 'unspecified'}"
+            )
+            if on_progress is not None:
+                on_progress(dataset_report)
+        except Exception as error:  # noqa: BLE001 - retain counts but never sample content in the report.
+            report["rows_written"] = row_count
+            report["images_bytes"] = split_bytes
+            report["status"] = "failed"
+            report["error_type"] = type(error).__name__
+            dataset_report["status"] = "failed"
+            dataset_report["error_type"] = type(error).__name__
+            if on_progress is not None:
+                on_progress(dataset_report)
+            raise
+
+    dataset_report["status"] = "complete"
+    if on_progress is not None:
+        on_progress(dataset_report)
     return dataset_report, total_written - already_written_bytes
+
+
+def write_fetch_summary(
+    output_dir: Path,
+    *,
+    selection: str,
+    max_samples_per_split: int,
+    image_target_height: int,
+    dataset_reports: list[dict[str, Any]],
+    status: str,
+    failure_type: str | None = None,
+) -> None:
+    total_written = sum(
+        int(split.get("images_bytes", 0))
+        for dataset_report in dataset_reports
+        for split in dataset_report.get("splits", [])
+    )
+    summary: dict[str, Any] = {
+        "source": "Hugging Face datasets API",
+        "status": status,
+        "selection": selection,
+        "max_samples_per_split": max_samples_per_split,
+        "image_target_height": image_target_height or None,
+        "total_image_bytes": total_written,
+        "datasets": dataset_reports,
+    }
+    if failure_type:
+        summary["failure_type"] = failure_type
+    (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    markdown = [
+        "# Persian OCR data fetched from Hugging Face",
+        "",
+        f"Status: `{status}`; selection: `{selection}`; max rows per upstream split: `{max_samples_per_split or 'all'}`.",
+        f"Prepared image height: `{image_target_height or 'source size'}`; the original dimensions remain in each temporary manifest.",
+        "",
+        "The original upstream split names are preserved. This output is metadata only; image files and manifests remain in temporary runner storage.",
+        "",
+        "| Dataset | Split | Status | Rows prepared | Image column | Text column | License |",
+        "| --- | --- | --- | ---: | --- | --- | --- |",
+    ]
+    for dataset_report in dataset_reports:
+        splits = dataset_report.get("splits", [])
+        if not splits:
+            markdown.append(
+                f"| `{dataset_report['repo_id']}` | _(not discovered)_ | `{dataset_report.get('status', 'in_progress')}` | 0 | — | — | `{dataset_report.get('license') or 'unspecified'}` |"
+            )
+        for split in splits:
+            markdown.append(
+                f"| `{dataset_report['repo_id']}` | `{split['split']}` | `{split.get('status', 'in_progress')}` | {split['rows_written']} | "
+                f"`{split['image_column']}` | `{split['text_column']}` | `{dataset_report.get('license') or 'unspecified'}` |"
+            )
+    if failure_type:
+        markdown.extend(["", f"Failure type: `{failure_type}`. No sample text or image data is included in this report."])
+    markdown.extend(["", f"Prepared PNG bytes: {total_written:,}.", "", "## Attribution", ""])
+    for dataset_report in dataset_reports:
+        markdown.append(f"- {dataset_report['attribution']} (license: {dataset_report.get('license') or 'unspecified'}).")
+    markdown.append("")
+    (output_dir / "summary.md").write_text("\n".join(markdown), encoding="utf-8")
 
 
 def parse_args() -> argparse.Namespace:
@@ -283,11 +421,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-samples-per-split", type=int, default=64, help="0 means all rows")
     parser.add_argument("--max-total-gib", type=float, default=2.0, help="safety cap for prepared PNGs; 0 disables it")
+    parser.add_argument(
+        "--image-target-height",
+        type=int,
+        default=0,
+        help="optionally resize temporary images to this model-input height (0 preserves source resolution)",
+    )
     args = parser.parse_args()
     if args.max_samples_per_split < 0:
         parser.error("--max-samples-per-split must be 0 (all) or a positive integer")
     if args.max_total_gib < 0:
         parser.error("--max-total-gib must be 0 (unlimited) or a positive number")
+    if args.image_target_height != 0 and not 32 <= args.image_target_height <= 1024:
+        parser.error("--image-target-height must be 0 or between 32 and 1024 pixels")
     return args
 
 
@@ -303,48 +449,55 @@ def main() -> int:
     max_total_bytes = int(args.max_total_gib * (1024**3)) if args.max_total_gib else 0
     total_written = 0
     dataset_reports: list[dict[str, Any]] = []
-    for key in selected:
-        report, written = fetch_dataset(
-            key=key,
-            repo_id=DATASETS[key],
-            output_dir=output_dir,
-            token=token,
-            max_samples_per_split=args.max_samples_per_split,
-            max_total_bytes=max_total_bytes,
-            already_written_bytes=total_written,
-        )
-        total_written += written
-        dataset_reports.append(report)
 
-    summary = {
-        "source": "Hugging Face datasets API",
-        "selection": args.dataset,
-        "max_samples_per_split": args.max_samples_per_split,
-        "total_image_bytes": total_written,
-        "datasets": dataset_reports,
-    }
-    (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    markdown = [
-        "# Persian OCR data fetched from Hugging Face",
-        "",
-        f"Selection: `{args.dataset}`; max rows per upstream split: `{args.max_samples_per_split or 'all'}`.",
-        "",
-        "The original upstream split names are preserved. This output is a temporary prepared-data artifact, not a model and not an OCR accuracy result.",
-        "",
-        "| Dataset | Split | Rows prepared | Image column | Text column | License |",
-        "| --- | --- | ---: | --- | --- | --- |",
-    ]
-    for dataset_report in dataset_reports:
-        for split in dataset_report["splits"]:
-            markdown.append(
-                f"| `{dataset_report['repo_id']}` | `{split['split']}` | {split['rows_written']} | "
-                f"`{split['image_column']}` | `{split['text_column']}` | `{dataset_report['license'] or 'unspecified'}` |"
+    def record_progress(report: dict[str, Any]) -> None:
+        if not any(existing is report for existing in dataset_reports):
+            dataset_reports.append(report)
+        write_fetch_summary(
+            output_dir,
+            selection=args.dataset,
+            max_samples_per_split=args.max_samples_per_split,
+            image_target_height=args.image_target_height,
+            dataset_reports=dataset_reports,
+            status="in_progress",
+        )
+
+    for key in selected:
+        try:
+            report, written = fetch_dataset(
+                key=key,
+                repo_id=DATASETS[key],
+                output_dir=output_dir,
+                token=token,
+                max_samples_per_split=args.max_samples_per_split,
+                max_total_bytes=max_total_bytes,
+                already_written_bytes=total_written,
+                image_target_height=args.image_target_height,
+                on_progress=record_progress,
             )
-    markdown.extend(["", f"Prepared PNG bytes: {total_written:,}.", "", "## Attribution", ""])
-    for dataset_report in dataset_reports:
-        markdown.append(f"- {dataset_report['attribution']} (license: {dataset_report['license'] or 'unspecified'}).")
-    markdown.append("")
-    (output_dir / "summary.md").write_text("\n".join(markdown), encoding="utf-8")
+        except Exception as error:  # noqa: BLE001 - save metadata-only failure details before propagating.
+            write_fetch_summary(
+                output_dir,
+                selection=args.dataset,
+                max_samples_per_split=args.max_samples_per_split,
+                image_target_height=args.image_target_height,
+                dataset_reports=dataset_reports,
+                status="failed",
+                failure_type=type(error).__name__,
+            )
+            raise
+        total_written += written
+        if not any(existing is report for existing in dataset_reports):
+            dataset_reports.append(report)
+
+    write_fetch_summary(
+        output_dir,
+        selection=args.dataset,
+        max_samples_per_split=args.max_samples_per_split,
+        image_target_height=args.image_target_height,
+        dataset_reports=dataset_reports,
+        status="complete",
+    )
     print(f"\nPrepared output: {output_dir} ({total_written / (1024**2):.1f} MiB of PNGs)")
     return 0
 

@@ -1,0 +1,7 @@
+{
+  "dataset": "printed",
+  "max_samples_per_split": 0,
+  "max_total_gib": 10,
+  "include_images": false,
+  "evaluate_benchmark": true
+}

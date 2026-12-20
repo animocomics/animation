@@ -11,7 +11,7 @@ Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml
 
 1. `dataset`: یکی از `both`، `dastkhat` یا `printed`.
 2. `max_samples_per_split`: به‌طور پیش‌فرض ۶۴ نمونه از هر split می‌گیرد؛ `0` یعنی همهٔ ردیف‌ها.
-3. `max_total_gib`: سقف حجم PNGهای آماده‌شده؛ پیش‌فرض ۲ GiB، و `0` یعنی بدون سقف.
+3. `max_total_gib`: سقف حجم PNGهای آماده‌شده؛ پیش‌فرض ۲ GiB، و `0` یعنی بدون سقف. در ارزیابی کامل، تصویرهای موقت به ارتفاع ورودی مدل (۴۸ پیکسل)، خاکستری و با عرض سازگار با stride مدل resize می‌شوند تا فضای runner کنترل شود.
 4. `include_images`: به‌طور پیش‌فرض خاموش است. برای دریافت artifact حاوی تصویرها و برچسب‌ها باید آگاهانه روشنش کرد.
 5. `evaluate_benchmark`: به‌طور پیش‌فرض خاموش است. برای ارزیابی کامل checkpoint موجود، `dataset=printed`، `max_samples_per_split=0` و `include_images=false` بگذارید؛ هر دو گروه منبع جداگانه گزارش می‌شوند و وارد آموزش نمی‌شوند.
 
@@ -20,7 +20,8 @@ Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml
 ## خروجی و حریم داده
 
 - Workflow ردیف‌ها را به‌شکل streaming می‌خواند، نام split اصلی را حفظ می‌کند و image/text را به `datasets/<source>/<split>/` همراه `manifest.jsonl` تبدیل می‌کند.
-- `summary.json` و `summary.md` شامل نام ستون‌های تصویر/متن، splitها، تعداد نمونه‌ها، revision و مجوز اعلام‌شده در کارت دیتاست هستند. Workflow متن نمونه‌ها را در log چاپ نمی‌کند؛ فقط schema/count/license را به‌صورت annotation نشان می‌دهد.
+- `summary.json` و `summary.md` شامل نام ستون‌های تصویر/متن، splitها، تعداد نمونه‌ها، revision و مجوز اعلام‌شده در کارت دیتاست هستند؛ هنگام شکست نیز گزارش metadata ناقص و نوع خطا را حفظ می‌کنند. Workflow متن نمونه‌ها را در log چاپ نمی‌کند؛ فقط schema/count/license را به‌صورت annotation نشان می‌دهد.
+- برای ارزیابی checkpoint، تصویر موقت به ارتفاع ۴۸ پیکسل و grayscale تبدیل می‌شود؛ نسبت تصویر و ابعاد اصلی manifest حفظ می‌شوند و این resize فقط حجم ذخیره‌سازی runner را کم می‌کند.
 - داده در Git commit نمی‌شود. فایل‌های تصویری موقت روی runner هستند و بعد از پایان run حذف می‌شوند.
 - Artifact گزارش و تصویر حداکثر ۳ روز می‌مانند. Artifact تصاویر فقط با `include_images=true` بارگذاری می‌شود؛ خوانندگان مخزن ممکن است بتوانند آن را دریافت کنند. اگر حتی یکی از datasetها مجوز مشخص و اعلام‌شده نداشته باشد، workflow بارگذاری image artifact را رد می‌کند.
 - نام splitهای اصلی حفظ می‌شوند. پیش‌فرض هر split فقط ۶۴ ردیف را برمی‌دارد؛ این preflight نمونه‌گیری‌شده است، نه آموزش یا benchmark کامل.
