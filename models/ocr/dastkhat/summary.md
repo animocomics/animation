@@ -5,7 +5,7 @@
 - Writers: 116 train / 29 validation; no `participant_id` overlap.
 - Best epoch: 19 of 20 completed; held-out CER: **39.44%**; WER: **88.45%**.
 - Architecture: grayscale CNN + bidirectional LSTM + CTC; trained on CPU unless the runner provides CUDA.
-- This is an initial baseline trained from scratch on DastKhat only. The printed benchmark is not included because its license is unspecified.
+- This baseline was trained only on DastKhat. The printed benchmark is never used for training; it is evaluated separately and only aggregate metrics are retained.
 - Before product use, evaluate the model on independently licensed material and review its predictions; this training split is not an official benchmark.
 
 ## Attribution

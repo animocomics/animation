@@ -384,7 +384,7 @@ def main() -> int:
         f"- Writers: {writer_count(train_rows):,} train / {writer_count(validation_rows):,} validation; no `participant_id` overlap.",
         f"- Best epoch: {best_epoch} of {completed_epochs} completed; held-out CER: **{best_cer:.2%}**; WER: **{best_wer:.2%}**.",
         "- Architecture: grayscale CNN + bidirectional LSTM + CTC; trained on CPU unless the runner provides CUDA.",
-        "- This is an initial baseline trained from scratch on DastKhat only. The printed benchmark is not included because its license is unspecified.",
+        "- This baseline was trained only on DastKhat. The printed benchmark is never used for training; if explicitly requested, it is evaluated separately and only aggregate metrics are retained.",
         "- Before product use, evaluate the model on independently licensed material and review its predictions; this training split is not an official benchmark.",
         "",
         "## Attribution",
