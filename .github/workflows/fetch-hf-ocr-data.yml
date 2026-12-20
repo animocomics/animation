@@ -28,6 +28,11 @@ name: Fetch Persian OCR datasets from Hugging Face
         required: true
         type: boolean
         default: false
+      evaluate_benchmark:
+        description: Evaluate the existing DastKhat checkpoint on both benchmark source groups; never train on them
+        required: true
+        type: boolean
+        default: false
   push:
     branches:
       - arena/dfdcef22-animation
@@ -47,6 +52,8 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    permissions:
+      contents: write
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       HF_HUB_DISABLE_TELEMETRY: "1"
@@ -54,10 +61,11 @@ jobs:
       HF_MAX_SAMPLES: ${{ github.event.inputs.max_samples_per_split || '64' }}
       HF_MAX_TOTAL_GIB: ${{ github.event.inputs.max_total_gib || '2' }}
       HF_INCLUDE_IMAGES: ${{ github.event.inputs.include_images || 'false' }}
+      HF_EVALUATE_BENCHMARK: ${{ github.event.inputs.evaluate_benchmark || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          persist-credentials: true
 
       - uses: actions/setup-python@v5
         with:
@@ -82,6 +90,7 @@ jobs:
               "HF_MAX_SAMPLES": os.environ["HF_MAX_SAMPLES"],
               "HF_MAX_TOTAL_GIB": os.environ["HF_MAX_TOTAL_GIB"],
               "HF_INCLUDE_IMAGES": os.environ["HF_INCLUDE_IMAGES"].lower(),
+              "HF_EVALUATE_BENCHMARK": os.environ["HF_EVALUATE_BENCHMARK"].lower(),
           }
           request_path = Path("tools/ocr/full-fetch-request.json")
           if os.environ["EVENT_NAME"] == "push" and request_path.is_file():
@@ -90,9 +99,11 @@ jobs:
               values["HF_MAX_SAMPLES"] = str(request.get("max_samples_per_split", ""))
               values["HF_MAX_TOTAL_GIB"] = str(request.get("max_total_gib", ""))
               include_images = request.get("include_images")
-              if not isinstance(include_images, bool):
-                  raise SystemExit("one-shot request include_images must be a JSON boolean")
+              evaluate_benchmark = request.get("evaluate_benchmark", False)
+              if not isinstance(include_images, bool) or not isinstance(evaluate_benchmark, bool):
+                  raise SystemExit("one-shot request include_images and evaluate_benchmark must be JSON booleans")
               values["HF_INCLUDE_IMAGES"] = str(include_images).lower()
+              values["HF_EVALUATE_BENCHMARK"] = str(evaluate_benchmark).lower()
 
           if values["HF_DATASET_SELECTION"] not in {"both", "dastkhat", "printed"}:
               raise SystemExit("dataset must be both, dastkhat, or printed")
@@ -101,8 +112,15 @@ jobs:
               max_gib = float(values["HF_MAX_TOTAL_GIB"])
           except ValueError as error:
               raise SystemExit("sample count and GiB cap must be numeric") from error
-          if max_samples < 0 or max_gib < 0 or values["HF_INCLUDE_IMAGES"] not in {"true", "false"}:
-              raise SystemExit("invalid sample count, GiB cap, or include_images flag")
+          if max_samples < 0 or max_gib < 0 or values["HF_INCLUDE_IMAGES"] not in {"true", "false"} or values["HF_EVALUATE_BENCHMARK"] not in {"true", "false"}:
+              raise SystemExit("invalid sample count, GiB cap, include_images, or evaluate_benchmark flag")
+          if values["HF_EVALUATE_BENCHMARK"] == "true":
+              if values["HF_DATASET_SELECTION"] != "printed":
+                  raise SystemExit("benchmark evaluation must fetch only the printed benchmark, not mix it with training data")
+              if max_samples != 0:
+                  raise SystemExit("full benchmark evaluation requires max_samples_per_split=0")
+              if values["HF_INCLUDE_IMAGES"] != "false":
+                  raise SystemExit("benchmark evaluation must not upload raw images or labels")
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
               for name, value in values.items():
@@ -110,11 +128,12 @@ jobs:
           print(
               f"Resolved HF request: dataset={values['HF_DATASET_SELECTION']}, "
               f"max_samples_per_split={max_samples or 'all'}, max_total_gib={max_gib}, "
-              f"include_images={values['HF_INCLUDE_IMAGES']}"
+              f"include_images={values['HF_INCLUDE_IMAGES']}, evaluate_benchmark={values['HF_EVALUATE_BENCHMARK']}"
           )
           PY
 
       - name: Stream paired images and labels from Hugging Face
+        id: fetch_data
         run: >-
           python tools/ocr/fetch_hf_datasets.py
           --dataset "$HF_DATASET_SELECTION"
@@ -161,6 +180,119 @@ jobs:
           path: ${{ runner.temp }}/persian-ocr-hf-data/
           if-no-files-found: error
           retention-days: 3
+
+      - name: Install CPU dependencies for external benchmark evaluation
+        if: ${{ env.HF_EVALUATE_BENCHMARK == 'true' }}
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir -r tools/ocr/requirements-train.txt
+          python -m pip install --disable-pip-version-check --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu
+
+      - name: Verify the committed DastKhat checkpoint before external evaluation
+        id: verify_checkpoint
+        if: ${{ env.HF_EVALUATE_BENCHMARK == 'true' }}
+        run: python tools/ocr/verify_checkpoint.py models/ocr/dastkhat/dastkhat_crnn.pt
+
+      - name: Evaluate both benchmark source groups without training on them
+        id: evaluate_benchmark
+        if: ${{ env.HF_EVALUATE_BENCHMARK == 'true' }}
+        run: >-
+          python tools/ocr/evaluate_benchmark.py
+          --model models/ocr/dastkhat/dastkhat_crnn.pt
+          --data-dir "$RUNNER_TEMP/persian-ocr-hf-data"
+          --output models/ocr/dastkhat/benchmark-evaluation.json
+          --batch-size 8
+
+      - name: Add aggregate benchmark metrics to the run summary
+        if: ${{ env.HF_EVALUATE_BENCHMARK == 'true' && steps.evaluate_benchmark.outcome == 'success' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("models/ocr/dastkhat/benchmark-evaluation.json").read_text(encoding="utf-8"))
+          lines = [
+              "## External Persian OCR benchmark (evaluation only)",
+              "",
+              f"- Dataset-card license field: `{report['license_reported_by_dataset_card']}`.",
+              f"- Rows fetched: {report['fetched_rows']:,}; no benchmark images, labels, or per-sample predictions were uploaded or committed.",
+              "- The `handwriting` and `printed` source groups were evaluated separately; neither was used for training, vocabulary fitting, or checkpoint selection.",
+              "",
+              "| Source group | Rows | CER | WER |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          for split, metrics in sorted(report["split_metrics"].items()):
+              lines.append(f"| `{split}` | {metrics['labeled_rows']:,} | {metrics['character_error_rate']:.2%} | {metrics['word_error_rate']:.2%} |")
+          lines.extend(["", "These are descriptive external metrics, not a production-accuracy claim.", ""])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines))
+          PY
+
+      - name: Record a failed evaluation attempt without retaining benchmark data
+        if: ${{ always() && env.HF_EVALUATE_BENCHMARK == 'true' && steps.evaluate_benchmark.outcome != 'success' }}
+        env:
+          FETCH_OUTCOME: ${{ steps.fetch_data.outcome || 'skipped' }}
+          CHECKPOINT_OUTCOME: ${{ steps.verify_checkpoint.outcome || 'skipped' }}
+          EVALUATION_OUTCOME: ${{ steps.evaluate_benchmark.outcome || 'skipped' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = {
+              "dataset": "Reza2kn/persian-ocr-double-benchmark",
+              "status": "unavailable",
+              "fetch_step": os.environ["FETCH_OUTCOME"],
+              "checkpoint_step": os.environ["CHECKPOINT_OUTCOME"],
+              "evaluation_step": os.environ["EVALUATION_OUTCOME"],
+              "training_used": False,
+              "images_uploaded_or_committed": False,
+              "note": "No raw benchmark data was retained. See the failed step in this workflow run for details.",
+          }
+          target = Path(os.environ["RUNNER_TEMP"]) / "benchmark-evaluation-attempt.json"
+          target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n## External benchmark evaluation\n\nThis attempt did not produce metrics; no raw benchmark data was retained. See the failed step above.\n")
+          PY
+
+      - name: Upload aggregate-only benchmark evaluation results
+        if: ${{ always() && env.HF_EVALUATE_BENCHMARK == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: persian-ocr-benchmark-evaluation-${{ github.run_id }}
+          path: |
+            models/ocr/dastkhat/benchmark-evaluation.json
+            models/ocr/dastkhat/training-metrics.json
+            models/ocr/dastkhat/summary.md
+            ${{ runner.temp }}/persian-ocr-hf-data/summary.json
+            ${{ runner.temp }}/persian-ocr-hf-data/summary.md
+            ${{ runner.temp }}/benchmark-evaluation-attempt.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Commit aggregate-only metrics and consume the one-shot request
+        if: ${{ always() && env.HF_EVALUATE_BENCHMARK == 'true' }}
+        env:
+          EVALUATION_OUTCOME: ${{ steps.evaluate_benchmark.outcome || 'skipped' }}
+        run: |
+          set -euo pipefail
+          request=tools/ocr/full-fetch-request.json
+          if [ -f "$request" ]; then
+            rm "$request"
+            git add -u -- "$request"
+          fi
+          if [ "$EVALUATION_OUTCOME" = success ]; then
+            git add models/ocr/dastkhat/benchmark-evaluation.json models/ocr/dastkhat/training-metrics.json models/ocr/dastkhat/summary.md
+          fi
+          if git diff --cached --quiet; then
+            echo "No aggregate metrics or one-shot request changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Evaluate DastKhat on the external Persian OCR benchmark"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
   training_request:
     if: ${{ github.event_name == 'push' }}
@@ -313,7 +445,7 @@ jobs:
           rows = sum(int(split.get("rows_written", 0)) for split in splits)
           if rows < 2:
               raise SystemExit(f"DastKhat fetch returned too few rows: {rows}")
-          print(f"License guard passed: {license_name}; prepared {rows} DastKhat rows. The benchmark with unresolved license and source-split roles is excluded from training and evaluation.")
+          print(f"License guard passed: {license_name}; prepared {rows} DastKhat rows. The separate benchmark is reserved for external evaluation only, never training.")
           PY
 
       - name: Check OCR source syntax and writer-disjoint data guards
@@ -331,7 +463,29 @@ jobs:
           --batch-size "$TRAIN_BATCH_SIZE"
           --seed "$TRAIN_SEED"
 
-      - name: Record benchmark evaluation as skipped pending license clarification
+      - name: Fetch the benchmark into temporary storage for evaluation only
+        id: fetch_benchmark
+        continue-on-error: true
+        run: >-
+          python tools/ocr/fetch_hf_datasets.py
+          --dataset printed
+          --max-samples-per-split 0
+          --max-total-gib 4
+          --output "$RUNNER_TEMP/persian-ocr-benchmark-eval"
+
+      - name: Evaluate both benchmark source groups without training on them
+        id: evaluate_benchmark
+        if: ${{ steps.fetch_benchmark.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          python tools/ocr/evaluate_benchmark.py
+          --model "$RUNNER_TEMP/dastkhat-crnn/dastkhat_crnn.pt"
+          --data-dir "$RUNNER_TEMP/persian-ocr-benchmark-eval"
+          --output "$RUNNER_TEMP/dastkhat-crnn/benchmark-evaluation.json"
+          --batch-size "$TRAIN_BATCH_SIZE"
+
+      - name: Record an unavailable benchmark evaluation without losing the trained model
+        if: ${{ steps.fetch_benchmark.outcome != 'success' || steps.evaluate_benchmark.outcome == 'failure' }}
         run: |
           python - <<'PY'
           import json
@@ -339,15 +493,16 @@ jobs:
           from pathlib import Path
 
           output = Path(os.environ["RUNNER_TEMP"]) / "dastkhat-crnn"
+          fetch_outcome = "${{ steps.fetch_benchmark.outcome }}"
+          evaluate_outcome = "${{ steps.evaluate_benchmark.outcome }}"
           report = {
               "dataset": "Reza2kn/persian-ocr-double-benchmark",
-              "status": "skipped",
-              "reason": "license_and_source_split_roles_unconfirmed",
-              "fetch_step": "not_run",
-              "evaluation_step": "skipped",
+              "status": "unavailable",
+              "fetch_step": fetch_outcome,
+              "evaluation_step": evaluate_outcome,
               "training_used": False,
               "images_uploaded_or_committed": False,
-              "note": "Benchmark evaluation is intentionally withheld until its license and source-split roles are clarified. This training job uses only DastKhat.",
+              "note": "The model was still trained and saved on DastKhat. Benchmark evaluation did not complete; see the GitHub Actions log for the failing step.",
           }
           (output / "benchmark-evaluation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           metrics_path = output / "training-metrics.json"
@@ -355,7 +510,7 @@ jobs:
           metrics["external_evaluation"] = report
           metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           with (output / "summary.md").open("a", encoding="utf-8") as summary_file:
-              summary_file.write("\n## External benchmark evaluation\n\nSkipped: the benchmark license and source-split roles remain unconfirmed. No benchmark data was used by this DastKhat-only training job.\n")
+              summary_file.write("\n## External benchmark evaluation\n\nBenchmark metrics are unavailable for this run; the DastKhat model and held-out-writer metrics are still saved. See the GitHub Actions log for details.\n")
           PY
 
       - name: Verify the trained checkpoint can be loaded and run

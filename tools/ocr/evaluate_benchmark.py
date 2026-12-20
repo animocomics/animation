@@ -137,6 +137,7 @@ def main() -> int:
 
     license_name = str(metadata.get("license") or "").strip() or "unspecified"
     result = {
+        "status": "complete",
         "model": checkpoint.get("architecture"),
         "dataset": BENCHMARK_REPO,
         "license_reported_by_dataset_card": license_name,
@@ -173,8 +174,13 @@ def main() -> int:
                 f"- `{split_name}`: {values['labeled_rows']:,} rows; CER **{values['character_error_rate']:.2%}**; WER **{values['word_error_rate']:.2%}**."
             )
         lines.extend(["", "These descriptive external metrics are not a production accuracy claim.", ""])
-        with summary_path.open("a", encoding="utf-8") as summary_file:
-            summary_file.write("\n".join(lines))
+        existing_summary = summary_path.read_text(encoding="utf-8")
+        # Replace any older skipped/unavailable note instead of leaving two contradictory statuses.
+        marker = "## External benchmark evaluation"
+        if marker in existing_summary:
+            existing_summary = existing_summary.split(marker, 1)[0].rstrip()
+        updated_summary = existing_summary.rstrip() + "\n\n" + "\n".join(lines).lstrip() + "\n"
+        summary_path.write_text(updated_summary, encoding="utf-8")
     print(f"Benchmark evaluation report saved to {args.output}; license={license_name}; evaluation only.")
     return 0
 

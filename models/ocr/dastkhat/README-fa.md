@@ -7,7 +7,7 @@
 - منبع: `MrFarahmand/DastKhat`، کارت Hugging Face مجوز `CC-BY-4.0` را اعلام می‌کند. مخزن GitHub همین پروژه مجوز MIT دارد؛ این دو را یکی فرض نمی‌کنیم و برای داده/مدلِ آموزش‌دیده انتساب CC BY 4.0 را نگه می‌داریم.
 - انتساب: DastKhat، AmirReza Farahmand — [مخزن](https://github.com/AmirRezaFarahmand/DastKhat) و [کارت داده](https://huggingface.co/datasets/MrFarahmand/DastKhat).
 - جداسازی داخلی با `participant_id` است: نویسنده‌های train و validation مشترک نیستند. این یک holdout داخلی است، نه benchmark رسمی.
-- تصاویر benchmark چاپی/دست‌نویس به‌دلیل مجوز اعلام‌نشده وارد آموزش یا انتشار نشده‌اند.
+- benchmark چاپی/دست‌نویس فقط برای ارزیابی بیرونیِ همین checkpoint استفاده می‌شود؛ به آموزش، واژگان یا انتخاب checkpoint وارد نمی‌شود. تصاویر و برچسب‌های خام فقط موقت روی runner هستند و منتشر یا commit نمی‌شوند.
 
 ## فایل‌های خروجی پس از آموزش موفق
 
