@@ -9,6 +9,7 @@ in the manifest. It never commits dataset content into the source repository.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -26,11 +27,23 @@ DATASET_ATTRIBUTION = {
     "dastkhat": "DastKhat, AmirReza Farahmand — https://github.com/AmirRezaFarahmand/DastKhat",
     "printed": "Persian OCR Double Benchmark, Reza2kn — https://huggingface.co/datasets/Reza2kn/persian-ocr-double-benchmark",
 }
-IMAGE_COLUMNS = ("image", "img", "picture", "image_path", "image_file", "path", "file")
+IMAGE_COLUMNS = ("image", "img", "picture", "image_path", "image_file", "file_name", "filename", "path", "file")
 TEXT_COLUMNS = ("text", "label", "transcription", "transcript", "ground_truth", "reference", "target", "sentence")
 ID_COLUMNS = ("sample_id", "example_id", "id", "uid")
 WRITER_COLUMNS = ("participant_id", "writer_id", "writer", "author_id")
+METADATA_FILENAMES = {"metadata.csv", "metadata.jsonl", "metadata.parquet"}
 MAX_IMAGE_PIXELS = 100_000_000
+
+
+class _RowStream:
+    """Small metadata-only stream compatible with the dataset split interface below."""
+
+    def __init__(self, rows: list[dict[str, Any]], columns: list[str]):
+        self._rows = rows
+        self.column_names = columns
+
+    def __iter__(self):
+        return iter(self._rows)
 
 
 def choose_column(columns: Iterable[str], candidates: Iterable[str]) -> str | None:
@@ -60,7 +73,7 @@ def value_as_text(value: Any) -> str:
     return str(value)
 
 
-def _image_from_value(value: Any, repo_id: str, token: str | None):
+def _image_from_value(value: Any, repo_id: str, token: str | None, revision: str | None = None):
     """Decode a HF Image value or retrieve a relative image file from that dataset repo."""
     from PIL import Image
 
@@ -103,6 +116,7 @@ def _image_from_value(value: Any, repo_id: str, token: str | None):
             repo_id=repo_id,
             filename=relative.as_posix(),
             repo_type="dataset",
+            revision=revision,
             token=token or None,
         )
         return Image.open(resolved)
@@ -124,11 +138,12 @@ def save_image(
     repo_id: str,
     token: str | None,
     target_height: int = 0,
+    revision: str | None = None,
 ) -> tuple[int, int, int, str]:
     """Save a lossless PNG; optionally normalize it to compact grayscale model geometry."""
     from PIL import Image, ImageOps
 
-    source_image = _image_from_value(value, repo_id, token)
+    source_image = _image_from_value(value, repo_id, token, revision=revision)
     oriented = None
     rgb = None
     grayscale = None
@@ -204,6 +219,172 @@ def _iter_splits(loaded: Any) -> list[tuple[str, Any]]:
     return [("default", loaded)]
 
 
+def _read_metadata_rows(path: Path, extension: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Read a small dataset metadata file without exposing its rows in logs or reports."""
+    if extension == ".csv":
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            raw_columns = reader.fieldnames or []
+            columns = [str(name).lstrip("\ufeff").strip() for name in raw_columns]
+            if not columns or any(not name for name in columns):
+                raise ValueError("metadata CSV has no usable header")
+            if len({name.casefold() for name in columns}) != len(columns):
+                raise ValueError("metadata CSV has duplicate column names")
+            rows: list[dict[str, Any]] = []
+            for row_number, raw_row in enumerate(reader, start=2):
+                if None in raw_row:
+                    raise ValueError(f"metadata CSV row {row_number} has more values than its header")
+                rows.append({
+                    str(name).lstrip("\ufeff").strip(): value
+                    for name, value in raw_row.items()
+                    if name is not None
+                })
+            return columns, rows
+
+    if extension == ".jsonl":
+        rows = []
+        column_names: list[str] = []
+        with path.open("r", encoding="utf-8-sig") as source:
+            for row_number, line in enumerate(source, start=1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(f"metadata JSONL row {row_number} is not an object")
+                row = {str(name).lstrip("\ufeff").strip(): value for name, value in row.items()}
+                for name in row:
+                    if name not in column_names:
+                        column_names.append(name)
+                rows.append(row)
+        return column_names, rows
+
+    if extension == ".parquet":
+        import pyarrow.parquet as parquet
+
+        table = parquet.read_table(path)
+        return [str(name) for name in table.column_names], table.to_pylist()
+
+    raise ValueError("unsupported metadata file format")
+
+
+def _resolve_metadata_image_path(
+    value: Any,
+    metadata_path: str,
+    repo_files: set[str],
+    files_by_basename: dict[str, list[str]],
+) -> Any:
+    """Resolve a metadata image reference to one file at the pinned HF repository revision."""
+    if isinstance(value, dict):
+        image_path = value.get("path")
+        if isinstance(image_path, (str, os.PathLike)):
+            result = dict(value)
+            result["path"] = _resolve_metadata_image_path(
+                image_path, metadata_path, repo_files, files_by_basename
+            )
+            return result
+        return value
+    if not isinstance(value, (str, os.PathLike)):
+        return value
+
+    raw_path = str(value).strip()
+    if not raw_path or raw_path.startswith(("http://", "https://")):
+        raise ValueError("metadata image reference is empty or remote")
+    relative = PurePosixPath(raw_path.replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise ValueError("metadata image reference is unsafe")
+
+    candidates = [relative.as_posix()]
+    metadata_parent = PurePosixPath(metadata_path).parent
+    if metadata_parent.parts:
+        candidates.append((metadata_parent / relative).as_posix())
+    matches = list(dict.fromkeys(candidate for candidate in candidates if candidate in repo_files))
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError("metadata image reference matches multiple files in the pinned dataset revision")
+
+    basename_matches = files_by_basename.get(relative.name, [])
+    if len(basename_matches) == 1:
+        return basename_matches[0]
+    if len(basename_matches) > 1:
+        raise ValueError("metadata image basename is ambiguous in the pinned dataset revision")
+    raise ValueError("metadata image reference does not match a file in the pinned dataset revision")
+
+
+def _load_metadata_streams(repo_id: str, token: str | None, revision: str | None) -> dict[str, _RowStream]:
+    """Read nonstandard image/text metadata when HF ImageFolder rejects its missing `file_name`."""
+    from huggingface_hub import HfApi, hf_hub_download
+
+    repo_files = set(HfApi().list_repo_files(
+        repo_id=repo_id,
+        repo_type="dataset",
+        revision=revision,
+        token=token or None,
+    ))
+    metadata_paths = sorted(
+        filename for filename in repo_files if PurePosixPath(filename).name.casefold() in METADATA_FILENAMES
+    )
+    if not metadata_paths:
+        raise ValueError("no supported metadata file was found in the dataset repository")
+
+    files_by_basename: dict[str, list[str]] = {}
+    for filename in repo_files:
+        files_by_basename.setdefault(PurePosixPath(filename).name, []).append(filename)
+
+    rows_by_split: dict[str, list[dict[str, Any]]] = {}
+    columns_by_split: dict[str, list[str]] = {}
+    recognized_splits = {"train", "validation", "valid", "test", "handwriting", "printed"}
+    for metadata_path in metadata_paths:
+        extension = PurePosixPath(metadata_path).suffix.casefold()
+        local_path = Path(hf_hub_download(
+            repo_id=repo_id,
+            filename=metadata_path,
+            repo_type="dataset",
+            revision=revision,
+            token=token or None,
+        ))
+        columns, rows = _read_metadata_rows(local_path, extension)
+        if not rows:
+            raise ValueError("a dataset metadata file is empty")
+        image_column = choose_column(columns, IMAGE_COLUMNS)
+        text_column = choose_column(columns, TEXT_COLUMNS)
+        if image_column is None or text_column is None:
+            raise ValueError("dataset metadata does not expose a recognized image/text pair")
+
+        split_column = choose_column(columns, ("split", "subset", "partition"))
+        parent_name = PurePosixPath(metadata_path).parent.name
+        inferred_split = parent_name if parent_name.casefold() in recognized_splits else ""
+        if split_column is None and not inferred_split:
+            if len(metadata_paths) == 1:
+                inferred_split = "train"
+            else:
+                raise ValueError("dataset metadata does not identify its upstream split")
+
+        for row in rows:
+            if split_column is not None:
+                split_value = row.get(split_column)
+                if split_value is None or not str(split_value).strip():
+                    raise ValueError("dataset metadata contains a row with no split name")
+                split_name = str(split_value).strip()
+            else:
+                split_name = inferred_split
+            previous_columns = columns_by_split.get(split_name)
+            if previous_columns is not None and {name.casefold() for name in previous_columns} != {
+                name.casefold() for name in columns
+            }:
+                raise ValueError("metadata files for one split have different schemas")
+            columns_by_split.setdefault(split_name, columns)
+            row[image_column] = _resolve_metadata_image_path(
+                row.get(image_column), metadata_path, repo_files, files_by_basename
+            )
+            rows_by_split.setdefault(split_name, []).append(row)
+
+    return {
+        split_name: _RowStream(rows, columns_by_split[split_name])
+        for split_name, rows in rows_by_split.items()
+    }
+
+
 def fetch_dataset(
     key: str,
     repo_id: str,
@@ -234,13 +415,30 @@ def fetch_dataset(
     print(f"\n[{key}] loading {repo_id} (streaming; license={license_name or 'unspecified'})")
     total_written = already_written_bytes
     try:
-        loaded = load_dataset(repo_id, streaming=True, token=token or None)
+        load_options = {"streaming": True, "token": token or None}
+        if revision:
+            load_options["revision"] = revision
+        try:
+            loaded = load_dataset(repo_id, **load_options)
+        except Exception as load_error:  # noqa: BLE001 - HF ImageFolder metadata can use nonstandard image-path keys.
+            load_message = str(load_error).casefold()
+            if "metadata files" not in load_message or "file_name" not in load_message:
+                raise
+            try:
+                loaded = _load_metadata_streams(repo_id, token, revision)
+            except Exception as metadata_error:  # noqa: BLE001 - keep the failure actionable without logging sample rows.
+                raise RuntimeError(
+                    "the default Hugging Face loader rejected metadata without file_name, and "
+                    f"the explicit image/text metadata fallback failed: {type(metadata_error).__name__}: {metadata_error}"
+                ) from metadata_error
+            dataset_report["loader"] = "explicit_metadata_fallback"
+            print(f"[{key}] using explicit image/text metadata after the default folder loader rejected its schema")
     except Exception as error:  # noqa: BLE001 - retain a metadata-only partial report on fetch failures.
         dataset_report["status"] = "failed"
         dataset_report["error_type"] = type(error).__name__
         if on_progress is not None:
             on_progress(dataset_report)
-        raise
+        raise RuntimeError(f"failed to load {repo_id}: {type(error).__name__}: {error}") from error
 
     reports = dataset_report["splits"]
     try:
@@ -298,6 +496,7 @@ def fetch_dataset(
                         repo_id,
                         token,
                         target_height=image_target_height,
+                        revision=revision,
                     )
                     next_total = total_written + byte_size
                     if max_total_bytes and next_total > max_total_bytes:

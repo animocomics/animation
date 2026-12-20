@@ -149,8 +149,8 @@ jobs:
             --max-samples-per-split 0 \
             --max-total-gib "$HF_MAX_TOTAL_GIB" \
             --image-target-height 48 \
-            --output "$RUNNER_TEMP/persian-ocr-mixed-data" 2>&1 | tee "$RUNNER_TEMP/mixed-fetch.log"
-          fetch_status=${PIPESTATUS[0]}
+            --output "$RUNNER_TEMP/persian-ocr-mixed-data" > "$RUNNER_TEMP/mixed-fetch.log" 2>&1
+          fetch_status=$?
           set -e
           if [ "$fetch_status" -ne 0 ]; then
             python - "$RUNNER_TEMP/mixed-fetch.log" <<'PY'
@@ -173,6 +173,18 @@ jobs:
           PY
             exit "$fetch_status"
           fi
+          python - "$RUNNER_TEMP/persian-ocr-mixed-data/summary.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          summary = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          rows = sum(int(split.get("rows_written", 0)) for dataset in summary["datasets"] for split in dataset.get("splits", []))
+          print(f"Prepared {rows:,} rows from {len(summary['datasets'])} datasets; raw data remains in runner temporary storage.")
+          for dataset in summary["datasets"]:
+              dataset_rows = sum(int(split.get("rows_written", 0)) for split in dataset.get("splits", []))
+              print(f"  {dataset['repo_id']}: {dataset_rows:,} rows; license={dataset.get('license') or 'unspecified'}")
+          PY
 
       - name: Validate complete mixed provenance and every prepared row
         run: |

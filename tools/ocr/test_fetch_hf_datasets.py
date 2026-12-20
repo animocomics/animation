@@ -7,7 +7,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from fetch_hf_datasets import _model_input_dimensions, choose_column, safe_component, save_image, value_as_text, write_fetch_summary
+from fetch_hf_datasets import (
+    _load_metadata_streams,
+    _model_input_dimensions,
+    choose_column,
+    fetch_dataset,
+    safe_component,
+    save_image,
+    value_as_text,
+    write_fetch_summary,
+)
 
 
 class FetchHelpersTest(unittest.TestCase):
@@ -51,6 +60,93 @@ class FetchHelpersTest(unittest.TestCase):
             with Image.open(destination) as prepared:
                 self.assertEqual(prepared.size, (96, 48))
                 self.assertEqual(prepared.mode, "L")
+
+    def test_explicit_metadata_fallback_resolves_paths_and_keeps_all_rows(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            metadata_path = Path(temporary_directory) / "metadata.csv"
+            metadata_path.write_text(
+                "sample_id,participant_id,image_path,text,split\n"
+                "one,writer-a,images/one.png,first line,train\n"
+                "two,writer-b,images/two.png,second line,train\n",
+                encoding="utf-8",
+            )
+            repo_files = [
+                "data/metadata.csv",
+                "data/images/one.png",
+                "data/images/two.png",
+            ]
+            with patch("huggingface_hub.HfApi") as api_class, patch(
+                "huggingface_hub.hf_hub_download", return_value=str(metadata_path)
+            ) as download:
+                api_class.return_value.list_repo_files.return_value = repo_files
+                streams = _load_metadata_streams("example/dataset", "test-token", "a" * 40)
+
+            self.assertEqual(set(streams), {"train"})
+            self.assertEqual(streams["train"].column_names, ["sample_id", "participant_id", "image_path", "text", "split"])
+            rows = list(streams["train"])
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["image_path"], "data/images/one.png")
+            self.assertEqual(rows[1]["image_path"], "data/images/two.png")
+            self.assertEqual(rows[0]["participant_id"], "writer-a")
+            api_class.return_value.list_repo_files.assert_called_once_with(
+                repo_id="example/dataset",
+                repo_type="dataset",
+                revision="a" * 40,
+                token="test-token",
+            )
+            self.assertEqual(download.call_count, 1)
+
+    def test_explicit_metadata_fallback_refuses_ambiguous_image_basenames(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            metadata_path = Path(temporary_directory) / "metadata.csv"
+            metadata_path.write_text(
+                "image_path,text\nline.png,sample text\n",
+                encoding="utf-8",
+            )
+            repo_files = ["metadata.csv", "train/line.png", "other/line.png"]
+            with patch("huggingface_hub.HfApi") as api_class, patch(
+                "huggingface_hub.hf_hub_download", return_value=str(metadata_path)
+            ):
+                api_class.return_value.list_repo_files.return_value = repo_files
+                with self.assertRaisesRegex(ValueError, "basename is ambiguous"):
+                    _load_metadata_streams("example/dataset", None, "a" * 40)
+
+    def test_fetch_dataset_falls_back_only_for_folder_metadata_schema_errors(self):
+        class Stream:
+            column_names = ["image_path", "text", "participant_id"]
+
+            def __iter__(self):
+                return iter([{"image_path": "data/images/one.png", "text": "sample line", "participant_id": "writer-a"}])
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_directory = Path(temporary_directory)
+            revision = "a" * 40
+            with patch("fetch_hf_datasets._read_license", return_value=("CC-BY-4.0", revision)), patch(
+                "datasets.load_dataset", side_effect=ValueError("file_name must be present in metadata files")
+            ) as load_dataset, patch(
+                "fetch_hf_datasets._load_metadata_streams", return_value={"train": Stream()}
+            ), patch("fetch_hf_datasets.save_image", return_value=(100, 50, 123, "b" * 64)):
+                report, written_bytes = fetch_dataset(
+                    key="dastkhat",
+                    repo_id="MrFarahmand/DastKhat",
+                    output_dir=output_directory,
+                    token=None,
+                    max_samples_per_split=0,
+                    max_total_bytes=0,
+                    already_written_bytes=0,
+                    image_target_height=48,
+                )
+
+            load_dataset.assert_called_once_with(
+                "MrFarahmand/DastKhat",
+                streaming=True,
+                token=None,
+                revision=revision,
+            )
+            self.assertEqual(report["loader"], "explicit_metadata_fallback")
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["splits"][0]["rows_written"], 1)
+            self.assertEqual(written_bytes, 123)
 
     def test_failed_fetch_summary_records_status_without_sample_content(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

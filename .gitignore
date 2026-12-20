@@ -30,6 +30,15 @@ data/lexicon/*
 /nomreh-vm/
 # Next build output copied into the public document root during plesk builds
 /public/_next/
+# Browser OCR runtime/model assets are reproducibly copied by scripts/prepare-ocr-web-assets.cjs.
+/public/ocr/wasm/
+/public/ocr/pdfjs/
+/public/ocr/models/
+/public/ocr/pdf.worker.min.mjs
+
+# Python bytecode from OCR fetch, training, and test utilities.
+__pycache__/
+*.py[cod]
 
 # Deployment archives are built, not committed (GitHub warns over 50 MB)
 /nomreh-deploy-*.zip
