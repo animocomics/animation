@@ -130,6 +130,13 @@ def save_image(value: Any, destination: Path, repo_id: str, token: str | None) -
     return width, height, destination.stat().st_size, digest
 
 
+def _workflow_notice(message: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    safe = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::notice title=Hugging Face OCR data::{safe}")
+
+
 def _feature_summary(features: Any) -> dict[str, str]:
     if not features:
         return {}
@@ -245,6 +252,10 @@ def fetch_dataset(
         report["rows_written"] = row_count
         reports.append(report)
         print(f"[{key}/{split_name}] prepared {row_count} rows ({report['images_bytes'] / (1024**2):.1f} MiB)")
+        _workflow_notice(
+            f"{repo_id}/{split_name}: rows={row_count}, image={image_column}, text={text_column}, "
+            f"license={license_name or 'unspecified'}"
+        )
 
     dataset_report = {
         "key": key,
