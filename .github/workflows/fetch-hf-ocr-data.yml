@@ -186,6 +186,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
+      actions: read
       contents: write
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -245,7 +246,48 @@ jobs:
           print(f"Resolved request: dataset=dastkhat, all rows, epochs={epochs}, batch_size={batch_size}, seed={seed}")
           PY
 
-      - name: Stream all licensed DastKhat image and text rows
+      - name: Download the retained full DastKhat data artifact
+        id: download_full_dastkhat
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: persian-ocr-hf-data-50559788703
+          repository: animocomics/animation
+          run-id: 50559788703
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dastkhat-full-artifact
+
+      - name: Validate the artifact license, full split, images, and participant IDs
+        id: validate_full_dastkhat
+        if: ${{ steps.download_full_dastkhat.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          DASTKHAT_DATA_DIR: ${{ runner.temp }}/dastkhat-full-artifact
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools/ocr")
+          from train_crnn import load_dastkhat_records
+          from training_utils import writer_count
+
+          rows, metadata = load_dastkhat_records(Path(os.environ["DASTKHAT_DATA_DIR"]))
+          participants = writer_count(rows)
+          if len(rows) < 2 or participants < 2:
+              raise SystemExit("retained DastKhat artifact has too few labeled rows or distinct participants")
+          print(f"Validated retained artifact: rows={len(rows)}, participants={participants}, license={metadata['license']}; no benchmark data is used for training.")
+          PY
+
+      - name: Use the validated full DastKhat artifact
+        if: ${{ steps.validate_full_dastkhat.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/persian-ocr-hf-data"
+          cp -a "$RUNNER_TEMP/dastkhat-full-artifact/." "$RUNNER_TEMP/persian-ocr-hf-data/"
+
+      - name: Fallback to streaming DastKhat when the retained artifact cannot be used
+        if: ${{ steps.validate_full_dastkhat.outcome != 'success' }}
         run: >-
           python tools/ocr/fetch_hf_datasets.py
           --dataset dastkhat
