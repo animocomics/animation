@@ -1,6 +1,0 @@
-{
-  "dataset": "dastkhat",
-  "max_samples_per_split": 0,
-  "max_total_gib": 2,
-  "include_images": true
-}
