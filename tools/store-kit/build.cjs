@@ -77,6 +77,13 @@ const DEFAULT_PRESETS = {
 
 const PROFILE = fs.existsSync(PROFILE_PATH) ? JSON.parse(fs.readFileSync(PROFILE_PATH, "utf8")) : {};
 const BRAND = { ...DEFAULT_BRAND, ...(PROFILE.brand || {}) };
+const BRAND_MARK_FILE = BRAND.markImage ? path.resolve(path.dirname(PROFILE_PATH), BRAND.markImage) : "";
+if (BRAND_MARK_FILE && !fs.existsSync(BRAND_MARK_FILE)) {
+  throw new Error(`brand mark image not found: ${BRAND_MARK_FILE}`);
+}
+const BRAND_MARK_DATA = BRAND_MARK_FILE
+  ? `data:image/svg+xml;base64,${fs.readFileSync(BRAND_MARK_FILE).toString("base64")}`
+  : "";
 const SLOT = { ...DEFAULT_SLOT, ...(PROFILE.slot || {}) };
 /* Per-profile presets are merged key by key: a profile that only wants a taller headline panel
  * should not have to repeat the type sizes. Anything it leaves out comes from the defaults. */
@@ -236,8 +243,11 @@ p{font-size:${preset.body}px;font-weight:400;line-height:1.72;color:${BRAND.sub}
 .brand{display:flex;align-items:center;gap:16px}
 .brand span{width:52px;height:52px;border-radius:17px;background:${BRAND.lime};color:${BRAND.dark};font-size:30px;font-weight:900;
   display:inline-flex;align-items:center;justify-content:center}
+.brand span.is-image{background:transparent}
+.brand span img{display:block;width:100%;height:100%;object-fit:contain}
 .brand strong{font-size:30px;font-weight:900;display:block;line-height:1.2}
 .brand small{font-size:20px;font-weight:400;color:${BRAND.lime};display:block}
+.brand .sample-label{font-size:15px;font-weight:600;color:${BRAND.sub};display:block}
 .step{font-size:22px;font-weight:700;color:${tint(BRAND.lime, 0.8)};letter-spacing:.5px}
 </style></head><body>
 <div class="frame">
@@ -250,7 +260,7 @@ p{font-size:${preset.body}px;font-weight:400;line-height:1.72;color:${BRAND.sub}
   </div>
   <div class="land"></div>
   <div class="foot">
-    <div class="brand"><span>${BRAND.mark}</span><div><strong>${BRAND.name}</strong><small>${escapeHtml(BRAND.tagline)}</small></div></div>
+    <div class="brand"><span class="${BRAND_MARK_DATA ? "is-image" : ""}">${BRAND_MARK_DATA ? `<img src="${BRAND_MARK_DATA}" alt="">` : escapeHtml(BRAND.mark)}</span><div><strong>${escapeHtml(BRAND.name)}</strong><small>${escapeHtml(BRAND.tagline)}</small>${BRAND.sampleLabel ? `<small class="sample-label">${escapeHtml(BRAND.sampleLabel)}</small>` : ""}</div></div>
     <div class="step">${shot.index + 1} از ${shot.total}</div>
   </div>
 </div>

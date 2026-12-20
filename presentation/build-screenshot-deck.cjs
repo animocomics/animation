@@ -20,6 +20,8 @@ const { default: chromium } = require("@sparticuz/chromium");
 const SHOTS = path.join(__dirname, "screenshots");
 const OUT_DIR = __dirname;
 const FONTS = path.join(__dirname, "fonts");
+const BRAND_MARK = path.join(__dirname, "..", "public", "nomreh-mark.svg");
+const BRAND_MARK_DATA = `data:image/svg+xml;base64,${fs.readFileSync(BRAND_MARK).toString("base64")}`;
 const LIB_PATH = process.env.CHROME_LIB_PATH || "";
 
 /* A4 landscape at 96 dpi. */
@@ -265,7 +267,7 @@ function pageBody(page, lead, note) {
           <h1>${page.title}</h1>
           <p>${lead}</p>
         </div>
-        <div class="brand"><span>✓</span><div>نمره<small>دستیار تصحیح آزمون</small></div></div>
+        <div class="brand"><span><img src="${BRAND_MARK_DATA}" alt=""></span><div>نمره<small>دستیار تصحیح آزمون</small></div></div>
       </div>
     </header>
     <div class="flow"><b>مسیر</b><div class="track">${flow}</div></div>
@@ -290,7 +292,8 @@ function styles(print) {
   .head h1{font-size:24px;font-weight:900;line-height:1.35;margin:5px 0 2px;position:relative;z-index:1}
   .head p{font-size:11px;line-height:1.8;color:#d5e6df;position:relative;z-index:1;max-width:880px}
   .brand{display:flex;align-items:center;gap:8px;font-weight:900;font-size:18px;white-space:nowrap}
-  .brand span{width:26px;height:26px;border-radius:9px;background:#c7ed9c;color:#0d322d;display:inline-flex;align-items:center;justify-content:center;font-size:14px}
+  .brand span{width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center}
+  .brand span img{display:block;width:100%;height:100%;object-fit:contain}
   .brand small{display:block;font-size:9.5px;font-weight:500;color:#c7ed9c;margin-top:2px}
 
   .flow{display:flex;align-items:center;padding:6px 26px;background:#fff;border-bottom:1px solid #e3e9e5;flex:0 0 auto}

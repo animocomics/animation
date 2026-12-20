@@ -1,15 +1,10 @@
 #!/usr/bin/env node
 /**
- * The launcher icon and the splash screen, generated from the product's own mark.
+ * Generate Android launcher icons and splash screens from the product's source SVG.
  *
- * Capacitor's template ships a blue "C" and a blank white splash. Shipping that would mean the app on
- * a teacher's phone is recognisably a template, and the first thing they see after tapping it is a
- * white flash. Both are generated here from the same SVG that the web app uses, so the icon in the
- * store, the icon in the launcher and the icon in the browser are one drawing.
- *
- * The mark is drawn from geometry rather than rasterised from the SVG file on purpose: the repo's
- * `public/nomreh-mark.svg` has a 64 px viewBox, and scaling that to 432 px with a string-replace is
- * how an icon ends up with a soft edge. The shapes are the same four paths, at any size.
+ * The web app, store collateral and Android UI all use `public/nomreh-mark.svg`. Launcher and splash
+ * images are rasterized from that same vector at their final size; the adaptive-icon foreground uses
+ * the SVG's exact three inner paths, without its background tile, so Android's system mask can apply.
  *
  *   node tools/android/icon.cjs
  *
@@ -18,19 +13,27 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const { createCanvas } = require("@napi-rs/canvas");
+const { createCanvas, loadImage, Path2D } = require("@napi-rs/canvas");
 
 const ROOT = path.join(__dirname, "..", "..");
 const RES = path.join(ROOT, "android", "app", "src", "main", "res");
+const MARK_FILE = path.join(ROOT, "public", "nomreh-mark.svg");
 
-/** The brand, measured from the app's own stylesheet rather than invented here. */
-const BRAND = "#14b8a6";
-const DEEP = "#0f172a";
-const INK = "#04231f";
-const LIGHT = "#b7f2d8";
+/** Colors sampled directly from `public/nomreh-mark.svg` and the app's dark surface. */
+const BRAND = "#147D6F";
+const DEEP = "#0D322D";
+const PAPER = "#FFFFFF";
+const MINT = "#B7F2D8";
+
+/** The exact path geometry and stroke widths in the source SVG. */
+const PAPER_PATH = new Path2D(
+  "M18 20.5C18 17.462 20.462 15 23.5 15H42C45.038 15 47.5 17.462 47.5 20.5V43.5C47.5 46.538 45.038 49 42 49H23.5C20.462 49 18 46.538 18 43.5V20.5Z",
+);
+const RULES_PATH = new Path2D("M25 26H40M25 33H34");
+const CHECK_PATH = new Path2D("M34 40L38 44L47 34");
 
 /**
- * Density buckets Android asks for. `adaptive` icons are 108 dp with a 72 dp safe zone, so the
+ * Density buckets Android asks for. Adaptive icons are 108 dp with a 72 dp safe zone, so the
  * foreground is drawn at 108 and kept inside the middle 66 %.
  */
 const MIPMAPS = [
@@ -54,57 +57,33 @@ const SPLASHES = [
   { folder: "drawable-land-xxxhdpi", width: 1880, height: 1280 },
 ];
 
-/**
- * The mark, in a 0..1 unit box.
- *
- * Drawn rather than traced: a rounded square, two text lines and a check — the same construction as
- * `public/nomreh-mark.svg`, expressed so that any pixel size is exact.
- */
-function drawMark(context, size, options = {}) {
-  const { background = BRAND, ink = INK, accent = LIGHT, inset = 0 } = options;
+/** Render the complete source SVG. Skia keeps its edges vector-sharp at each output size. */
+function drawMark(context, size, sourceMark) {
+  context.drawImage(sourceMark, 0, 0, size, size);
+}
+
+/** Draw only the original paper, rules and check paths for an adaptive-icon foreground. */
+function drawSymbol(context, size, { inset = 0.17, paper = PAPER, rules = PAPER, check = MINT } = {}) {
   const unit = size * (1 - inset * 2);
-  const x = size * inset;
-  const y = size * inset;
-  const radius = unit * 0.3;
-  roundedRect(context, x, y, unit, unit, radius);
-  context.fillStyle = background;
-  context.fill();
+  const offset = size * inset;
+  context.save();
+  context.translate(offset, offset);
+  context.scale(unit / 64, unit / 64);
 
-  // Two ruled lines, as on the sheet the product grades.
-  context.strokeStyle = ink;
-  context.lineWidth = unit * 0.062;
   context.lineCap = "round";
-  line(context, x + unit * 0.24, y + unit * 0.3, x + unit * 0.66, y + unit * 0.3);
-  line(context, x + unit * 0.24, y + unit * 0.44, x + unit * 0.5, y + unit * 0.44);
-
-  // The tick: a mark given, not a page read.
-  context.strokeStyle = accent;
-  context.lineWidth = unit * 0.07;
-  context.beginPath();
-  context.moveTo(x + unit * 0.36, y + unit * 0.64);
-  context.lineTo(x + unit * 0.47, y + unit * 0.75);
-  context.lineTo(x + unit * 0.7, y + unit * 0.5);
-  context.stroke();
+  context.lineJoin = "round";
+  context.lineWidth = 3;
+  context.strokeStyle = paper;
+  context.stroke(PAPER_PATH);
+  context.strokeStyle = rules;
+  context.stroke(RULES_PATH);
+  context.lineWidth = 3.5;
+  context.strokeStyle = check;
+  context.stroke(CHECK_PATH);
+  context.restore();
 }
 
-function roundedRect(context, x, y, width, height, radius) {
-  context.beginPath();
-  context.moveTo(x + radius, y);
-  context.arcTo(x + width, y, x + width, y + height, radius);
-  context.arcTo(x + width, y + height, x, y + height, radius);
-  context.arcTo(x, y + height, x, y, radius);
-  context.arcTo(x, y, x + width, y, radius);
-  context.closePath();
-}
-
-function line(context, x1, y1, x2, y2) {
-  context.beginPath();
-  context.moveTo(x1, y1);
-  context.lineTo(x2, y2);
-  context.stroke();
-}
-
-/** A square PNG of `size`, transparent outside the mark when `inset` is used. */
+/** A square PNG, transparent outside the drawing when the callback leaves it transparent. */
 function square(size, draw) {
   const canvas = createCanvas(size, size);
   const context = canvas.getContext("2d");
@@ -122,13 +101,19 @@ function write(file, buffer) {
   return buffer.length;
 }
 
-function main() {
+async function main() {
+  if (!fs.existsSync(MARK_FILE)) throw new Error(`source mark is missing: ${MARK_FILE}`);
+  const sourceMark = await loadImage(MARK_FILE);
   let files = 0;
+
   for (const bucket of MIPMAPS) {
     const directory = path.join(RES, bucket.folder);
-    // The launcher icon: the mark filling the tile, as a legacy (pre-Android-8) launcher draws it.
-    files += write(path.join(directory, "ic_launcher.png"), square(bucket.size, (context, size) => drawMark(context, size))) > 0 ? 1 : 0;
-    // The round variant: a circle, so a launcher with round icons does not show a square in a mask.
+    // The legacy launcher icon is the same complete logo as the browser and store collateral.
+    files += write(path.join(directory, "ic_launcher.png"), square(bucket.size, (context, size) => {
+      drawMark(context, size, sourceMark);
+    })) > 0 ? 1 : 0;
+
+    // The round variant puts the same logo on a solid brand field before Android's circular mask.
     files += write(path.join(directory, "ic_launcher_round.png"), square(bucket.size, (context, size) => {
       context.save();
       context.beginPath();
@@ -136,16 +121,17 @@ function main() {
       context.clip();
       context.fillStyle = BRAND;
       context.fillRect(0, 0, size, size);
-      drawMark(context, size, { background: "transparent", ink: INK, accent: LIGHT });
+      drawMark(context, size, sourceMark);
       context.restore();
     })) > 0 ? 1 : 0;
-    // The adaptive foreground: transparent, and the mark kept inside the 66 % safe zone.
+
+    // Transparent source paths, inside the adaptive icon's 66% foreground safe zone.
     files += write(path.join(directory, "ic_launcher_foreground.png"), square(bucket.foreground, (context, size) => {
-      drawMark(context, size, { background: "transparent", ink: INK, accent: LIGHT, inset: 0.17 });
+      drawSymbol(context, size);
     })) > 0 ? 1 : 0;
   }
 
-  /* The splash: the product's dark background with the mark centred, no logo soup and no slogan. */
+  /* Dark brand surface, with the same source mark centered. */
   for (const splash of SPLASHES) {
     const canvas = createCanvas(splash.width, splash.height);
     const context = canvas.getContext("2d");
@@ -154,25 +140,29 @@ function main() {
     const size = Math.round(Math.min(splash.width, splash.height) * 0.32);
     context.save();
     context.translate((splash.width - size) / 2, (splash.height - size) / 2);
-    drawMark(context, size);
+    drawMark(context, size, sourceMark);
     context.restore();
     const buffer = canvas.toBuffer("image/png");
     canvas.width = 1;
     canvas.height = 1;
     files += write(path.join(RES, splash.folder, "splash.png"), buffer) > 0 ? 1 : 0;
   }
-  // The drawable the launch theme points at, for a device whose bucket is missing.
+
+  // The drawable the launch theme points at, for a device whose density bucket is missing.
   const base = createCanvas(480, 480);
   const baseContext = base.getContext("2d");
   baseContext.fillStyle = DEEP;
   baseContext.fillRect(0, 0, 480, 480);
   baseContext.save();
   baseContext.translate(144, 144);
-  drawMark(baseContext, 192);
+  drawMark(baseContext, 192, sourceMark);
   baseContext.restore();
   files += write(path.join(RES, "drawable", "splash.png"), base.toBuffer("image/png")) > 0 ? 1 : 0;
 
   console.log(`launcher icons and splash screens: ${files} files in android/app/src/main/res`);
 }
 
-main();
+main().catch((error) => {
+  console.error(error.stack || error);
+  process.exitCode = 1;
+});

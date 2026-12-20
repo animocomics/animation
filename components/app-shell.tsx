@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, BookOpen, Check, CheckCheck, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
+import { BarChart3, Bell, BookOpen, Check, ChevronLeft, CircleHelp, ClipboardCheck, Cloud, FileStack, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Menu, Plus, ShieldCheck, Sparkles, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { faDate, faNumber } from "../lib/utils";
 
@@ -39,11 +39,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, providerStatus, saveState, storageReady, exams, toasts, dismissToast } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [todayLabel, setTodayLabel] = useState("");
   const isAdmin = user.role === "admin";
   const isKnowledge = user.role === "knowledge";
   const isTeacher = user.role === "teacher";
 
   useEffect(() => { setMobileOpen(false); setNotificationsOpen(false); }, [pathname]);
+  useEffect(() => {
+    setTodayLabel(faDate(new Date(), { weekday: "long", day: "numeric", month: "long" }));
+  }, []);
   const reviewCount = useMemo(() => exams.reduce((sum, exam) => sum + exam.submissions.filter((submission) => submission.status === "needs_review").length, 0), [exams]);
   const currentPage = pageTitles.find((page) => page.match(pathname)) ?? pageTitles[0];
   const firstReviewExam = exams.find((exam) => exam.submissions.some((submission) => submission.status === "needs_review"));
@@ -58,7 +62,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {mobileOpen && <button className="sidebar-overlay" aria-label="بستن منو" onClick={() => setMobileOpen(false)} />}
       <aside className={`sidebar ${mobileOpen ? "is-open" : ""}`} aria-label="ناوبری اصلی">
         <div className="brand-row">
-          <Link href={isAdmin ? "/admin" : isKnowledge ? "/knowledge" : "/"} className="brand" aria-label="نمره، صفحهٔ اصلی"><span className="brand-mark"><CheckCheck size={25} strokeWidth={2.5} /></span><span className="brand-name">نمره</span></Link>
+          <Link href={isAdmin ? "/admin" : isKnowledge ? "/knowledge" : "/"} className="brand" aria-label="نمره، صفحهٔ اصلی"><span className="brand-mark"><img src="/nomreh-mark.svg" width="39" height="39" alt="" /></span><span className="brand-name">نمره</span></Link>
           <button className="icon-button sidebar-close" onClick={() => setMobileOpen(false)} aria-label="بستن منو"><X size={20} /></button>
         </div>
         <div className="workspace-switcher">
@@ -106,7 +110,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <header className="topbar">
           <div className="topbar-title"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Menu size={22} /></button><div><h1>{currentPage.title}</h1><p>{currentPage.subtitle}</p></div></div>
           <div className="topbar-actions">
-            <span className="topbar-date">{faDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}</span>
+            <span className="topbar-date">{todayLabel}</span>
             {/* A teacher sees the service state but is not handed a door to the operator's settings
              * page; the pill is a plain indicator for them and a link only for the admin. */}
             {isAdmin ? (
@@ -121,7 +125,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="topbar-user"><span className="user-avatar" title={user.displayName}>{user.displayName.trim().charAt(0) || "م"}</span><button className="icon-button logout-button" onClick={logout} aria-label="خروج از حساب" title="خروج از حساب"><LogOut size={18} /></button></div>
           </div>
         </header>
-        <main className="page-content">{isAdmin || storageReady ? children : <div className="workspace-loading"><span className="brand-mark"><CheckCheck size={25} /></span><strong>{isAdmin ? "مدیریت سامانه آماده می‌شود" : "فضای کاری امن شما آماده می‌شود"}</strong><LoaderCircle className="spin-icon" size={21} /><p>{isAdmin ? "در حال خواندن وضعیت سرویس و حساب‌ها…" : "در حال خواندن کلاس‌ها، آزمون‌ها و نتایج…"}</p></div>}</main>
+        <main className="page-content">{isAdmin || storageReady ? children : <div className="workspace-loading"><span className="brand-mark"><img src="/nomreh-mark.svg" width="39" height="39" alt="" /></span><strong>{isAdmin ? "مدیریت سامانه آماده می‌شود" : "فضای کاری امن شما آماده می‌شود"}</strong><LoaderCircle className="spin-icon" size={21} /><p>{isAdmin ? "در حال خواندن وضعیت سرویس و حساب‌ها…" : "در حال خواندن کلاس‌ها، آزمون‌ها و نتایج…"}</p></div>}</main>
       </div>
 
       {isTeacher && <Link href="/grading" className="floating-create" title="آزمون جدید"><Plus size={22} /><span>آزمون جدید</span></Link>}

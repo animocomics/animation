@@ -68,9 +68,12 @@ npx tsx tools/demo-data.ts
 عکس نتیجه یک اسپینر است.
 
 ```bash
-NOMREH_DATA_DIR=/tmp/shots-data NOMREH_SECRET_KEY=shots-key npm run build
-NOMREH_DATA_DIR=/tmp/shots-data NOMREH_SECRET_KEY=shots-key npx next start -H 0.0.0.0 -p 3000
+npm run build:source
+npm run build:assets
+NOMREH_DATA_DIR=/tmp/shots-data NOMREH_SECRET_KEY=shots-key HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js
 ```
+
+`npm run build` در این مخزن عمداً no-op است و `next start` با خروجی standalone مسیر اجرای مستند نیست؛ برای capture از فایل ساخته‌شدهٔ standalone استفاده کنید.
 
 بررسی سلامت:
 

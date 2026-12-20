@@ -7,12 +7,13 @@
  *
  * Run: node presentation/build-infographic.cjs
  */
-const { createCanvas, GlobalFonts } = require("@napi-rs/canvas");
+const { createCanvas, GlobalFonts, loadImage } = require("@napi-rs/canvas");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const HERE = __dirname;
 const FONT_DIR = path.join(HERE, "fonts");
+const BRAND_MARK = path.join(HERE, "..", "public", "nomreh-mark.svg");
 for (const weight of ["Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"]) {
   GlobalFonts.registerFromPath(path.join(FONT_DIR, `Vazirmatn-${weight}.ttf`), `Vazir${weight}`);
 }
@@ -311,12 +312,9 @@ function backdrop(g) {
   g.fillRect(0, 0, W, 1100);
 }
 
-function header(g, pageNumber, kicker) {
-  // Brand mark: a rounded tile with the product's initial, then the wordmark.
-  roundRect(g, W - 96 - 74, 62, 74, 74, 22);
-  g.fillStyle = C.brandDeep;
-  g.fill();
-  label(g, "ن", W - 96 - 22, 118, { size: 40, weight: "Black", color: C.lime });
+function header(g, pageNumber, kicker, brandMark) {
+  // Use the product's source SVG instead of recreating a second logo in the collateral.
+  g.drawImage(brandMark, W - 96 - 74, 62, 74, 74);
 
   label(g, "نمره", W - 190, 100, { size: 38, weight: "Black", color: C.ink });
   label(g, kicker, W - 190, 130, { size: 20, weight: "Medium", color: C.muted });
@@ -363,11 +361,11 @@ function sectionHead(g, x, y, index, title, lead) {
 
 /* ---------------------------------------------------------------- page 1 */
 
-function pageOne() {
+function pageOne(brandMark) {
   const canvas = createCanvas(W, H);
   const g = canvas.getContext("2d");
   backdrop(g);
-  header(g, 1, "سامانهٔ تصحیح برگه‌های امتحانی");
+  header(g, 1, "سامانهٔ تصحیح برگه‌های امتحانی", brandMark);
 
   const right = W - 96;
   const gutter = 96;
@@ -430,7 +428,7 @@ function pageOne() {
   /* ۱ — what the system does at each stage */
   cursor = sectionHead(g, right, bandY + bandH + 92, 1, "جریان کار", "چهار مرحله، با خروجی مشخص در هر مرحله");
   const steps = [
-    ["دریافت برگه", "عکس یا PDF برگه، یک یا چند فایل برای یک دانش‌آموز. صفحات PDF روی سرور رندر می‌شوند و پیش‌نمایش صفحه‌به‌صفحه دارند.", "scan"],
+    ["دریافت برگه", "عکس یا PDF برگه، یک یا چند فایل برای یک دانش‌آموز. صفحات PDF در runtime نمره رندر می‌شوند و پیش‌نمایش صفحه‌به‌صفحه دارند.", "scan"],
     ["بازخوانی", "پاسخ‌ها، نام و مشخصات از روی خود برگه خوانده می‌شود. هویت با فهرست کلاس تطبیق داده می‌شود و در موارد مبهم کنار گذاشته می‌شود.", "userCheck"],
     ["ارزیابی", "هر سؤال با بارم و معیارهای همان آزمون سنجیده می‌شود؛ نمرهٔ جزئی، پاسخ جایگزین و خطای انتقالی نیز محاسبه می‌شود.", "ruler"],
     ["ثبت و کارنامه", "برای هر سؤال، نمره، شاهدِ صفحه و دلیل ارزیابی ثبت می‌شود. کارنامهٔ کلاس و گزارش سؤال‌به‌سؤال تولید می‌شود.", "report"],
@@ -509,11 +507,11 @@ function pageOne() {
 
 /* ---------------------------------------------------------------- page 2 */
 
-function pageTwo() {
+function pageTwo(brandMark) {
   const canvas = createCanvas(W, H);
   const g = canvas.getContext("2d");
   backdrop(g);
-  header(g, 2, "روش ارزیابی، کنترل‌ها و محدودیت‌ها");
+  header(g, 2, "روش ارزیابی، کنترل‌ها و محدودیت‌ها", brandMark);
 
   const right = W - 96;
   const gutter = 96;
@@ -534,7 +532,7 @@ function pageTwo() {
   const method = [
     ["بارم و معیار", "برای هر سؤال، بارم و معیارهای نمره تعریف می‌شود؛ پاسخ جایگزین و نمرهٔ جزئی پذیرفته می‌شود.", "ruler", C.brand, C.mint],
     ["تطبیق قطعی تستی", "گزینه از روی برگه خوانده و با شماره یا برچسب همان سؤال تطبیق داده می‌شود؛ علامت چندگانه برای بازبینی متوقف می‌شود.", "checkCircle", C.blue, C.blueBg],
-    ["بازمحاسبهٔ سروری", "جمع نمره‌ها و سقف هر سؤال روی سرور بازمحاسبه و محدود می‌شود؛ خطای انتقالی محاسباتی جدا محاسبه می‌شود.", "scale", C.violet, C.violetBg],
+    ["بازمحاسبهٔ ایمن", "جمع نمره‌ها و سقف هر سؤال در runtime سامانه بازمحاسبه و محدود می‌شود؛ خطای انتقالی محاسباتی جدا محاسبه می‌شود.", "scale", C.violet, C.violetBg],
     ["ممیزی دوم", "در حالت‌های متعادل و دقیق، موارد پرچم‌دار یک بار دیگر ارزیابی می‌شوند و نتیجهٔ دوم ثبت می‌شود.", "scan", C.amber, C.amberBg],
   ];
   const gap = 22;
@@ -624,7 +622,7 @@ function pageTwo() {
   /* ۷ — data handling and the limits, side by side: the two questions a buyer asks in that order */
   cursor = sectionHead(g, right, cursor + 64, 7, "داده و محدودیت‌ها", "نگهداری داده، و آنچه سامانه انجام نمی‌دهد");
   const facts = [
-    ["داده", "پایگاه‌داده و برگه‌ها روی همان سرور نگهداری می‌شوند، مسیر داده قابل تعیین است و پشتیبان‌گیری از یک مسیر انجام می‌شود. دسترسی هر نقش جدا کنترل می‌شود.", "home", C.brand, C.mint, C.mintStrong],
+    ["داده", "در نسخهٔ وب فایل‌ها روی سرور استقرار و در APK Android روی گوشی می‌مانند. در هر دو، محتوای لازم برای تصحیح به Provider پیکربندی‌شده ارسال می‌شود؛ ماندگاری سمت آن تابع همان سرویس است.", "home", C.brand, C.mint, C.mintStrong],
     ["محدودیت", "خروجی پیش‌نویس است و بدون تأیید معلم نمرهٔ نهایی محسوب نمی‌شود. کیفیت تصویر و خوانا بودن دست‌خط بر بازخوانی اثر دارد و موارد مشکوک به بازبینی می‌رود. دقت عددی تعهد نمی‌شود.", "scale", C.amber, C.amberBg, "#f0dcc0"],
   ];
   const fh = 190;
@@ -665,18 +663,19 @@ function pageTwo() {
 
 /* ---------------------------------------------------------------- output */
 
-const outputs = [];
-const pages = [pageOne(), pageTwo()];
-pages.forEach((canvas, index) => {
-  const png = canvas.toBuffer("image/png");
-  const file = path.join(HERE, `nomreh-infographic-${index + 1}.png`);
-  fs.writeFileSync(file, png);
-  outputs.push({ file, bytes: png.length });
-  console.log(`${path.basename(file)}  ${(png.length / 1024).toFixed(0)} KB`);
-});
-
-/* A two-page PDF that embeds the same images, so the deliverable prints as one document. */
 (async () => {
+  const brandMark = await loadImage(BRAND_MARK);
+  const outputs = [];
+  const pages = [pageOne(brandMark), pageTwo(brandMark)];
+  pages.forEach((canvas, index) => {
+    const png = canvas.toBuffer("image/png");
+    const file = path.join(HERE, `nomreh-infographic-${index + 1}.png`);
+    fs.writeFileSync(file, png);
+    outputs.push({ file, bytes: png.length });
+    console.log(`${path.basename(file)}  ${(png.length / 1024).toFixed(0)} KB`);
+  });
+
+  /* A two-page PDF that embeds the same images, so the deliverable prints as one document. */
   const { PDFDocument, rgb } = require("pdf-lib");
   const doc = await PDFDocument.create();
   doc.setTitle("نمره — پلتفرم تصحیح برگه‌های امتحانی");
@@ -695,4 +694,7 @@ pages.forEach((canvas, index) => {
   const pdfFile = path.join(HERE, "nomreh-infographic.pdf");
   fs.writeFileSync(pdfFile, pdf);
   console.log(`nomreh-infographic.pdf  ${(pdf.length / 1024).toFixed(0)} KB`);
-})();
+})().catch((error) => {
+  console.error(error.stack || error);
+  process.exitCode = 1;
+});

@@ -1,7 +1,7 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
-import { ArrowLeft, Check, CheckCheck, Eye, EyeOff, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
+import { ArrowLeft, Check, Eye, EyeOff, FileCheck2, LoaderCircle, LockKeyhole, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
 
 function safeNextPath(value: string): string {
   return value.startsWith("/") && !value.startsWith("//") ? value : "/";
@@ -56,7 +56,7 @@ export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: {
     <main className="login-page">
       <section className="login-story" aria-label="معرفی نمره">
         <div className="login-story-glow" />
-        <div className="login-brand"><span className="brand-mark"><CheckCheck size={27} /></span><span className="brand-name">نمره</span></div>
+        <div className="login-brand"><span className="brand-mark"><img src="/nomreh-mark.svg" width="39" height="39" alt="" /></span><span className="brand-name">نمره</span></div>
         <div className="login-story-content">
           <span className="login-eyebrow"><Sparkles size={15} /> دستیار هوشمند معلم</span>
           <h1>تصحیح سریع‌تر،<br /><em>نمره‌دهی مطمئن‌تر</em></h1>
@@ -72,7 +72,7 @@ export function LoginForm({ showDemoAccounts, initialError = "", next = "/" }: {
 
       <section className="login-panel">
         <div className="login-form-wrap">
-          <div className="login-mobile-brand"><span className="brand-mark"><CheckCheck size={24} /></span><span className="brand-name">نمره</span></div>
+          <div className="login-mobile-brand"><span className="brand-mark"><img src="/nomreh-mark.svg" width="39" height="39" alt="" /></span><span className="brand-name">نمره</span></div>
           <span className="login-lock"><LockKeyhole size={23} /></span>
           <h2>به نمره خوش آمدید</h2>
           <p className="login-subtitle">برای ورود به فضای کاری، نام کاربری و رمز عبور خود را وارد کنید</p>

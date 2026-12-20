@@ -19,6 +19,7 @@ const path = require("node:path");
 const ROOT = path.join(__dirname, "..", "..");
 const SOURCE = path.join(ROOT, "mobile", "src");
 const TARGET = path.join(ROOT, "mobile", "www");
+const BRAND_MARK = path.join(ROOT, "public", "nomreh-mark.svg");
 
 function copy(from, to) {
   fs.mkdirSync(to, { recursive: true });
@@ -34,8 +35,12 @@ function main() {
   if (!fs.existsSync(path.join(SOURCE, "index.html"))) {
     throw new Error(`mobile/src/index.html is missing: the app would open to a blank page`);
   }
+  if (!fs.existsSync(BRAND_MARK)) {
+    throw new Error(`public/nomreh-mark.svg is missing: the launcher and startup page must use the product mark`);
+  }
   fs.rmSync(TARGET, { recursive: true, force: true });
   copy(SOURCE, TARGET);
+  fs.copyFileSync(BRAND_MARK, path.join(TARGET, "nomreh-mark.svg"));
   const files = [];
   const walk = (directory) => {
     for (const name of fs.readdirSync(directory)) {

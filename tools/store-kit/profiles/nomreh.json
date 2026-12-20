@@ -5,7 +5,9 @@
   "brand": {
     "name": "نمره",
     "tagline": "دستیار تصحیح آزمون",
+    "sampleLabel": "دادهٔ نمونه",
     "mark": "ن",
+    "markImage": "../../../public/nomreh-mark.svg",
     "dark": "#0d322d",
     "lime": "#c7ed9c",
     "ink": "#f3f8f6",

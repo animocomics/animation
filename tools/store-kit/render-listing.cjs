@@ -33,7 +33,10 @@ const ROOT = path.join(__dirname, "..", "..");
 const RUN = path.resolve(flag("run", path.join(ROOT, "store-assets", "nomreh", "run")));
 const OUT = path.resolve(flag("out", path.join(ROOT, "store-assets", "nomreh")));
 const FONTS = path.join(ROOT, "presentation", "fonts");
+const BRAND_MARK = path.join(ROOT, "public", "nomreh-mark.svg");
+const BRAND_MARK_DATA = `data:image/svg+xml;base64,${fs.readFileSync(BRAND_MARK).toString("base64")}`;
 const TEMPLATE = path.join(__dirname, "listing-nomreh.html");
+const LISTING_ONLY = argv.includes("--listing-only");
 
 /** The presentation sheet: the flow, in the order a teacher does it, with one number per card. */
 const FLOW = [
@@ -58,7 +61,7 @@ function inlineAssets(html) {
           ? path.join(FONTS, path.basename(file))
           : path.join(__dirname, file);
     if (!fs.existsSync(full)) throw new Error(`missing asset for the listing: ${file}`);
-    const type = full.endsWith(".png") ? "image/png" : full.endsWith(".ttf") ? "font/ttf" : "application/octet-stream";
+    const type = full.endsWith(".png") ? "image/png" : full.endsWith(".svg") ? "image/svg+xml" : full.endsWith(".ttf") ? "font/ttf" : "application/octet-stream";
     return `data:${type};base64,${fs.readFileSync(full).toString("base64")}`;
   };
   return html
@@ -92,10 +95,8 @@ const SHEET = { width: 1123, height: 794 };
 
 function presentationHtml(run) {
   const raw = (name) => `data:image/png;base64,${fs.readFileSync(path.join(RUN, "raw", name)).toString("base64")}`;
-  /* Deliberately not printing the capture timestamp: this sandbox's clock is not the operator's, and
-   * a date that is three months off on a document handed to a school is worse than no date. The
-   * version is printed instead, and it is checkable against the APK. */
-  const version = run?.version || "1.0.0";
+  /* Deliberately omit both the capture timestamp (sandbox time is unreliable) and a package version:
+   * this PDF shows a browser capture, not a built APK, so a version number would be misleading. */
   return `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><style>
 ${fontFaces()}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -103,7 +104,8 @@ html,body{width:${SHEET.width}px;height:${SHEET.height}px;background:#fff;font-f
 .sheet{width:${SHEET.width}px;height:${SHEET.height}px;padding:34px 40px 26px;display:flex;flex-direction:column;background:#fff}
 .top{display:flex;align-items:flex-start;justify-content:space-between;border-bottom:2.5px solid #147d6f;padding-bottom:14px}
 .brand{display:flex;align-items:center;gap:12px}
-.mark{width:38px;height:38px;border-radius:12px;background:#147d6f;display:grid;place-items:center}
+.mark{width:38px;height:38px;display:grid;place-items:center}
+.mark img{display:block;width:100%;height:100%;object-fit:contain}
 h1{font-size:26px;font-weight:900;letter-spacing:-.3px}
 .sub{font-size:12px;color:#5d6f6a;margin-top:3px}
 .meta{text-align:left;font-size:10.5px;color:#5d6f6a;line-height:1.7}
@@ -126,10 +128,10 @@ h1{font-size:26px;font-weight:900;letter-spacing:-.3px}
 <div class="sheet">
   <div class="top">
     <div class="brand">
-      <span class="mark"><svg width="24" height="24" viewBox="0 0 64 64" fill="none"><rect x="8" y="8" width="48" height="48" rx="14" fill="#147d6f"/><path d="M22 25h20M22 33h11" stroke="#04231f" stroke-width="4" stroke-linecap="round"/><path d="M30 43l5 5 9-11" stroke="#b7f2d8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-      <div><h1>نمره — از برگهٔ کاغذی تا نمرهٔ تأییدشده</h1><div class="sub">همهٔ تصاویر، عکس صفحهٔ واقعی برنامه در حال اجرا هستند</div></div>
+      <span class="mark"><img src="${BRAND_MARK_DATA}" alt=""></span>
+      <div><h1>نمره — از برگهٔ کاغذی تا نمرهٔ تأییدشده</h1><div class="sub">تصاویر از نسخهٔ در حال اجرا، با دادهٔ نمونه‌اند</div></div>
     </div>
-    <div class="meta">شش گام کار معلم<br>نسخهٔ ${version} · عکس صفحهٔ واقعی برنامه</div>
+    <div class="meta">شش گام کار معلم<br>عکس از برنامهٔ در حال اجرا · دادهٔ نمونه</div>
   </div>
   <div class="cards">
     ${FLOW.map(
@@ -140,7 +142,7 @@ h1{font-size:26px;font-weight:900;letter-spacing:-.3px}
   <div class="facts">
     <div><strong>تأیید معلم، شرط نهایی‌شدن</strong><span>نمرهٔ پیشنهادی مدل تا تأیید معلم نهایی نیست و تاریخچهٔ تغییرها می‌ماند.</span></div>
     <div><strong>سؤال‌به‌سؤال، نه یک عدد برای کل برگه</strong><span>هر سؤال بارم و معیار خودش را دارد و موارد کم‌اطمینان ارجاع داده می‌شوند.</span></div>
-    <div><strong>خروجی قابل استفاده</strong><span>کارنامهٔ چاپی هر دانش‌آموز، خروجی CSV نمره‌ها و گزارش کلاس.</span></div>
+    <div><strong>پردازش و نگهداری داده</strong><span>فایل‌ها روی سرور محل استقرار می‌مانند؛ برای تصحیح، محتوای لازم به سرویس هوش مصنوعیِ پیکربندی‌شده فرستاده می‌شود.</span></div>
   </div>
   <div class="rule"><span>نمره فقط با تأیید معلم نهایی می‌شود؛ مقدار پیشنهادی مدل و اصلاح‌های معلم هر دو در تاریخچه می‌مانند.</span><span dir="ltr">ir.nomreh.app</span></div>
 </div></body></html>`;
@@ -194,21 +196,21 @@ async function renderPdf(page, html, file) {
 
 async function main() {
   const runFile = path.join(RUN, "run.json");
-  const run = fs.existsSync(runFile) ? JSON.parse(fs.readFileSync(runFile, "utf8")) : null;
-  if (!run) throw new Error(`no run.json in ${RUN} — capture first with tools/store-kit/capture-nomreh.cjs`);
+  const run = !LISTING_ONLY && fs.existsSync(runFile) ? JSON.parse(fs.readFileSync(runFile, "utf8")) : null;
+  if (!LISTING_ONLY && !run) throw new Error(`no run.json in ${RUN} — capture first with tools/store-kit/capture-nomreh.cjs`);
 
   fs.mkdirSync(OUT, { recursive: true });
-  /* The store images are copied in, so the PDF can point at the same files that get uploaded and the
-   * folder stays self-contained when it is handed to someone else. */
-  const storeDir = path.join(OUT, "store", "google");
-  fs.mkdirSync(storeDir, { recursive: true });
-  for (const store of ["google", "bazaar", "myket"]) {
-    const from = path.join(RUN, "store-out", store);
-    if (!fs.existsSync(from)) continue;
-    const to = path.join(OUT, "store", store);
-    fs.mkdirSync(to, { recursive: true });
-    for (const name of fs.readdirSync(from)) {
-      if (name.endsWith(".png")) fs.copyFileSync(path.join(from, name), path.join(to, name));
+  if (!LISTING_ONLY) {
+    /* The store images are copied in, so the PDF can point at the same files that get uploaded and the
+     * folder stays self-contained when it is handed to someone else. */
+    for (const store of ["google", "bazaar", "myket"]) {
+      const from = path.join(RUN, "store-out", store);
+      if (!fs.existsSync(from)) continue;
+      const to = path.join(OUT, "store", store);
+      fs.mkdirSync(to, { recursive: true });
+      for (const name of fs.readdirSync(from)) {
+        if (name.endsWith(".png")) fs.copyFileSync(path.join(from, name), path.join(to, name));
+      }
     }
   }
 
@@ -238,6 +240,12 @@ async function main() {
   await listingPage.evaluate(() => document.fonts.ready);
   await assertPagesFit(listingPage);
   const listing = await renderPdf(listingPage, listingHtml, path.join(OUT, "nomreh-store-listing.pdf"));
+
+  if (LISTING_ONLY) {
+    await instance.close();
+    console.log(`store-assets/nomreh/nomreh-store-listing.pdf   ${Math.round(listing / 1024)} KB`);
+    return;
+  }
 
   /* `page.pdf()` defaults to Letter and to a viewport-derived layout. The @page rule in the sheet's
      HTML asks for A4 landscape, but `preferCSSPageSize` only honours it when the page is also laid

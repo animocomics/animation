@@ -4,6 +4,8 @@
 هر تصویر از خود برنامه گرفته شده است: یک نصب محلی با دادهٔ نمونهٔ یک معلم، ورود با حساب `teacher`،
 و عکس‌برداری از همان صفحه‌ای که کاربر می‌بیند. هیچ تصویری بازسازی یا نقاشی نشده است.
 
+این مجموعه معرفی رابط است، نه سند حریم خصوصی: در استفادهٔ واقعی فایل‌ها روی سرور محل استقرار نگهداری می‌شوند، اما برای تصحیح محتوای لازم به Provider پیکربندی‌شده ارسال می‌شود. جزئیات باید در سند سیاست دادهٔ استقرار درج شود.
+
 | فایل | چیست |
 |---|---|
 | `nomreh-screenshots-deck.pdf` | **ارائهٔ نهایی: دو صفحهٔ A4 افقی (۲۹۷×۲۱۰ میلی‌متر)، همهٔ بخش‌ها** |
@@ -68,9 +70,10 @@
 # ۱) دادهٔ نمونه در یک پوشهٔ موقت (به نصب واقعی دست نمی‌زند)
 NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npx tsx tools/demo-data.ts
 
-# ۲) اجرای برنامه روی همان پوشه (نسخهٔ build؛ در حالت dev صفحه تا hydration کامل صبر می‌کند)
-NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npm run build
-NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npx next start -p 3000
+# ۲) ساخت Production standalone و اجرای آن روی همان پوشه
+npm run build:source
+npm run build:assets
+NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js
 
 # ۳) برگه‌های نمونه، عکس‌برداری، و ساخت دو صفحهٔ ارائه
 BASE=http://127.0.0.1:3000 node tools/sample-papers.cjs

@@ -1,4 +1,6 @@
-# ارائهٔ «نمره»
+# ارائه و بستهٔ معرفی «نمره»
+
+**توجه به حریم داده:** تصاویر این پوشه با دادهٔ نمونه‌اند. نسخهٔ وب/چندکاربره داده‌ها را روی سرور محل استقرار نگه می‌دارد؛ APK Android دادهٔ کاری را در فضای خصوصی همان گوشی نگه می‌دارد و sync/backup ابری ندارد. در هر دو نسخه، محتوای لازم برای تصحیح به Provider پیکربندی‌شده ارسال می‌شود. معرفی عمومی باید این را همراه توضیح Human-in-the-loop بیان کند.
 
 | فایل | چیست |
 |---|---|
@@ -8,6 +10,15 @@
 | `build-screenshot-deck.cjs` | سازندهٔ دو صفحه از روی `screenshots/` |
 | `SCREENSHOT-RUNBOOK.md` | **دستور کامل عکس‌برداری** — برای بازتولید یا سپردن کار به ایجنت دیگر |
 | `nomreh-presentation-fa.md` | سند معرفی دو صفحه‌ای، هم‌ترتیب با اینفوگرافیک |
+| `nomreh-launch-kit-fa.md` | جمع‌بندی جایگاه‌سازی، واقعیت‌های محصول و وضعیت دارایی‌های معرفی |
+| `nomreh-product-brief-fa.md` | متن آمادهٔ بازبینی برای برگهٔ معرفی و کپی کوتاه |
+| `nomreh-faq-fa.md` | پاسخ‌های عمومی با افشای روشن مسیر داده و محدودیت‌ها |
+| `nomreh-data-handling-note-fa.md` | یادداشت فنی جریان داده و قالب اطلاع‌رسانی برای تکمیل با سیاست واقعی deployment |
+| `nomreh-demo-script-fa.md` | نریشن و shot list برای ویدئوی معرفی |
+| `nomreh-brand-guide-fa.md` | راهنمای اولیه بر اساس CSS/لوگوی موجود؛ هنوز مصوب نیست |
+| `nomreh-pilot-checklist-fa.md` | چک‌لیست آماده‌سازی دمو، پایلوت و تصمیم انتشار |
+| `nomreh-launch-checklist-fa.md` | موارد تکمیل‌شده و تصمیم‌های مانع انتشار |
+| `../docs/mixed-persian-ocr-evaluation-plan-fa.md` | پروتکل مستقل ارزیابی OCR و قالب گزارش؛ بدون ادعای نتیجه |
 | `nomreh-infographic-1.png` | صفحهٔ ۱ — مسئله و راه‌حل (۱۷۰۰×۲۴۰۰) |
 | `nomreh-infographic-2.png` | صفحهٔ ۲ — کنترل معلم، سؤال‌ها، نقش‌ها، داده (۱۷۰۰×۲۴۰۰) |
 | `nomreh-infographic.pdf` | همان دو صفحه در یک PDF دو‌صفحه‌ای A4 برای چاپ |
@@ -53,9 +64,10 @@
 # ۱) دادهٔ نمونه در یک پوشهٔ موقت (به نصب واقعی دست نمی‌زند)
 NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npx tsx tools/demo-data.ts
 
-# ۲) اجرای برنامه روی همان پوشه — نسخهٔ build، چون در حالت dev صفحه تا hydration کامل صبر می‌کند
-NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npm run build
-NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key npx next start -p 3000
+# ۲) ساخت Production standalone و اجرای آن روی همان پوشه
+npm run build:source
+npm run build:assets
+NOMREH_DATA_DIR=/tmp/nomreh-shots NOMREH_SECRET_KEY=shots-key HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js
 
 # ۳) برگه‌های نمونهٔ دانش‌آموزان، سپس عکس‌برداری
 BASE=http://127.0.0.1:3000 node tools/sample-papers.cjs

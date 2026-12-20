@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#0d322d">
   <title>نمره — راه‌اندازی سامانه</title>
   <style>
-    :root { color-scheme: dark; --bg:#0f172a; --panel:#16213a; --line:#26365c; --ink:#eef3fb; --muted:#9db0cf; --brand:#14b8a6; --bad:#f87171; }
+    :root { color-scheme: dark; --bg:#0d322d; --panel:#123e37; --line:#31564e; --ink:#eef8f4; --muted:#b8cdc5; --brand:#147d6f; --bad:#f87171; }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
     html,body { height:100%; margin:0; }
     body { background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; display:grid; place-items:center; padding:24px; }
     main { width:min(100%,460px); text-align:center; }
-    .mark { width:72px; height:72px; border-radius:22px; background:var(--brand); display:grid; place-items:center; margin:0 auto 20px; box-shadow:0 12px 36px #14b8a633; }
+    .mark { width:72px; height:72px; display:block; margin:0 auto 20px; }
+    .mark img { display:block; width:100%; height:100%; object-fit:contain; }
     h1 { margin:0 0 8px; font-size:1.7rem; }
     p { color:var(--muted); line-height:1.9; margin:0; }
     .status { margin-top:26px; min-height:56px; padding:14px 16px; border:1px solid var(--line); border-radius:14px; background:var(--panel); line-height:1.8; }
@@ -19,26 +20,20 @@
     .spinner { width:22px; height:22px; margin:20px auto 0; border:3px solid #334155; border-top-color:var(--brand); border-radius:50%; animation:spin .8s linear infinite; }
     .spinner.hidden { display:none; }
     .hint { margin-top:22px; font-size:.82rem; }
-    button { margin-top:14px; padding:12px 18px; border:0; border-radius:12px; background:var(--brand); color:#04231f; font-size:1rem; font-weight:700; display:none; }
+    button { margin-top:14px; padding:12px 18px; border:0; border-radius:12px; background:var(--brand); color:#fff; font-size:1rem; font-weight:700; display:none; }
     button.visible { display:inline-block; }
     @keyframes spin { to { transform:rotate(360deg); } }
   </style>
 </head>
 <body>
   <main>
-    <div class="mark" aria-hidden="true">
-      <svg width="44" height="44" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <rect x="10" y="10" width="44" height="44" rx="12" fill="#14b8a6"/>
-        <path d="M22 24h20M22 32h12" stroke="#04231f" stroke-width="4" stroke-linecap="round"/>
-        <path d="M30 42l5 5 9-11" stroke="#04231f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </div>
+    <div class="mark" aria-hidden="true"><img src="nomreh-mark.svg" width="72" height="72" alt=""></div>
     <h1>نمره</h1>
     <p>در حال راه‌اندازی نسخهٔ کامل سامانه روی همین گوشی هستیم.</p>
     <div id="status" class="status" role="status" aria-live="polite">در حال آماده‌سازی… اجرای اول ممکن است کمی طول بکشد.</div>
     <div id="spinner" class="spinner" aria-hidden="true"></div>
     <button id="retry" type="button" onclick="window.NomrehAndroid.retryPlatform()">تلاش دوباره</button>
-    <p class="hint">اطلاعات، فایل‌های برگه و تنظیمات شما در فضای امن همین برنامه می‌ماند. برای ارتباط با سرویس‌دهندهٔ هوش مصنوعی، اینترنت و کلید API لازم است.</p>
+    <p class="hint">اطلاعات و فایل‌ها در فضای خصوصی همین برنامه روی گوشی می‌مانند؛ تصحیح هوش مصنوعی به اینترنت نیاز دارد و محتوای لازم به سرویس‌دهندهٔ انتخابی فرستاده می‌شود. این نسخه همگام‌سازی یا پشتیبان ابری ندارد.</p>
   </main>
   <script>
     window.nomrehBootPageLoaded = true;
