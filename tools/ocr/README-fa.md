@@ -27,11 +27,6 @@ Workflow [`train-mixed-persian-ocr.yml`](../../.github/workflows/train-mixed-per
 
 کد استنتاج محلی از مسیر نمره‌دهی جداست و فعلاً هیچ transcription آن به provider، پاسخ، تصحیح یا نمره وارد نمی‌شود. چون همهٔ ردیف‌ها طبق درخواست در آموزش استفاده می‌شوند، برای مدل ترکیبی holdout مستقل یا CER/WER نداریم؛ بنابراین فعال‌کردن آن در تصمیم نمره‌دهی یا ادعای افزایش دقت/سرعت، تا ارزیابی روی دادهٔ سومِ ندیده و سنجش هزینه/زمان مجاز نیست. این جداسازی از نمایش خروجی آزمایشی یا مصرف بی‌فایدهٔ درخواست‌های provider جلوگیری می‌کند.
 
-## ساخت و بسته‌بندی runtime
+## انتشار داخلی
 
-`node scripts/prepare-ocr-web-assets.cjs` فایل‌های `onnxruntime-web`، WASM، PDF.js worker/CMaps/font/codec و مدل را از `node_modules/` و `models/ocr/mixed/` به `public/ocr/` کپی می‌کند؛ خروجی‌های کپی‌شده Git-ignored هستند.
-
-- `npm run dev` فایل‌های runtime را پیش از اجرای Next آماده می‌کند.
-- `npm run build:source` وجود checkpoint ترکیبی و metadata را الزام می‌کند؛ سپس فایل‌های static در Next standalone و بسته‌های Node/Plesk قرار می‌گیرند.
-- بستهٔ Windows و APK نیز از همین فایل‌های `public/ocr/` استفاده می‌کنند؛ bundlerهایشان مدل و فایل‌های WASM/worker را بررسی می‌کنند تا asset مفقود بی‌صدا deploy نشود.
-- اجرای محلی آموزش: `python tools/ocr/train_mixed_crnn.py --data-dir /path/to/full-both-fetch --output-dir /tmp/persian-mixed --epochs 20 --batch-size 8 --seed 42`؛ برای خروجی ONNX از `tools/ocr/export_onnx.py` استفاده می‌شود.
+Workflow مدل و گزارش تجمیعی را در شاخهٔ کد و artifact همان اجرا ثبت می‌کند؛ فایل‌ها وارد `public/`، bundle برنامه یا رابط کاربر نمی‌شوند. build عادی پلتفرم برای داشتن این checkpoint وابسته نیست. استنتاج در مسیر تصحیح فعال نشده است، چون همهٔ ردیف‌ها برای آموزش مصرف شده‌اند و دقت مستقل، زمان پاسخ و صرفه‌جویی provider هنوز روی دادهٔ ندیده اندازه‌گیری نشده‌اند.

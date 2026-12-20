@@ -218,7 +218,7 @@ jobs:
           --batch-size "$TRAIN_BATCH_SIZE"
           --seed "$TRAIN_SEED"
 
-      - name: Verify checkpoint and export a dynamic-width browser ONNX model
+      - name: Verify checkpoint and export a dynamic-width ONNX artifact
         run: |
           python tools/ocr/verify_checkpoint.py "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt"
           python tools/ocr/export_onnx.py \
@@ -241,16 +241,41 @@ jobs:
           print(f"ONNX model ready: {model.stat().st_size:,} bytes; no independent accuracy claim is published.")
           PY
 
-      - name: Validate deployable browser assets
+      - name: Validate the internal model bundle without exposing it in the app
         run: |
+          set -euo pipefail
           mkdir -p models/ocr/mixed
           cp "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.onnx" models/ocr/mixed/
           cp "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt" models/ocr/mixed/
           cp "$RUNNER_TEMP/persian-mixed-crnn/vocab.json" models/ocr/mixed/
           cp "$RUNNER_TEMP/persian-mixed-crnn/training-metrics.json" models/ocr/mixed/
           cp "$RUNNER_TEMP/persian-mixed-crnn/summary.md" models/ocr/mixed/
-          node scripts/prepare-ocr-web-assets.cjs --require-model
-          cat models/ocr/mixed/summary.md >> "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          model_dir = Path("models/ocr/mixed")
+          required = [
+              "persian_mixed_crnn.onnx",
+              "persian_mixed_crnn.pt",
+              "vocab.json",
+              "training-metrics.json",
+              "summary.md",
+          ]
+          missing = [name for name in required if not (model_dir / name).is_file()]
+          if missing:
+              raise SystemExit(f"internal model bundle is incomplete: {', '.join(missing)}")
+          model = model_dir / "persian_mixed_crnn.onnx"
+          if model.stat().st_size > 50 * 1024 * 1024:
+              raise SystemExit("ONNX model is larger than the 50 MiB repository safety limit")
+          vocabulary = json.loads((model_dir / "vocab.json").read_text(encoding="utf-8"))
+          if not isinstance(vocabulary.get("characters"), list) or vocabulary.get("blank_index") != 0:
+              raise SystemExit("internal model vocabulary is malformed")
+          metrics = json.loads((model_dir / "training-metrics.json").read_text(encoding="utf-8"))
+          if metrics.get("evaluation", {}).get("status") != "not_run" or metrics.get("training", {}).get("held_out_rows") != 0:
+              raise SystemExit("the unvalidated model must not claim independent evaluation")
+          print("Internal OCR model artifacts validated; no OCR runtime or training details are exposed in the app.")
+          PY
 
       - name: Publish model, vocabulary, and aggregate-only training report
         uses: actions/upload-artifact@v4
