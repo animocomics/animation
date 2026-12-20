@@ -692,6 +692,18 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .question-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .question-rules .switch-field { padding: 12px; border: 1px solid var(--line); border-radius: 11px; }
 .upload-wizard-body { padding: 20px; }
+.roster-student-upload { margin-bottom: 16px; padding: 15px; border: 1px solid #dce9e1; border-radius: 13px; background: #f7fbf8; }
+.roster-student-upload-heading { display: flex; align-items: center; gap: 10px; }
+.roster-student-upload-icon { width: 36px; height: 36px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 10px; background: var(--mint); color: var(--brand); }
+.roster-student-upload-heading > div { flex: 1; min-width: 0; }
+.roster-student-upload-heading h3 { font-size: 11px; }
+.roster-student-upload-heading p, .roster-student-upload-note, .roster-student-upload-warning { margin-top: 4px; color: var(--muted); font-size: 8px; line-height: 1.8; }
+.roster-student-upload-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-top: 12px; }
+.roster-student-upload-controls .form-field { min-width: 0; gap: 5px; }
+.roster-student-upload-controls .form-field label { color: var(--muted); font-size: 9px; font-weight: 650; }
+.roster-student-upload-controls .select { min-height: 40px; }
+.roster-student-upload-warning { color: var(--amber); }
+.roster-student-upload-note, .roster-student-upload-warning { grid-column: 1 / -1; }
 .upload-layout { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 0.8fr); gap: 16px; }
 .bulk-dropzone { min-height: 280px; padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1.5px dashed #b9ccc1; border-radius: 15px; background: #fafcfb; text-align: center; transition: all 180ms; }
 .bulk-dropzone.drag-active { border-color: var(--brand); background: var(--mint); transform: scale(0.995); }
@@ -1388,6 +1400,11 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   .rubric-points { margin-right: 31px; }
   .options-editor-head, .rubric-editor-head { align-items: flex-start; }
   .upload-wizard-body { padding: 13px; }
+  .roster-student-upload { padding: 12px; }
+  .roster-student-upload-heading { align-items: flex-start; flex-wrap: wrap; }
+  .roster-student-upload-heading > .badge { margin-right: 46px; white-space: normal; }
+  .roster-student-upload-controls { grid-template-columns: 1fr; }
+  .roster-student-upload-controls > .btn { width: 100%; justify-content: center; }
   .bulk-dropzone { min-height: 250px; padding: 20px; }
   .submission-list-heading { align-items: flex-start; flex-direction: column; }
   .submission-upload-card { grid-template-columns: 30px 1fr auto; }

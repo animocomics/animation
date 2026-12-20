@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyIdentityMatch, matchStudentIdentity, parseRosterCsv, populateRosterSubmissions } from "../lib/roster";
+import { applyIdentityMatch, findRosterSubmission, matchStudentIdentity, parseRosterCsv, populateRosterSubmissions } from "../lib/roster";
 import type { Exam, GradingResult, SchoolClass, Submission } from "../lib/types";
 
 const schoolClass: SchoolClass = {
@@ -83,6 +83,22 @@ test("an unreadable paper does not retain a provisional roster identity", () => 
   assert.equal(updated.studentCode, "");
 });
 
+test("a teacher-selected class student stays assigned when the name on their paper is unreadable", () => {
+  const selected = submission({
+    studentId: "student_1",
+    studentName: "سارا محمدی",
+    studentCode: "۹۸۱۲۴",
+    identitySource: "manual",
+    identityStatus: "manual",
+  });
+  const updated = applyIdentityMatch(selected, result(""), schoolClass);
+  assert.equal(updated.studentId, "student_1");
+  assert.equal(updated.studentName, "سارا محمدی");
+  assert.equal(updated.studentCode, "۹۸۱۲۴");
+  assert.equal(updated.identityStatus, "missing", "OCR uncertainty is still surfaced for review");
+  assert.equal(updated.status, "needs_review");
+});
+
 test("a contradictory class label blocks otherwise exact automatic matching", () => {
   const match = matchStudentIdentity(identity("سارا محمدی", "دهم ریاضی"), schoolClass);
   assert.equal(match.status, "ambiguous");
@@ -130,6 +146,19 @@ test("roster population preserves results and creates visible missing rows", () 
   const missing = rows.find((row) => row.studentId === "student_2");
   assert.equal(missing?.identityStatus, "missing");
   assert.equal(missing?.files.length, 0);
+});
+
+test("individual class uploads resolve one student's roster row and reject duplicate matches", () => {
+  const assigned = submission({ studentId: "student_1", studentName: "سارا محمدی", studentCode: "۹۸۱۲۴" });
+  const exact = findRosterSubmission([assigned], schoolClass.students[0]);
+  assert.equal(exact.status, "matched");
+  if (exact.status === "matched") assert.equal(exact.submission.id, assigned.id);
+
+  const duplicate = findRosterSubmission([assigned, { ...assigned, id: "submission_duplicate" }], schoolClass.students[0]);
+  assert.equal(duplicate.status, "ambiguous", "never silently pick one of multiple rows for the same roster student");
+
+  const conflictingCode = submission({ studentName: "سارا محمدی", studentCode: "۰۰۰۰۰" });
+  assert.equal(findRosterSubmission([conflictingCode], schoolClass.students[0]).status, "missing", "a different printed student code blocks name-only assignment");
 });
 
 test("CSV roster import supports Persian headers, quoted delimiters and duplicates", () => {

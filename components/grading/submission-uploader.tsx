@@ -16,8 +16,9 @@ import {
 } from "lucide-react";
 import { useApp } from "../../lib/app-context";
 import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_LABEL, ACCEPTED_FILE_TYPES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_LABEL } from "../../lib/file-constraints";
+import { findRosterSubmission } from "../../lib/roster";
 import { deleteStoredFile, getStoredFile, storeFile } from "../../lib/file-store";
-import type { FileMeta, Submission } from "../../lib/types";
+import type { FileMeta, Student, Submission } from "../../lib/types";
 import { faNumber, formatBytes, uid } from "../../lib/utils";
 
 const ACCEPTED_TYPES: readonly string[] = ACCEPTED_FILE_TYPES;
@@ -33,16 +34,23 @@ function fileType(file: File): string {
   return file.type;
 }
 
-export function SubmissionUploader({ submissions, onChange }: {
+export function SubmissionUploader({ submissions, onChange, students = [], className = "" }: {
   submissions: Submission[];
+  students?: Student[];
+  className?: string;
   onChange: (submissions: Submission[]) => void;
 }) {
   const { notify } = useApp();
   const [studentName, setStudentName] = useState("");
   const [studentCode, setStudentCode] = useState("");
+  const [selectedRosterStudentId, setSelectedRosterStudentId] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const bulkInput = useRef<HTMLInputElement>(null);
+  const rosterInput = useRef<HTMLInputElement>(null);
+  const activeStudents = students.filter((student) => student.active);
+  const selectedStudent = activeStudents.find((student) => student.id === selectedRosterStudentId);
+  const selectedTarget = selectedStudent ? findRosterSubmission(submissions, selectedStudent) : null;
 
   const addStudent = () => {
     if (!studentName.trim()) {
@@ -64,8 +72,8 @@ export function SubmissionUploader({ submissions, onChange }: {
     setStudentCode("");
   };
 
-  const processFiles = async (files: File[], submissionId?: string) => {
-    if (!files.length) return;
+  const processFiles = async (files: File[], submissionId?: string, rosterStudent?: Student) => {
+    if (!files.length || busy) return;
     setBusy(true);
     const validFiles: Array<{ file: File; type: string }> = [];
     for (const file of files) {
@@ -82,51 +90,106 @@ export function SubmissionUploader({ submissions, onChange }: {
     }
 
     try {
-      if (submissionId) {
-        const target = submissions.find((submission) => submission.id === submissionId);
-        if (!target) return;
-        const metas: FileMeta[] = [];
-        for (const { file, type } of validFiles) {
-          const id = uid("file");
-          await storeFile(id, file, type);
-          metas.push({ id, storedId: id, name: file.name, type, size: file.size });
-        }
-        onChange(submissions.map((submission) => submission.id === submissionId ? {
-          ...submission,
-          files: [...submission.files, ...metas],
-          status: "uploaded",
-          result: undefined,
-          error: undefined,
-        } : submission));
-      } else {
-        const newSubmissions: Submission[] = [];
-        for (const { file, type } of validFiles) {
-          const id = uid("file");
-          await storeFile(id, file, type);
-          newSubmissions.push({
-            id: uid("submission"),
-            studentName: "",
-            studentCode: "",
-            files: [{ id, storedId: id, name: file.name, type, size: file.size }],
+      if (!validFiles.length) return;
+      const target = submissionId ? submissions.find((submission) => submission.id === submissionId) : undefined;
+      if (submissionId && !target) {
+        notify({ title: "ردیف دانش‌آموز پیدا نشد", description: "فهرست را تازه کنید و برگه را دوباره به دانش‌آموز انتخاب‌شده متصل کنید.", variant: "error" });
+        return;
+      }
+      const assignedStudent = rosterStudent ?? (target?.studentId ? students.find((student) => student.id === target.studentId) : undefined);
+      const metas: FileMeta[] = [];
+      for (const { file, type } of validFiles) {
+        const id = uid("file");
+        await storeFile(id, file, type);
+        metas.push({ id, storedId: id, name: file.name, type, size: file.size });
+      }
+
+      if (target || assignedStudent) {
+        const assignment = assignedStudent ? {
+          studentId: assignedStudent.id,
+          studentName: assignedStudent.name,
+          studentCode: assignedStudent.code,
+          identitySource: "manual" as const,
+          identityStatus: "manual" as const,
+          identityMessage: "معلم این برگه را از فهرست کلاس به این دانش‌آموز نسبت داده است؛ هویت روی برگه پس از تصحیح کنترل می‌شود.",
+        } : {};
+        const uploadAudit = assignedStudent ? {
+          id: uid("audit"),
+          at: new Date().toISOString(),
+          actor: "teacher" as const,
+          action: "بارگذاری برگه برای دانش‌آموز انتخاب‌شده",
+          details: `${faNumber(metas.length)} فایل به ${assignedStudent.name} متصل شد.`,
+        } : null;
+        if (target) {
+          onChange(submissions.map((submission) => submission.id === target.id ? {
+            ...submission,
+            ...assignment,
+            files: [...submission.files, ...metas],
             status: "uploaded",
-            identitySource: "pending",
-            identityStatus: "missing",
-            identityMessage: "نام و کد هنوز خوانده نشده است؛ AI فقط از روی برگه آن‌ها را ثبت می‌کند.",
-            audit: [{ id: uid("audit"), at: new Date().toISOString(), actor: "teacher", action: "بارگذاری برگه", details: `فایل ${file.name} بارگذاری شد؛ هویت از نام فایل ساخته نشد.` }],
-          });
+            result: undefined,
+            error: undefined,
+            ...(uploadAudit ? { audit: [...submission.audit, uploadAudit] } : {}),
+          } : submission));
+        } else if (assignedStudent) {
+          onChange([...submissions, {
+            id: uid("submission"),
+            studentId: assignedStudent.id,
+            studentName: assignedStudent.name,
+            studentCode: assignedStudent.code,
+            files: metas,
+            status: "uploaded",
+            identitySource: "manual",
+            identityStatus: "manual",
+            identityMessage: "معلم این برگه را از فهرست کلاس به این دانش‌آموز نسبت داده است؛ هویت روی برگه پس از تصحیح کنترل می‌شود.",
+            audit: [uploadAudit!],
+          }]);
         }
+      } else {
+        const newSubmissions: Submission[] = metas.map((file) => ({
+          id: uid("submission"),
+          studentName: "",
+          studentCode: "",
+          files: [file],
+          status: "uploaded",
+          identitySource: "pending",
+          identityStatus: "missing",
+          identityMessage: "نام و کد هنوز خوانده نشده است؛ AI فقط از روی برگه آن‌ها را ثبت می‌کند.",
+          audit: [{ id: uid("audit"), at: new Date().toISOString(), actor: "teacher", action: "بارگذاری برگه", details: `فایل ${file.name} بارگذاری شد؛ هویت از نام فایل ساخته نشد.` }],
+        }));
         onChange([...submissions, ...newSubmissions]);
       }
-      if (validFiles.length) notify({ title: "برگه‌ها آماده شد", description: `${faNumber(validFiles.length)} فایل در فضای امن حساب شما روی سرور ذخیره شد.`, variant: "success" });
+      if (validFiles.length) {
+        const description = assignedStudent
+          ? `${faNumber(validFiles.length)} فایل به ردیف «${assignedStudent.name}» در فهرست کلاس متصل شد.`
+          : `${faNumber(validFiles.length)} فایل در فضای امن حساب شما روی سرور ذخیره شد.`;
+        notify({ title: assignedStudent ? "برگه به دانش‌آموز انتخاب‌شده وصل شد" : "برگه‌ها آماده شد", description, variant: "success" });
+      }
     } catch (error) {
       notify({ title: "ذخیرهٔ فایل ناموفق بود", description: error instanceof Error ? error.message : "لطفاً دوباره تلاش کنید.", variant: "error" });
     } finally {
       setBusy(false);
       if (bulkInput.current) bulkInput.current.value = "";
+      if (rosterInput.current) rosterInput.current.value = "";
     }
   };
 
   const onBulkInput = (event: ChangeEvent<HTMLInputElement>) => processFiles(Array.from(event.target.files ?? []));
+  const onRosterInput = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    if (!selectedStudent) {
+      notify({ title: "دانش‌آموز را انتخاب کنید", description: "ابتدا از فهرست کلاس دانش‌آموز موردنظر را برگزینید.", variant: "error" });
+      event.target.value = "";
+      return;
+    }
+    if (selectedTarget?.status === "ambiguous") {
+      notify({ title: "چند ردیف برای این دانش‌آموز پیدا شد", description: "ردیف‌های تکراری را در فهرست پایین بررسی کنید؛ فایلی به ردیف نامشخص وصل نشد.", variant: "error" });
+      event.target.value = "";
+      return;
+    }
+    const targetId = selectedTarget?.status === "matched" ? selectedTarget.submission.id : undefined;
+    event.target.value = "";
+    void processFiles(files, targetId, selectedStudent);
+  };
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(false);
@@ -163,6 +226,40 @@ export function SubmissionUploader({ submissions, onChange }: {
 
   return (
     <div className="submission-uploader">
+      {className && <section className="roster-student-upload" aria-labelledby="roster-student-upload-title">
+        <div className="roster-student-upload-heading">
+          <span className="roster-student-upload-icon"><UsersRound size={19} /></span>
+          <div>
+            <h3 id="roster-student-upload-title">بارگذاری جداگانه برای دانش‌آموز کلاس</h3>
+            <p>یک دانش‌آموز را انتخاب کنید؛ فایل‌های بعدی فقط به همان نفر وصل می‌شوند، نه به بقیهٔ کلاس.</p>
+          </div>
+          <span className="badge badge-neutral">{className}</span>
+        </div>
+        {activeStudents.length ? <div className="roster-student-upload-controls">
+          <input ref={rosterInput} type="file" hidden multiple accept={ACCEPTED_FILE_EXTENSIONS} onChange={onRosterInput} aria-label="فایل‌های دانش‌آموز انتخاب‌شده" />
+          <div className="form-field">
+            <label htmlFor="roster-upload-student">دانش‌آموز</label>
+            <select id="roster-upload-student" className="select" value={selectedStudent?.id ?? ""} onChange={(event) => setSelectedRosterStudentId(event.target.value)} disabled={busy}>
+              <option value="">انتخاب یک دانش‌آموز از فهرست…</option>
+              {activeStudents.map((student) => {
+                const target = findRosterSubmission(submissions, student);
+                const detail = target.status === "ambiguous"
+                  ? "چند ردیف؛ نیازمند بررسی"
+                  : target.status === "matched" && target.submission.files.length
+                    ? `${faNumber(target.submission.files.length)} فایل ثبت‌شده`
+                    : "بدون برگه";
+                return <option key={student.id} value={student.id}>{student.name} · {student.code || "بدون کد"} — {detail}</option>;
+              })}
+            </select>
+          </div>
+          <button type="button" className="btn btn-primary" disabled={busy || !selectedStudent || selectedTarget?.status === "ambiguous"} onClick={() => rosterInput.current?.click()}>
+            {busy ? <LoaderCircle className="spin-icon" size={16} /> : <FilePlus2 size={16} />}
+            {selectedTarget?.status === "matched" && selectedTarget.submission.files.length ? "افزودن صفحه / فایل" : "انتخاب برگهٔ این دانش‌آموز"}
+          </button>
+          {selectedTarget?.status === "ambiguous" && <p className="roster-student-upload-warning" role="alert">چند ردیف با این دانش‌آموز تطبیق دارد؛ ابتدا ردیف‌های تکراری فهرست پایین را بررسی کنید تا فایل اشتباهی به کسی وصل نشود.</p>}
+          {selectedTarget?.status === "matched" && selectedTarget.submission.files.length > 0 && <p className="roster-student-upload-note">{faNumber(selectedTarget.submission.files.length)} فایل قبلاً برای «{selectedStudent?.name}» ثبت شده؛ فایل جدید هم به همان دانش‌آموز اضافه می‌شود.</p>}
+        </div> : <p className="roster-student-upload-warning">فهرست دانش‌آموزان فعال این کلاس خالی است؛ ابتدا از بخش «کلاس‌ها» دانش‌آموزان را ثبت کنید.</p>}
+      </section>}
       <div className="upload-layout">
         <div
           className={`bulk-dropzone ${dragActive ? "drag-active" : ""}`}
@@ -175,7 +272,7 @@ export function SubmissionUploader({ submissions, onChange }: {
           <h3>برگه‌ها را اینجا رها کنید</h3>
           <p>پسوندهای مجاز: {ACCEPTED_FILE_LABEL} · حداکثر {MAX_FILE_SIZE_LABEL} برای هر فایل</p>
           <button className="btn btn-primary" disabled={busy} onClick={() => bulkInput.current?.click()}>{busy ? <LoaderCircle className="spin-icon" size={17} /> : <FilePlus2 size={17} />}{busy ? "در حال ذخیره…" : "انتخاب فایل‌ها"}</button>
-          <span className="bulk-upload-note">در بارگذاری گروهی هر فایل یک دانش‌آموز جدید می‌شود. برای چند صفحهٔ یک نفر، یک PDF بسازید یا از دکمهٔ «افزودن صفحه / فایل» در کارت همان دانش‌آموز استفاده کنید.</span>
+          <span className="bulk-upload-note">بارگذاری گروهی هر فایل را به‌شکل یک ردیف بی‌نام می‌سازد. وقتی کلاس انتخاب شده، برای اتصال درست، از فهرست بالا یک دانش‌آموز را انتخاب کنید و فایل‌های او را جداگانه بفرستید.</span>
         </div>
         <aside className="add-student-panel">
           <span className="add-student-icon"><UserPlus size={22} /></span>

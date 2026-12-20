@@ -287,7 +287,7 @@ export function GradingWizard() {
     setMaxStep((current) => Math.max(current, 3));
     setStep(3);
     window.scrollTo({ top: 0, behavior: "smooth" });
-    notify({ title: "سؤال‌ها و کلید تأیید شد", description: "به مرحلهٔ برگه‌های دانش‌آموزان رفتید؛ اکنون می‌توانید برگه‌ها را اضافه کنید.", variant: "success" });
+    notify({ title: "سؤال‌ها و کلید تأیید شد", description: "به مرحلهٔ برگه‌ها رفتید؛ اگر کلاس انتخاب شده، نام هر دانش‌آموز را جدا انتخاب کنید و فایل‌هایش را فقط برای همان نفر بارگذاری کنید.", variant: "success" });
   };
 
   const nextStep = () => {
@@ -520,7 +520,7 @@ export function GradingWizard() {
                 <div className="form-field"><label htmlFor="exam-subject">درس <span>*</span></label><input id="exam-subject" className="input" value={draft.subject} onChange={(event) => updateDraft({ subject: event.target.value })} placeholder="مثلاً زیست‌شناسی" /></div>
                 <div className="form-field"><label htmlFor="exam-code">کد آزمون <span>*</span></label><input id="exam-code" className="input" dir="ltr" value={draft.code || ""} onChange={(event) => updateDraft({ code: event.target.value })} placeholder="BIO-1405-01" /><span className="form-hint">کد یکتا در کارنامه و خروجی‌ها ثبت می‌شود.</span></div>
               </div>
-              <div className="form-field"><label htmlFor="exam-class">کلاس / گروه <span>*</span></label><div className="class-select-row"><select id="exam-class" className="select" value={draft.classId || ""} onChange={(event) => { const schoolClass = classes.find((item) => item.id === event.target.value); if (schoolClass) updateDraft({ classId: schoolClass.id, className: schoolClass.name, submissions: populateRosterSubmissions(draft, schoolClass) }); }}><option value="">انتخاب کلاس…</option>{classes.map((schoolClass) => <option key={schoolClass.id} value={schoolClass.id}>{schoolClass.name} · {faNumber(schoolClass.students.filter((student) => student.active).length)} دانش‌آموز</option>)}</select><Link href="/classes" className="btn btn-secondary">مدیریت کلاس‌ها</Link></div><span className="form-hint">با انتخاب کلاس، ردیف همهٔ دانش‌آموزان ساخته می‌شود؛ برگه‌های مفقود با هشدار باقی می‌مانند.</span></div>
+              <div className="form-field"><label htmlFor="exam-class">کلاس / گروه <span>*</span></label><div className="class-select-row"><select id="exam-class" className="select" value={draft.classId || ""} onChange={(event) => { const schoolClass = classes.find((item) => item.id === event.target.value); if (schoolClass) updateDraft({ classId: schoolClass.id, className: schoolClass.name, submissions: populateRosterSubmissions(draft, schoolClass) }); }}><option value="">انتخاب کلاس…</option>{classes.map((schoolClass) => <option key={schoolClass.id} value={schoolClass.id}>{schoolClass.name} · {faNumber(schoolClass.students.filter((student) => student.active).length)} دانش‌آموز</option>)}</select><Link href="/classes" className="btn btn-secondary">مدیریت کلاس‌ها</Link></div><span className="form-hint">با انتخاب کلاس، در گام برگه‌ها می‌توانید هر دانش‌آموز را جدا انتخاب و برگهٔ همان نفر را بارگذاری کنید؛ برگه‌های مفقود هم در فهرست مشخص می‌مانند.</span></div>
               <div className="form-grid-3">
                 <div className="form-field"><label htmlFor="exam-date">تاریخ آزمون</label><PersianDateField id="exam-date" value={draft.date} onChange={(date) => updateDraft({ date: `${date}T08:00:00.000Z` })} /><span className="form-hint">تاریخ در تقویم هجری شمسی انتخاب و در گزارش‌ها ثبت می‌شود.</span></div>
                 <div className="form-field"><label htmlFor="exam-duration">مدت (دقیقه)</label><NumberInput id="exam-duration" className="input" min={1} max={600} value={draft.duration} onValueChange={(duration) => updateDraft({ duration })} /><span className="form-hint">مدت آزمون را به دقیقه وارد کنید.</span></div>
@@ -559,8 +559,8 @@ export function GradingWizard() {
         </section>}
 
         {step === 3 && <section className="card upload-wizard-card">
-          <div className="wizard-section-heading"><span className="section-heading-icon"><FileStack size={21} /></span><div><h3>برگه‌های دانش‌آموزان</h3><p>همهٔ صفحات یک نفر را در کارت همان دانش‌آموز بگذارید؛ فایل‌ها روی سرور همین حساب نگه‌داری می‌شوند و فقط برای همان دانش‌آموز به مدل ارسال می‌شوند.</p></div><span className="badge badge-info">بدون OCR جداگانه</span></div>
-          <div className="upload-wizard-body"><SubmissionUploader submissions={draft.submissions} onChange={(submissions) => { updateDraft({ submissions }); setSelectedIds([]); setHasRun(false); }} /></div>
+          <div className="wizard-section-heading"><span className="section-heading-icon"><FileStack size={21} /></span><div><h3>برگه‌های دانش‌آموزان</h3><p>اگر کلاس انتخاب شده، ابتدا دانش‌آموز را از فهرست انتخاب کنید و فایل‌هایش را فقط برای همان نفر بفرستید؛ چند صفحه در یک ردیف می‌ماند و فایل‌ها فقط برای همان دانش‌آموز به مدل ارسال می‌شوند.</p></div><span className="badge badge-info">بدون OCR جداگانه</span></div>
+          <div className="upload-wizard-body"><SubmissionUploader submissions={draft.submissions} students={classes.find((schoolClass) => schoolClass.id === draft.classId)?.students ?? []} className={draft.className} onChange={(submissions) => { updateDraft({ submissions }); setSelectedIds([]); setHasRun(false); }} /></div>
         </section>}
 
         {step === 4 && <div className="run-step-layout">

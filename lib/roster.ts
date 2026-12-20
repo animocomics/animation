@@ -135,6 +135,30 @@ export function populateRosterSubmissions(exam: Exam, schoolClass: SchoolClass):
   return next;
 }
 
+export type RosterSubmissionTarget =
+  | { status: "matched"; submission: Submission }
+  | { status: "missing" }
+  | { status: "ambiguous" };
+
+/** Resolve the single submission row that a teacher intends to upload to from the class roster. */
+export function findRosterSubmission(submissions: Submission[], student: Student): RosterSubmissionTarget {
+  const assigned = submissions.filter((submission) => submission.studentId === student.id);
+  if (assigned.length === 1) return { status: "matched", submission: assigned[0] };
+  if (assigned.length > 1) return { status: "ambiguous" };
+
+  const studentCode = normalizeAnswer(student.code);
+  const studentName = normalizeAnswer(student.name);
+  const candidates = submissions.filter((submission) => {
+    if (submission.studentId || ["ambiguous", "unmatched"].includes(submission.identityStatus || "")) return false;
+    const submissionCode = normalizeAnswer(submission.studentCode);
+    if (studentCode && submissionCode) return submissionCode === studentCode;
+    return Boolean(studentName) && normalizeAnswer(submission.studentName) === studentName;
+  });
+  if (candidates.length === 1) return { status: "matched", submission: candidates[0] };
+  if (candidates.length > 1) return { status: "ambiguous" };
+  return { status: "missing" };
+}
+
 export interface RosterEntry { name: string; code: string }
 
 function parseDelimited(text: string, delimiter: string): string[][] {
