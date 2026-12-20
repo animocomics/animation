@@ -1,0 +1,238 @@
+name: Train experimental mixed Persian OCR
+
+"on":
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Full-dataset training epochs (all rows from both sources; no holdout)
+        required: true
+        type: string
+        default: "20"
+      batch_size:
+        description: CPU training batch size
+        required: true
+        type: string
+        default: "8"
+      seed:
+        description: Reproducible training seed
+        required: true
+        type: string
+        default: "42"
+      max_total_gib:
+        description: Safety cap for temporary, height-normalized PNGs
+        required: true
+        type: string
+        default: "8"
+  push:
+    branches:
+      - arena/dfdcef22-animation
+    paths:
+      - .github/workflows/train-mixed-persian-ocr.yml
+      - tools/ocr/mixed-training-request.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train-mixed-persian-ocr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    outputs:
+      requested: ${{ steps.resolve.outputs.requested }}
+      epochs: ${{ steps.resolve.outputs.epochs }}
+      batch_size: ${{ steps.resolve.outputs.batch_size }}
+      seed: ${{ steps.resolve.outputs.seed }}
+      max_total_gib: ${{ steps.resolve.outputs.max_total_gib }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve dispatch values or the one-shot request
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_EPOCHS: ${{ github.event.inputs.epochs || '20' }}
+          INPUT_BATCH_SIZE: ${{ github.event.inputs.batch_size || '8' }}
+          INPUT_SEED: ${{ github.event.inputs.seed || '42' }}
+          INPUT_MAX_TOTAL_GIB: ${{ github.event.inputs.max_total_gib || '8' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          if os.environ["EVENT_NAME"] == "push":
+              request_path = Path("tools/ocr/mixed-training-request.json")
+              if not request_path.is_file():
+                  print("requested=false")
+                  raise SystemExit(0)
+              request = json.loads(request_path.read_text(encoding="utf-8"))
+              if request.get("dataset") != "both" or int(request.get("max_samples_per_split", -1)) != 0:
+                  raise SystemExit("mixed training request must select both datasets with no sample cap")
+              values = {
+                  "epochs": request.get("epochs", 20),
+                  "batch_size": request.get("batch_size", 8),
+                  "seed": request.get("seed", 42),
+                  "max_total_gib": request.get("max_total_gib", 8),
+              }
+          else:
+              values = {
+                  "epochs": os.environ["INPUT_EPOCHS"],
+                  "batch_size": os.environ["INPUT_BATCH_SIZE"],
+                  "seed": os.environ["INPUT_SEED"],
+                  "max_total_gib": os.environ["INPUT_MAX_TOTAL_GIB"],
+              }
+
+          try:
+              epochs = int(values["epochs"])
+              batch_size = int(values["batch_size"])
+              seed = int(values["seed"])
+              max_gib = float(values["max_total_gib"])
+          except (TypeError, ValueError) as error:
+              raise SystemExit("epochs, batch size, seed, and GiB cap must be numeric") from error
+          if not 1 <= epochs <= 100 or not 1 <= batch_size <= 16 or seed < 0 or not 0 < max_gib <= 20:
+              raise SystemExit("epochs must be 1-100, batch size 1-16, seed nonnegative, and image cap 0-20 GiB")
+          output = {
+              "requested": "true",
+              "epochs": str(epochs),
+              "batch_size": str(batch_size),
+              "seed": str(seed),
+              "max_total_gib": str(max_gib),
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as target:
+              for name, value in output.items():
+                  print(f"{name}={value}", file=target)
+          print(f"Resolved full mixed training: both datasets, every row, epochs={epochs}, batch={batch_size}, seed={seed}, cap={max_gib} GiB")
+          PY
+
+  train:
+    needs: request
+    if: ${{ needs.request.outputs.requested == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      TRAIN_EPOCHS: ${{ needs.request.outputs.epochs }}
+      TRAIN_BATCH_SIZE: ${{ needs.request.outputs.batch_size }}
+      TRAIN_SEED: ${{ needs.request.outputs.seed }}
+      HF_MAX_TOTAL_GIB: ${{ needs.request.outputs.max_total_gib }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            tools/ocr/requirements-hf.txt
+            tools/ocr/requirements-train.txt
+
+      - name: Install streaming, image, ONNX, and CPU training dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir -r tools/ocr/requirements-hf.txt -r tools/ocr/requirements-train.txt
+          python -m pip install --disable-pip-version-check --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu
+
+      - name: Fetch every row from DastKhat and both Reza2kn groups
+        run: >-
+          python tools/ocr/fetch_hf_datasets.py
+          --dataset both
+          --max-samples-per-split 0
+          --max-total-gib "$HF_MAX_TOTAL_GIB"
+          --image-target-height 48
+          --output "$RUNNER_TEMP/persian-ocr-mixed-data"
+
+      - name: Validate complete mixed provenance and every prepared row
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools/ocr")
+          from mixed_training_data import load_mixed_records
+
+          data_dir = Path(os.environ["RUNNER_TEMP"]) / "persian-ocr-mixed-data"
+          rows, report = load_mixed_records(data_dir)
+          print(f"Validated all {len(rows):,} rows with no holdout.")
+          for source, count in sorted(report["source_split_rows"].items()):
+              print(f"  {source}: {count:,}")
+          for repo, metadata in report["datasets"].items():
+              print(f"  {repo}: revision={metadata.get('source_revision') or 'unavailable'}, dataset-card license={metadata.get('license') or 'unspecified'}")
+          PY
+          PYTHONPATH=tools/ocr python -m unittest -v \
+            test_mixed_training_data \
+            test_fetch_hf_datasets \
+            test_training_utils
+
+      - name: Train the mixed CRNN on every row, without reserving a holdout
+        run: >-
+          python tools/ocr/train_mixed_crnn.py
+          --data-dir "$RUNNER_TEMP/persian-ocr-mixed-data"
+          --output-dir "$RUNNER_TEMP/persian-mixed-crnn"
+          --epochs "$TRAIN_EPOCHS"
+          --batch-size "$TRAIN_BATCH_SIZE"
+          --seed "$TRAIN_SEED"
+
+      - name: Verify checkpoint and export a dynamic-width browser ONNX model
+        run: |
+          python tools/ocr/verify_checkpoint.py "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt"
+          python tools/ocr/export_onnx.py \
+            --checkpoint "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt" \
+            --output "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.onnx"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path(os.environ["RUNNER_TEMP"]) / "persian-mixed-crnn"
+          metrics = json.loads((output / "training-metrics.json").read_text(encoding="utf-8"))
+          if metrics.get("evaluation", {}).get("status") != "not_run":
+              raise SystemExit("the mixed checkpoint must not claim held-out evaluation metrics")
+          if metrics.get("training", {}).get("held_out_rows") != 0:
+              raise SystemExit("every fetched row must be recorded as training data; no holdout is permitted")
+          model = output / "persian_mixed_crnn.onnx"
+          if not model.is_file() or model.stat().st_size > 50 * 1024 * 1024:
+              raise SystemExit("ONNX model is missing or larger than the 50 MiB repository safety limit")
+          print(f"ONNX model ready: {model.stat().st_size:,} bytes; no independent accuracy claim is published.")
+          PY
+
+      - name: Validate deployable browser assets
+        run: |
+          mkdir -p models/ocr/mixed
+          cp "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.onnx" models/ocr/mixed/
+          cp "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt" models/ocr/mixed/
+          cp "$RUNNER_TEMP/persian-mixed-crnn/vocab.json" models/ocr/mixed/
+          cp "$RUNNER_TEMP/persian-mixed-crnn/training-metrics.json" models/ocr/mixed/
+          cp "$RUNNER_TEMP/persian-mixed-crnn/summary.md" models/ocr/mixed/
+          node scripts/prepare-ocr-web-assets.cjs --require-model
+          cat models/ocr/mixed/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish model, vocabulary, and aggregate-only training report
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixed-persian-ocr-${{ github.run_id }}
+          path: models/ocr/mixed/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Consume the request and commit only model artifacts and aggregate metrics
+        run: |
+          set -euo pipefail
+          if git ls-files --error-unmatch tools/ocr/mixed-training-request.json >/dev/null 2>&1; then
+            rm -f tools/ocr/mixed-training-request.json
+            git add -u -- tools/ocr/mixed-training-request.json
+          fi
+          git add models/ocr/mixed/persian_mixed_crnn.pt models/ocr/mixed/persian_mixed_crnn.onnx models/ocr/mixed/vocab.json models/ocr/mixed/training-metrics.json models/ocr/mixed/summary.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Train experimental mixed Persian OCR model [skip actions]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

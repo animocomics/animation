@@ -1,46 +1,43 @@
-# دریافت داده‌های OCR فارسی از Hugging Face
+# OCR فارسی: دریافت داده، آموزش و مسیر آزمایشی پلتفرم
 
-Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) روی runner گیت‌هاب به Hugging Face وصل می‌شود؛ محدودیت شبکهٔ sandbox روی runner گیت‌هاب اعمال نمی‌شود. push معمولی فقط preflight محدود ۶۴ ردیفی می‌گیرد. اگر GitHub `workflow_dispatch` را روی شاخهٔ کاری نپذیرد، یک فایل درخواست موقت `tools/ocr/full-fetch-request.json` می‌تواند یک بار dataset/limit را برای push تعیین کند؛ پس از اجرای موفق، فایل درخواست را حذف کن تا دانلود کامل ناخواسته تکرار نشود. شناسه‌های فعلی:
+## منابع داده و دریافت
 
-- دست‌خط DastKhat: `MrFarahmand/DastKhat`
-- benchmark چاپی: `Reza2kn/persian-ocr-double-benchmark`
+Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) داده را به‌صورت streaming می‌خواند و تصویرها و manifestها را فقط در فضای موقت runner نگه می‌دارد:
 
-## اجرا
+- DastKhat: `MrFarahmand/DastKhat`، split `train`، ستون‌های `image` و `text`. کارت Hugging Face مجوز `CC-BY-4.0` گزارش کرده است؛ اختلاف آن با مجوز MIT مخزن در [`data/lexicon/README-fa.md`](../../data/lexicon/README-fa.md) ثبت شده است.
+- Reza2kn: `Reza2kn/persian-ocr-double-benchmark`، گروه‌های `handwriting` و `printed`، ستون‌های `image` و `label`. کارت این مجموعه مجوز مشخصی گزارش نمی‌کند؛ این وضعیت به‌عنوان مجوز قطعی تفسیر نمی‌شود.
 
-در GitHub → Actions → **Fetch Persian OCR datasets from Hugging Face** → **Run workflow**:
+در دریافت کامل، تصاویر به خاکستری و ارتفاع ۴۸ پیکسل resize می‌شوند؛ اندازهٔ اصلی در manifest می‌ماند. دادهٔ خام، تصویر، برچسب و پیش‌بینی نمونه‌ای وارد Git یا بستهٔ برنامه نمی‌شوند. گزارش metadata شامل split، شمار ردیف‌ها، revision و مجوز گزارش‌شده است. اجرای معمول preflight محدود است؛ برای آموزش از workflow جداگانهٔ زیر استفاده می‌شود.
 
-1. `dataset`: یکی از `both`، `dastkhat` یا `printed`.
-2. `max_samples_per_split`: به‌طور پیش‌فرض ۶۴ نمونه از هر split می‌گیرد؛ `0` یعنی همهٔ ردیف‌ها.
-3. `max_total_gib`: سقف حجم PNGهای آماده‌شده؛ پیش‌فرض ۲ GiB، و `0` یعنی بدون سقف. در ارزیابی کامل، تصویرهای موقت به ارتفاع ورودی مدل (۴۸ پیکسل)، خاکستری و با عرض سازگار با stride مدل resize می‌شوند تا فضای runner کنترل شود.
-4. `include_images`: به‌طور پیش‌فرض خاموش است. برای دریافت artifact حاوی تصویرها و برچسب‌ها باید آگاهانه روشنش کرد.
-5. `evaluate_benchmark`: به‌طور پیش‌فرض خاموش است. برای ارزیابی کامل checkpoint موجود، `dataset=printed`، `max_samples_per_split=0` و `include_images=false` بگذارید؛ هر دو گروه منبع جداگانه گزارش می‌شوند و وارد آموزش نمی‌شوند.
+## آموزش مدل ترکیبی
 
-هر دو مخزن عمومی‌اند و معمولاً `HF_TOKEN` لازم نیست. اگر Hugging Face دسترسی را محدود کرد، یک read token را در GitHub Secrets با نام `HF_TOKEN` بگذار؛ مقدار token در خروجی چاپ نمی‌شود.
+Workflow [`train-mixed-persian-ocr.yml`](../../.github/workflows/train-mixed-persian-ocr.yml) تمام ردیف‌های DastKhat و **تمام ردیف‌های هر دو گروه Reza2kn** را در یک مدل CNN+BiLSTM+CTC وارد می‌کند. Loader کامل‌بودن fetch، provenance، مجوز گزارش‌شدهٔ DastKhat، شمار manifestها، تصویرهای ۴۸ پیکسلی و خالی‌نبودن transcriptionها کنترل می‌کند؛ ردیف ناقص باعث شکست می‌شود، نه حذف خاموش.
 
-## خروجی و حریم داده
+- تنظیم پیش‌فرض: seed `42`، batch size `8`، ۲۰ epoch، CPU.
+- همهٔ ردیف‌های انتخاب‌شده برای آموزش استفاده می‌شوند؛ هیچ holdout، اعتبارسنجی مستقل یا CER/WER برای این checkpoint گزارش نمی‌شود.
+- `models/ocr/mixed/training-metrics.json` و `summary.md` شمار ردیف‌ها به تفکیک منبع، revision، license field، loss درون‌آموزشی و محدودیت ارزیابی را نگه می‌دارند.
+- اعداد Reza2kn در `models/ocr/dastkhat/benchmark-evaluation.json` مربوط به **checkpoint قدیمی DastKhat-only** هستند و ارزیابی مدل ترکیبی نیستند. چون Reza2kn در آموزش مدل جدید استفاده شده، عملکرد مستقل مدل نهایی تا تهیهٔ یک مجموعهٔ سومِ ندیده نامعلوم است.
+- فایل‌های خروجی شامل checkpoint پایتون، ONNX با عرض پویا، واژگان و گزارش تجمیعی هستند. Workflow فقط همین artifactهای مدل و گزارش را commit می‌کند؛ دادهٔ خام روی runner می‌ماند و حذف می‌شود.
 
-- Workflow ردیف‌ها را به‌شکل streaming می‌خواند، نام split اصلی را حفظ می‌کند و image/text را به `datasets/<source>/<split>/` همراه `manifest.jsonl` تبدیل می‌کند.
-- `summary.json` و `summary.md` شامل نام ستون‌های تصویر/متن، splitها، تعداد نمونه‌ها، revision و مجوز اعلام‌شده در کارت دیتاست هستند؛ هنگام شکست نیز گزارش metadata ناقص و نوع خطا را حفظ می‌کنند. Workflow متن نمونه‌ها را در log چاپ نمی‌کند؛ فقط schema/count/license را به‌صورت annotation نشان می‌دهد.
-- برای ارزیابی checkpoint، تصویر موقت به ارتفاع ۴۸ پیکسل و grayscale تبدیل می‌شود؛ نسبت تصویر و ابعاد اصلی manifest حفظ می‌شوند و این resize فقط حجم ذخیره‌سازی runner را کم می‌کند.
-- داده در Git commit نمی‌شود. فایل‌های تصویری موقت روی runner هستند و بعد از پایان run حذف می‌شوند.
-- Artifact گزارش و تصویر حداکثر ۳ روز می‌مانند. Artifact تصاویر فقط با `include_images=true` بارگذاری می‌شود؛ خوانندگان مخزن ممکن است بتوانند آن را دریافت کنند. اگر حتی یکی از datasetها مجوز مشخص و اعلام‌شده نداشته باشد، workflow بارگذاری image artifact را رد می‌کند.
-- نام splitهای اصلی حفظ می‌شوند. پیش‌فرض هر split فقط ۶۴ ردیف را برمی‌دارد؛ این preflight نمونه‌گیری‌شده است، نه آموزش یا benchmark کامل.
+آموزش دستی از GitHub Actions → **Train experimental mixed Persian OCR** همواره `both` و تمام ردیف‌ها را انتخاب می‌کند. فایل `tools/ocr/mixed-training-request.json` درخواست یک‌بارهٔ آموزش کامل همین شاخه است؛ workflow پس از اجرا آن را مصرف و حذف می‌کند.
 
-## نتیجهٔ preflight فعلی
+## استفادهٔ اختیاری در پلتفرم
 
-اجرای موفق GitHub Actions (۶۴ نمونه از هر split) ستون‌ها را این‌طور شناسایی کرد:
+در گام «برگه‌های دانش‌آموزان» ویزارد تصحیح، بخش **OCR خطی آزمایشی** به‌صورت انتخابی در دسترس است:
 
-- `MrFarahmand/DastKhat`: split `train`، تصویر `image`، برچسب `text`؛ کارت HF مجوز `CC-BY-4.0` گزارش کرد. مخزن GitHub مجوز MIT دارد؛ اختلاف در [`data/lexicon/README-fa.md`](../../data/lexicon/README-fa.md) ثبت شده و برای دادهٔ HF، تا روشن‌شدن اختلاف انتساب CC BY 4.0 را رعایت می‌کنیم.
-- `Reza2kn/persian-ocr-double-benchmark`: splitهای `handwriting` و `printed`، تصویر `image` و برچسب `label`؛ کارت HF مجوز مشخصی گزارش نمی‌کند. این داده فقط برای ارزیابی بیرونیِ موقت روی runner استفاده می‌شود؛ فایل خام منتشر یا commit نمی‌شود. نام دو split گروه منبع را نشان می‌دهد، نه نقش رسمی train/validation/test.
+1. یک فایل تصویر یا PDF که در همان آزمون بارگذاری شده انتخاب کنید.
+2. PDF در مرورگر به صفحه‌های تصویر تبدیل می‌شود؛ یک projection سادهٔ افقی نوارهای خط را جدا می‌کند و مدل تک‌خطی هر برش را می‌خواند.
+3. خروجی خام را با برگه مقایسه کنید و در صورت نیاز کپی یا به‌صورت TXT دریافت کنید.
 
-Workflow دریافت بالا همچنان فقط داده را به‌صورت موقت آماده می‌کند؛ فایل تصویر/برچسب وارد Git یا bundle برنامه نمی‌شود. هیچ داده‌ای از Hugging Face داخل `data/lexicon` کپی نمی‌شود.
+استنتاج با ONNX Runtime Web و WebAssembly در مرورگر انجام می‌شود؛ فایل طبق روند عادی پلتفرم در فضای کاری خود سامانه نگه‌داری می‌شود و این پنل فایل یا متن را به سرویس AI دیگری ارسال نمی‌کند. خط‌بندی صفحه heuristic است و صفحه‌آرایی/جداسازی سؤال را نمی‌فهمد. **متن OCR خودکار وارد نمره، پروندهٔ تصحیح یا مسیر grade نمی‌شود**؛ جریان فعلی تصحیح و سرویس vision پیش‌فرض جایگزین نشده‌اند. خروجی را به‌عنوان پیش‌نویس بررسی کنید.
 
-## آموزش baseline دست‌خط DastKhat
+مدل ترکیبی هیچ ارزیابی مستقلِ holdout یا CER/WER منتشرشده ندارد؛ بنابراین این قابلیت آزمایشی است و نباید دقت یا آمادگی تولیدی برای آن فرض شود. نتیجهٔ اعتبارسنجی نویسنده‌-جداشدهٔ مدل قدیمی DastKhat نیز فقط متعلق به همان checkpoint است.
 
-Job آموزش در workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) فقط با افزودن عمدی درخواست یک‌بارهٔ `tools/ocr/train-request.json` به push فعال می‌شود؛ دادهٔ کامل DastKhat را می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. آموزش فعلی با تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲ انجام شده و درخواست مصرف شده است؛ برای baseline موجود آموزش را بی‌دلیل دوباره اجرا نکن. پس از هر اجرای عمدی، workflow درخواست را حذف و خروجی‌ها را فقط روی همین شاخه ثبت می‌کند.
+## ساخت و بسته‌بندی runtime
 
-- split validation به‌صورت قطعی و **کاملاً جداشده بر اساس `participant_id`** ساخته می‌شود؛ یک نویسنده هرگز هم در train و هم validation نمی‌آید.
-- گزارش `models/ocr/dastkhat/training-metrics.json` شامل CER/WER روی نویسنده‌های نگه‌داشته‌شده، شمار نمونه‌ها/نویسنده‌ها، revision و تنظیمات است. این یک baseline داخلی است، نه benchmark رسمی.
-- benchmark `Reza2kn/persian-ocr-double-benchmark` فقط به‌عنوان ارزیابی بیرونی از checkpoint آموزش‌دیده روی DastKhat استفاده می‌شود؛ گروه‌های `handwriting` و `printed` جداگانه گزارش می‌شوند. benchmark وارد آموزش، واژگان یا انتخاب checkpoint نمی‌شود و تصویر، برچسب و پیش‌بینی نمونه‌ای در artifact یا Git نگه‌داری نمی‌شوند؛ فقط آمار تجمیعی CER/WER ثبت می‌شود.
-- وزن‌ها با انتساب DastKhat و CC BY 4.0 منتشر می‌شوند؛ اختلاف مجوز HF و مخزن GitHub را طبق یادداشت بالا رعایت کنید.
-- اجرای محلی: `python tools/ocr/train_crnn.py --data-dir /path/to/prepared-data --output-dir /tmp/dastkhat-model`; برای تشخیص یک خط از وزن commit‌شده: `python tools/ocr/recognize_line.py --image /path/to/line.png`.
+`node scripts/prepare-ocr-web-assets.cjs` فایل‌های `onnxruntime-web`، WASM، PDF.js worker/CMaps/font/codec و مدل را از `node_modules/` و `models/ocr/mixed/` به `public/ocr/` کپی می‌کند؛ خروجی‌های کپی‌شده Git-ignored هستند.
+
+- `npm run dev` فایل‌های runtime را پیش از اجرای Next آماده می‌کند.
+- `npm run build:source` وجود checkpoint ترکیبی و metadata را الزام می‌کند؛ سپس فایل‌های static در Next standalone و بسته‌های Node/Plesk قرار می‌گیرند.
+- بستهٔ Windows و APK نیز از همین فایل‌های `public/ocr/` استفاده می‌کنند؛ bundlerهایشان مدل و فایل‌های WASM/worker را بررسی می‌کنند تا asset مفقود بی‌صدا deploy نشود.
+- اجرای محلی آموزش: `python tools/ocr/train_mixed_crnn.py --data-dir /path/to/full-both-fetch --output-dir /tmp/persian-mixed --epochs 20 --batch-size 8 --seed 42`؛ برای خروجی ONNX از `tools/ocr/export_onnx.py` استفاده می‌شود.
