@@ -87,11 +87,29 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Refuse image artifacts for datasets with no declared license
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.include_images == 'true' }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "persian-ocr-hf-data" / "summary.json").read_text(encoding="utf-8"))
+          unresolved = [
+              item["repo_id"]
+              for item in report["datasets"]
+              if str(item.get("license") or "").strip().lower() in {"", "other", "unknown", "unspecified"}
+          ]
+          if unresolved:
+              raise SystemExit("Refusing to upload raw images without a specific declared license: " + ", ".join(unresolved))
+          PY
+
       - name: Upload prepared images and labels only when explicitly requested
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.include_images == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: persian-ocr-hf-data-${{ github.run_id }}
-          path: ${{ runner.temp }}/persian-ocr-hf-data/datasets/
+          path: ${{ runner.temp }}/persian-ocr-hf-data/
           if-no-files-found: error
           retention-days: 1

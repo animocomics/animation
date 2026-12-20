@@ -21,6 +21,10 @@ DATASETS = {
     "dastkhat": "MrFarahmand/DastKhat",
     "printed": "Reza2kn/persian-ocr-double-benchmark",
 }
+DATASET_ATTRIBUTION = {
+    "dastkhat": "DastKhat, AmirReza Farahmand — https://github.com/AmirRezaFarahmand/DastKhat",
+    "printed": "Persian OCR Double Benchmark, Reza2kn — https://huggingface.co/datasets/Reza2kn/persian-ocr-double-benchmark",
+}
 IMAGE_COLUMNS = ("image", "img", "picture", "image_path", "image_file", "path", "file")
 TEXT_COLUMNS = ("text", "label", "transcription", "transcript", "ground_truth", "reference", "target", "sentence")
 ID_COLUMNS = ("sample_id", "example_id", "id", "uid")
@@ -260,6 +264,7 @@ def fetch_dataset(
     dataset_report = {
         "key": key,
         "repo_id": repo_id,
+        "attribution": DATASET_ATTRIBUTION[key],
         "source_revision": revision,
         "license": license_name,
         "streaming": True,
@@ -331,7 +336,10 @@ def main() -> int:
                 f"| `{dataset_report['repo_id']}` | `{split['split']}` | {split['rows_written']} | "
                 f"`{split['image_column']}` | `{split['text_column']}` | `{dataset_report['license'] or 'unspecified'}` |"
             )
-    markdown.extend(["", f"Prepared PNG bytes: {total_written:,}.", ""])
+    markdown.extend(["", f"Prepared PNG bytes: {total_written:,}.", "", "## Attribution", ""])
+    for dataset_report in dataset_reports:
+        markdown.append(f"- {dataset_report['attribution']} (license: {dataset_report['license'] or 'unspecified'}).")
+    markdown.append("")
     (output_dir / "summary.md").write_text("\n".join(markdown), encoding="utf-8")
     print(f"\nPrepared output: {output_dir} ({total_written / (1024**2):.1f} MiB of PNGs)")
     return 0
