@@ -12,6 +12,8 @@ from typing import Any, Mapping
 import numpy as np
 import torch
 
+from training_events import validate_training_event_log
+
 CHECKPOINT_FORMAT_VERSION = 2
 
 

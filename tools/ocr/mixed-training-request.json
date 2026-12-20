@@ -1,0 +1,9 @@
+{
+  "dataset": "both",
+  "max_samples_per_split": 0,
+  "epochs": 20,
+  "batch_size": 8,
+  "seed": 42,
+  "max_total_gib": 8,
+  "resume_run_id": ""
+}

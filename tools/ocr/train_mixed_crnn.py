@@ -11,9 +11,12 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
+import shutil
 import signal
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,7 @@ from training_checkpoint import (
     save_resume_checkpoint,
     write_json_atomic,
 )
+from training_events import validate_training_event_log
 
 ARCHITECTURE = "PersianCRNN-CNN-BiLSTM-CTC-v1"
 TARGET_HEIGHT = 48
@@ -65,6 +69,19 @@ def _dataset_fingerprint(rows: list[dict[str, Any]]) -> str:
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _append_training_event(path: Path, event: str, **fields: Any) -> None:
+    """Append aggregate-only progress and flush it before publishing a ready manifest."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "recorded_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "event": event,
+        **fields,
+    }
+    with path.open("a", encoding="utf-8") as destination:
+        destination.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        destination.flush()
 
 
 def main() -> int:
@@ -118,6 +135,8 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     resume_path = args.output_dir / "training-resume.pt"
     progress_path = args.output_dir / "training-progress.json"
+    event_log_path = args.output_dir / "training-step-events.jsonl"
+    ready_manifest_path = args.output_dir / "training-checkpoint-ready.json"
     history: list[dict[str, float | int]] = []
     completed_epochs = 0
     current_epoch = 1
@@ -155,8 +174,57 @@ def main() -> int:
             flush=True,
         )
 
+    if args.resume_from:
+        prior_event_log = args.resume_from.parent / event_log_path.name
+        if prior_event_log.is_file() and not event_log_path.exists():
+            validate_training_event_log(prior_event_log)
+            temporary_event_log = event_log_path.with_name(f".{event_log_path.name}.{os.getpid()}.tmp")
+            try:
+                shutil.copyfile(prior_event_log, temporary_event_log)
+                os.replace(temporary_event_log, event_log_path)
+            finally:
+                temporary_event_log.unlink(missing_ok=True)
+    event_count, _, _ = validate_training_event_log(event_log_path, allow_missing=True)
+
     resumed_from_epoch = completed_epochs
     resumed_from_batch = completed_batches
+
+    def write_ready_manifest() -> None:
+        checkpoint_stat = resume_path.stat()
+        progress_stat = progress_path.stat()
+        event_stat = event_log_path.stat()
+        progress = json.loads(progress_path.read_text(encoding="utf-8"))
+        write_json_atomic(ready_manifest_path, {
+            "format_version": 1,
+            "completed_epochs": progress["completed_epochs"],
+            "current_epoch": progress["current_epoch"],
+            "completed_batches": progress["completed_batches"],
+            "epoch_rows_seen": progress["epoch_rows_seen"],
+            "training_rows": progress["training_rows"],
+            "dataset_fingerprint": progress["dataset_fingerprint"],
+            "checkpoint": {
+                "inode": str(checkpoint_stat.st_ino),
+                "size_bytes": checkpoint_stat.st_size,
+                "mtime_ns": str(checkpoint_stat.st_mtime_ns),
+            },
+            "progress_size_bytes": progress_stat.st_size,
+            "step_event_count": event_count,
+            "step_event_log_bytes": event_stat.st_size,
+        })
+
+    def record_event(event: str, **fields: Any) -> None:
+        nonlocal event_count
+        base_fields = {
+            "completed_epochs": completed_epochs,
+            "current_epoch": current_epoch if current_epoch <= args.epochs else None,
+            "completed_batches": completed_batches,
+            "rows_seen": epoch_rows_seen,
+            "training_rows": len(rows),
+            "dataset_fingerprint": contract["dataset_fingerprint"],
+        }
+        _append_training_event(event_log_path, event, **base_fields, **fields)
+        event_count += 1
+        write_ready_manifest()
 
     def persist_progress(
         status: str,
@@ -164,6 +232,8 @@ def main() -> int:
         checkpoint_training_seconds: float | None = None,
         checkpoint_epoch_elapsed_seconds: float | None = None,
         log_checkpoint: bool = True,
+        event: str | None = None,
+        event_fields: dict[str, Any] | None = None,
     ) -> None:
         saved_training_seconds = training_seconds if checkpoint_training_seconds is None else checkpoint_training_seconds
         saved_epoch_elapsed = (
@@ -208,6 +278,10 @@ def main() -> int:
             "history": history,
         }
         write_json_atomic(progress_path, progress)
+        if event is not None:
+            record_event(event, **(event_fields or {}))
+        else:
+            write_ready_manifest()
         if log_checkpoint:
             print(
                 f"TRAIN state=checkpoint_saved completed_epochs={completed_epochs}/{args.epochs} "
@@ -221,17 +295,33 @@ def main() -> int:
             "in_epoch" if completed_batches else "resumable"
         )
     )
-    persist_progress(initial_status)
+    persist_progress(
+        initial_status,
+        event="run_started",
+        event_fields={
+            "target_epochs": args.epochs,
+            "resumed_from_epoch": resumed_from_epoch,
+            "resumed_from_batch": resumed_from_batch,
+        },
+    )
 
     for epoch in range(current_epoch, args.epochs + 1):
         start_batch = completed_batches if epoch == current_epoch else 0
         initial_seen = epoch_rows_seen if start_batch else 0
         initial_loss_sum = epoch_loss_sum if start_batch else 0.0
         epoch_started = time.monotonic()
+        batch_total = math.ceil(len(dataset) / args.batch_size)
         print(
             f"TRAIN state=epoch_started epoch={epoch}/{args.epochs} "
-            f"resume_batch={start_batch}/{math.ceil(len(dataset) / args.batch_size)}",
+            f"resume_batch={start_batch}/{batch_total}",
             flush=True,
+        )
+        record_event(
+            "epoch_started",
+            epoch=epoch,
+            target_epochs=args.epochs,
+            batch=start_batch,
+            batch_total=batch_total,
         )
 
         def report_batch(batch_number: int, batch_total: int, rows_seen: int, average_loss: float) -> None:
@@ -246,9 +336,9 @@ def main() -> int:
 
         def checkpoint_batch(
             batch_number: int,
-            _batch_total: int,
+            batch_total: int,
             rows_seen: int,
-            _average_loss: float,
+            average_loss: float,
             loss_sum: float,
         ) -> None:
             nonlocal completed_batches, epoch_rows_seen, epoch_loss_sum
@@ -262,6 +352,17 @@ def main() -> int:
                 checkpoint_training_seconds=training_seconds + elapsed_this_process,
                 checkpoint_epoch_elapsed_seconds=epoch_elapsed,
                 log_checkpoint=False,
+                event="optimizer_step_checkpointed",
+                event_fields={
+                    "epoch": epoch,
+                    "target_epochs": args.epochs,
+                    "batch": batch_number,
+                    "batch_total": batch_total,
+                    "average_in_sample_loss": round(average_loss, 8),
+                    "epoch_loss_sum": round(loss_sum, 8),
+                    "elapsed_epoch_seconds": round(epoch_elapsed, 2),
+                    "elapsed_training_seconds": round(training_seconds + elapsed_this_process, 2),
+                },
             )
 
         training_loss, _, _ = run_epoch(
@@ -282,6 +383,14 @@ def main() -> int:
             stop_requested=lambda: stop_requested,
         )
         if stop_requested:
+            record_event(
+                "training_stopped",
+                epoch=epoch,
+                target_epochs=args.epochs,
+                batch_total=batch_total,
+                elapsed_epoch_seconds=round(epoch_elapsed_before_resume + time.monotonic() - epoch_started, 2),
+                elapsed_training_seconds=round(training_seconds + time.monotonic() - epoch_started, 2),
+            )
             print(
                 f"TRAIN state=stopped_resumable epoch={epoch}/{args.epochs} "
                 f"completed_batches={completed_batches}; checkpoint remains at {resume_path.name}",
@@ -300,7 +409,17 @@ def main() -> int:
         epoch_rows_seen = 0
         epoch_loss_sum = 0.0
         epoch_elapsed_before_resume = 0.0
-        persist_progress("complete" if completed_epochs == args.epochs else "resumable")
+        persist_progress(
+            "complete" if completed_epochs == args.epochs else "resumable",
+            event="epoch_completed",
+            event_fields={
+                "epoch": epoch,
+                "target_epochs": args.epochs,
+                "average_in_sample_loss": round(training_loss, 8),
+                "elapsed_epoch_seconds": round(epoch_elapsed, 2),
+                "elapsed_training_seconds": round(training_seconds, 2),
+            },
+        )
         cache_stats = dataset.image_cache_stats()
         cache_resident_mib = cache_stats["bytes"] / (1024 * 1024)
         print(
@@ -311,6 +430,12 @@ def main() -> int:
             flush=True,
         )
 
+    record_event(
+        "training_completed",
+        target_epochs=args.epochs,
+        average_in_sample_loss=float(history[-1]["training_loss"]),
+        elapsed_training_seconds=round(training_seconds, 2),
+    )
     elapsed_seconds = round(training_seconds, 2)
     source_attributions = {repo: report.get("attribution") for repo, report in metadata_by_repo.items()}
     licenses = {repo: str(report.get("license") or "unspecified") for repo, report in metadata_by_repo.items()}

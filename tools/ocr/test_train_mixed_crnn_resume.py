@@ -11,6 +11,7 @@ from PIL import Image
 
 import train_mixed_crnn
 from mixed_training_data import BENCHMARK_REPO, DASTKHAT_REPO
+from verify_resume_artifact import verify_resume_artifact
 
 
 class MixedTrainerResumeIntegrationTests(unittest.TestCase):
@@ -110,12 +111,12 @@ class MixedTrainerResumeIntegrationTests(unittest.TestCase):
             signal.signal(signal.SIGTERM, previous_sigterm)
 
     def test_sigterm_checkpoint_resumes_to_same_model_as_uninterrupted_training(self):
-        resumed_dir = self.output_root / "resumed"
-        resumed_dir.mkdir()
-        interrupted_status = self.run_training(resumed_dir, interrupt_after_first_batch=True)
+        interrupted_dir = self.output_root / "interrupted"
+        interrupted_dir.mkdir()
+        interrupted_status = self.run_training(interrupted_dir, interrupt_after_first_batch=True)
         self.assertEqual(interrupted_status, 130)
 
-        resume_path = resumed_dir / "training-resume.pt"
+        resume_path = interrupted_dir / "training-resume.pt"
         partial = torch.load(resume_path, map_location="cpu", weights_only=True)
         self.assertEqual(partial["format_version"], 2)
         self.assertEqual(partial["completed_epochs"], 0)
@@ -123,6 +124,14 @@ class MixedTrainerResumeIntegrationTests(unittest.TestCase):
         self.assertEqual(partial["completed_batches"], 1)
         self.assertEqual(partial["epoch_rows_seen"], 2)
         self.assertNotIn("text", partial)
+        interrupted_log = (interrupted_dir / "training-step-events.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn('"text"', interrupted_log)
+        self.assertIn('"event":"optimizer_step_checkpointed"', interrupted_log)
+        self.assertIn('"event":"training_stopped"', interrupted_log)
+        self.assertEqual(verify_resume_artifact(interrupted_dir)["completed_batches"], 1)
+
+        resumed_dir = self.output_root / "resumed"
+        resumed_dir.mkdir()
         self.assertEqual(self.run_training(resumed_dir, resume_from=resume_path), 0)
 
         uninterrupted_dir = self.output_root / "uninterrupted"
@@ -140,6 +149,10 @@ class MixedTrainerResumeIntegrationTests(unittest.TestCase):
         uninterrupted_metrics = json.loads((uninterrupted_dir / "training-metrics.json").read_text())
         self.assertEqual(resumed_metrics["history"], uninterrupted_metrics["history"])
         self.assertEqual(resumed_metrics["training"]["resumed_from_batch"], 1)
+        verified = verify_resume_artifact(resumed_dir)
+        self.assertFalse(verified["legacy"])
+        self.assertEqual(verified["completed_epochs"], 1)
+        self.assertIsNone(verified["current_epoch"])
 
 
 if __name__ == "__main__":

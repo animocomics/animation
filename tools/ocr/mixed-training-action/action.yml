@@ -1,0 +1,8 @@
+name: Resumable mixed OCR trainer
+description: Run mixed OCR training while uploading immutable, aggregate-only recovery snapshots during the run.
+outputs:
+  checkpoint_artifact_count:
+    description: Number of recovery snapshots uploaded while training was active.
+runs:
+  using: node24
+  main: index.mjs

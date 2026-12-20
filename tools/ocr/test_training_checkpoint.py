@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import random
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ from training_checkpoint import (
     restore_rng_state,
     save_resume_checkpoint,
 )
+from training_events import validate_training_event_log
 
 
 class TrainingCheckpointTests(unittest.TestCase):
@@ -119,6 +121,37 @@ class TrainingCheckpointTests(unittest.TestCase):
 
         self.assertEqual(checkpoint["completed_epochs"], 0)
         self.assertEqual(checkpoint["history"], [])
+
+    def test_training_event_log_records_aggregate_state_and_rejects_sample_fields(self):
+        record = {
+            "recorded_at_utc": "2026-11-05T12:00:00+00:00",
+            "event": "optimizer_step_checkpointed",
+            "completed_epochs": 0,
+            "current_epoch": 1,
+            "completed_batches": 1,
+            "rows_seen": 2,
+            "training_rows": 5,
+            "dataset_fingerprint": "a" * 64,
+            "epoch": 1,
+            "target_epochs": 2,
+            "batch": 1,
+            "batch_total": 3,
+            "average_in_sample_loss": 0.75,
+            "epoch_loss_sum": 1.5,
+            "elapsed_epoch_seconds": 3.0,
+            "elapsed_training_seconds": 3.0,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "training-step-events.jsonl"
+            path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            count, byte_count, last = validate_training_event_log(path)
+            self.assertEqual(count, 1)
+            self.assertEqual(byte_count, path.stat().st_size)
+            self.assertEqual(last, record)
+
+            path.write_text(json.dumps({**record, "text": "private"}) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "prohibited fields"):
+                validate_training_event_log(path)
 
     def test_rng_state_restores_python_numpy_and_torch_sequences(self):
         previous = capture_rng_state()

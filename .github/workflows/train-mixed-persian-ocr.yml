@@ -53,6 +53,7 @@ jobs:
       seed: ${{ steps.resolve.outputs.seed }}
       max_total_gib: ${{ steps.resolve.outputs.max_total_gib }}
       resume_run_id: ${{ steps.resolve.outputs.resume_run_id }}
+      resume_artifact_id: ${{ steps.resolve_resume.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -123,6 +124,16 @@ jobs:
           print(f"Resolved full mixed training: both datasets, every row, epochs={epochs}, batch={batch_size}, seed={seed}, cap={max_gib} GiB")
           PY
 
+      - name: Resolve the newest finalized recovery artifact from the requested run
+        id: resolve_resume
+        if: ${{ steps.resolve.outputs.resume_run_id != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RESUME_RUN_ID: ${{ steps.resolve.outputs.resume_run_id }}
+        run: python tools/ocr/resolve_resume_artifact.py
+
   train:
     needs: request
     if: ${{ needs.request.outputs.requested == 'true' }}
@@ -185,14 +196,40 @@ jobs:
           )
           PY
 
-      - name: Download checkpoint from an earlier run
+      - name: Install the version-pinned in-run checkpoint artifact client
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --prefix tools/ocr/mixed-training-action --ignore-scripts --no-audit --no-fund
+
+      - name: Download the newest recovery snapshot from an earlier run
         if: ${{ needs.request.outputs.resume_run_id != '' }}
         uses: actions/download-artifact@v7
         with:
-          name: mixed-persian-ocr-resume-${{ needs.request.outputs.resume_run_id }}
+          artifact-ids: ${{ needs.request.outputs.resume_artifact_id }}
           run-id: ${{ needs.request.outputs.resume_run_id }}
+          repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/mixed-ocr-resume
+
+      - name: Verify the selected recovery checkpoint before fetching training data
+        if: ${{ needs.request.outputs.resume_run_id != '' }}
+        run: python tools/ocr/verify_resume_artifact.py --directory "$RUNNER_TEMP/mixed-ocr-resume" --allow-legacy
+
+      - name: Test the trainer, exact-resume path, resolver, and live uploader
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          PYTHONPATH=tools/ocr python -m unittest -v \
+            test_mixed_training_data \
+            test_fetch_hf_datasets \
+            test_training_utils \
+            test_training_checkpoint \
+            test_train_mixed_crnn_resume \
+            test_verify_resume_artifact \
+            test_resolve_resume_artifact
+          node --test tools/ocr/test_mixed_training_action.mjs
 
       - name: Fetch every row from DastKhat and both Reza2kn groups
         id: fetch_data
@@ -286,34 +323,11 @@ jobs:
           for repo, metadata in report["datasets"].items():
               print(f"  {repo}: revision={metadata.get('source_revision') or 'unavailable'}, dataset-card license={metadata.get('license') or 'unspecified'}")
           PY
-          PYTHONPATH=tools/ocr python -m unittest -v \
-            test_mixed_training_data \
-            test_fetch_hf_datasets \
-            test_training_utils \
-            test_training_checkpoint \
-            test_train_mixed_crnn_resume
 
-      - name: Train or resume the mixed CRNN on every row, without reserving a holdout
+      - name: Train or resume the mixed CRNN and publish periodic durable checkpoints
         id: train_model
         timeout-minutes: 300
-        run: |
-          set -euo pipefail
-          args=(
-            --data-dir "$RUNNER_TEMP/persian-ocr-mixed-data"
-            --output-dir "$RUNNER_TEMP/persian-mixed-crnn"
-            --epochs "$TRAIN_EPOCHS"
-            --batch-size "$TRAIN_BATCH_SIZE"
-            --seed "$TRAIN_SEED"
-          )
-          if [[ -n "$RESUME_RUN_ID" ]]; then
-            resume_path="$RUNNER_TEMP/mixed-ocr-resume/training-resume.pt"
-            if [[ ! -s "$resume_path" ]]; then
-              echo "Requested run $RESUME_RUN_ID has no resumable checkpoint artifact." >&2
-              exit 1
-            fi
-            args+=(--resume-from "$resume_path")
-          fi
-          python -u tools/ocr/train_mixed_crnn.py "${args[@]}"
+        uses: ./tools/ocr/mixed-training-action
 
       - name: Upload the latest optimizer-step checkpoint after success, failure, cancellation, or timeout
         id: resume_checkpoint
@@ -321,10 +335,12 @@ jobs:
         timeout-minutes: 15
         uses: actions/upload-artifact@v7
         with:
-          name: mixed-persian-ocr-resume-${{ github.run_id }}
+          name: mixed-persian-ocr-resume-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/persian-mixed-crnn/training-resume.pt
             ${{ runner.temp }}/persian-mixed-crnn/training-progress.json
+            ${{ runner.temp }}/persian-mixed-crnn/training-step-events.jsonl
+            ${{ runner.temp }}/persian-mixed-crnn/training-checkpoint-ready.json
           if-no-files-found: ignore
           retention-days: 90
 
@@ -334,7 +350,7 @@ jobs:
         timeout-minutes: 15
         uses: actions/download-artifact@v7
         with:
-          name: mixed-persian-ocr-resume-${{ github.run_id }}
+          name: mixed-persian-ocr-resume-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mixed-ocr-resume-verified
 
       - name: Compare the remote checkpoint bytes with the local atomic save
@@ -342,76 +358,71 @@ jobs:
         if: ${{ always() && steps.download_resume_checkpoint.outcome == 'success' }}
         run: |
           set -euo pipefail
-          source="$RUNNER_TEMP/persian-mixed-crnn/training-resume.pt"
-          downloaded="$RUNNER_TEMP/mixed-ocr-resume-verified/training-resume.pt"
-          progress="$RUNNER_TEMP/mixed-ocr-resume-verified/training-progress.json"
-          test -s "$source" && test -s "$downloaded" && test -s "$progress"
-          cmp --silent "$source" "$downloaded"
-          python - "$downloaded" "$progress" <<'PY'
+          source_dir="$RUNNER_TEMP/persian-mixed-crnn"
+          downloaded_dir="$RUNNER_TEMP/mixed-ocr-resume-verified"
+          for file in training-resume.pt training-progress.json training-step-events.jsonl training-checkpoint-ready.json; do
+            test -s "$source_dir/$file" && test -s "$downloaded_dir/$file"
+            cmp --silent "$source_dir/$file" "$downloaded_dir/$file"
+          done
+          python tools/ocr/verify_resume_artifact.py --directory "$downloaded_dir"
+          echo "Remote recovery artifact verified byte-for-byte and structurally."
+
+      - name: Write a verification marker for the final recovery artifact
+        if: ${{ steps.verify_resume_checkpoint.outcome == 'success' }}
+        run: |
+          python - <<'PY'
           import json
-          import sys
+          import os
           from pathlib import Path
 
-          import torch
-
-          remote_path, progress_path = map(Path, sys.argv[1:])
-          checkpoint = torch.load(remote_path, map_location="cpu", weights_only=True)
-          progress = json.loads(progress_path.read_text(encoding="utf-8"))
-          if checkpoint.get("format_version") != 2 or progress.get("checkpoint_format_version") != 2:
-              raise SystemExit("uploaded resume checkpoint uses an unsupported format")
-          contract = checkpoint.get("contract")
-          if not isinstance(contract, dict) or int(contract.get("training_rows", 0)) < 1:
-              raise SystemExit("uploaded resume checkpoint is missing its dataset contract")
-          expected_current_epoch = (
-              checkpoint["current_epoch"]
-              if checkpoint["current_epoch"] <= contract["epochs"]
-              else None
-          )
-          for progress_key, checkpoint_key in (
-              ("completed_epochs", "completed_epochs"),
-              ("completed_batches", "completed_batches"),
-              ("epoch_rows_seen", "epoch_rows_seen"),
-              ("epoch_loss_sum", "epoch_loss_sum"),
-          ):
-              if progress.get(progress_key) != checkpoint.get(checkpoint_key):
-                  raise SystemExit(f"uploaded resume metadata disagrees with the checkpoint: {progress_key}")
-          if progress.get("current_epoch") != expected_current_epoch:
-              raise SystemExit("uploaded resume current epoch disagrees with the checkpoint")
-          if progress.get("training_rows") != contract["training_rows"]:
-              raise SystemExit("uploaded resume row count disagrees with the checkpoint contract")
-          if progress.get("dataset_fingerprint") != contract.get("dataset_fingerprint"):
-              raise SystemExit("uploaded resume fingerprint disagrees with the checkpoint contract")
-          if expected_current_epoch is None:
-              position = f"complete epochs={checkpoint['completed_epochs']}/{contract['epochs']}"
-          else:
-              position = (
-                  f"epoch={expected_current_epoch}, batches={checkpoint['completed_batches']}, "
-                  f"rows={checkpoint['epoch_rows_seen']}/{contract['training_rows']}"
-              )
-          print(f"Remote resume checkpoint verified byte-for-byte and structurally: {position}")
+          marker = {
+              "format_version": 1,
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "resume_artifact_id": os.environ["RESUME_ARTIFACT_ID"],
+              "verified": True,
+          }
+          path = Path(os.environ["RUNNER_TEMP"]) / "mixed-ocr-final-resume-verified.json"
+          path.write_text(json.dumps(marker, sort_keys=True) + chr(10), encoding="utf-8")
+          print("Final recovery artifact verification marker prepared.")
           PY
+        env:
+          RESUME_ARTIFACT_ID: ${{ steps.resume_checkpoint.outputs.artifact-id }}
+
+      - name: Upload the final recovery verification marker
+        if: ${{ steps.verify_resume_checkpoint.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mixed-persian-ocr-resume-${{ github.run_id }}-attempt-${{ github.run_attempt }}-verified
+          path: ${{ runner.temp }}/mixed-ocr-final-resume-verified.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Add checkpoint recovery instructions to the run summary
         if: always()
         env:
           RESUME_ARTIFACT_OUTCOME: ${{ steps.resume_checkpoint.outcome }}
           RESUME_VERIFY_OUTCOME: ${{ steps.verify_resume_checkpoint.outcome }}
+          CHECKPOINT_SNAPSHOT_COUNT: ${{ steps.train_model.outputs.checkpoint_artifact_count || '0' }}
         run: |
           checkpoint="$RUNNER_TEMP/persian-mixed-crnn/training-resume.pt"
-          if [[ -s "$checkpoint" && "$RESUME_ARTIFACT_OUTCOME" == "success" && "$RESUME_VERIFY_OUTCOME" == "success" ]]; then
-            {
-              echo "## Resumable mixed OCR checkpoint"
-              echo "A recovery checkpoint was uploaded as artifact: mixed-persian-ocr-resume-${GITHUB_RUN_ID}."
-              echo "To continue, run this workflow manually and set resume_run_id to ${GITHUB_RUN_ID}; keep epochs, batch size, and seed unchanged."
-              echo "Only model/optimizer state and aggregate progress are stored; source images and transcriptions are not uploaded."
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            {
-              echo "## Resumable mixed OCR checkpoint"
-              echo "No checkpoint artifact was verified for this run (upload outcome: ${RESUME_ARTIFACT_OUTCOME:-unknown}; download/verification outcome: ${RESUME_VERIFY_OUTCOME:-unknown})."
-              echo "This can happen if the run ended before its first optimizer step, the runner was force-terminated before cleanup, or artifact upload/download failed."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          if [[ ! "$CHECKPOINT_SNAPSHOT_COUNT" =~ ^[0-9]+$ ]]; then CHECKPOINT_SNAPSHOT_COUNT=0; fi
+          {
+            echo "## Resumable mixed OCR checkpoint"
+            if [[ "$CHECKPOINT_SNAPSHOT_COUNT" -gt 0 ]]; then
+              echo "The live trainer uploaded ${CHECKPOINT_SNAPSHOT_COUNT} immutable recovery snapshots while training; snapshots are attempted at one-minute intervals after optimizer progress."
+              echo "If needed, resume by setting resume_run_id to ${GITHUB_RUN_ID}; the workflow selects the verified final checkpoint or, if absent, the newest finalized periodic snapshot."
+            fi
+            if [[ -s "$checkpoint" && "$RESUME_ARTIFACT_OUTCOME" == "success" && "$RESUME_VERIFY_OUTCOME" == "success" ]]; then
+              echo "The final checkpoint artifact mixed-persian-ocr-resume-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT} was uploaded and verified byte-for-byte."
+              echo "To continue, run this workflow manually and set resume_run_id to ${GITHUB_RUN_ID}; keep epochs, batch size, seed, and data revisions unchanged."
+            elif [[ "$CHECKPOINT_SNAPSHOT_COUNT" -gt 0 ]]; then
+              echo "The final cleanup artifact was not verified (upload outcome: ${RESUME_ARTIFACT_OUTCOME:-unknown}; verification outcome: ${RESUME_VERIFY_OUTCOME:-unknown}); the uploaded periodic snapshots remain selectable."
+            else
+              echo "No durable checkpoint artifact was verified. This can happen before the first optimizer step, after forced runner loss during an upload, or when artifact services are unavailable."
+            fi
+            echo "Recovery artifacts contain model/optimizer state and aggregate progress only; source images and transcriptions are not uploaded."
+            echo "A forced runner loss can roll back work newer than the latest successfully finalized snapshot; no artifact system can recover an upload that never finished."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify checkpoint and export a dynamic-width ONNX artifact
         timeout-minutes: 45
