@@ -63,22 +63,46 @@ def rounded_input_width(width: int, height: int, target_height: int = 48, minimu
     return ((scaled + 3) // 4) * 4
 
 
+def load_line_pixels(path: str | Path) -> np.ndarray:
+    """Read an oriented grayscale source image as an immutable uint8 array for bounded caching."""
+    with Image.open(path) as source:
+        oriented = ImageOps.exif_transpose(source)
+        try:
+            grayscale = oriented.convert("L")
+            try:
+                return np.asarray(grayscale, dtype=np.uint8).copy()
+            finally:
+                grayscale.close()
+        finally:
+            if oriented is not source:
+                oriented.close()
+
+
 def load_line_image(
     path: str | Path,
     *,
     target_height: int = 48,
     minimum_steps: int = 1,
     augment: bool = False,
+    source_pixels: np.ndarray | None = None,
 ) -> tuple[torch.Tensor, int]:
     """Resize a grayscale line without changing its aspect ratio, then white-pad to stride four."""
     from PIL import ImageEnhance
 
-    with Image.open(path) as source:
-        oriented = ImageOps.exif_transpose(source).convert("L")
+    if source_pixels is None:
+        with Image.open(path) as source:
+            oriented = ImageOps.exif_transpose(source).convert("L")
+    else:
+        if source_pixels.ndim != 2 or source_pixels.dtype != np.uint8:
+            raise ValueError("cached source pixels must be a two-dimensional uint8 grayscale array")
+        oriented = Image.fromarray(np.ascontiguousarray(source_pixels))
     try:
         width, height = oriented.size
         target_width = rounded_input_width(width, height, target_height, minimum_steps)
-        resized = oriented.resize((target_width, target_height), Image.Resampling.BILINEAR)
+        if oriented.size == (target_width, target_height):
+            resized = oriented.copy()
+        else:
+            resized = oriented.resize((target_width, target_height), Image.Resampling.BILINEAR)
     finally:
         oriented.close()
     try:

@@ -19,7 +19,15 @@ Workflow [`train-mixed-persian-ocr.yml`](../../.github/workflows/train-mixed-per
 - اعداد Reza2kn در `models/ocr/dastkhat/benchmark-evaluation.json` مربوط به **checkpoint قدیمی DastKhat-only** هستند و ارزیابی مدل ترکیبی نیستند. چون Reza2kn در آموزش مدل جدید استفاده شده، عملکرد مستقل مدل نهایی تا تهیهٔ یک مجموعهٔ سومِ ندیده نامعلوم است.
 - فایل‌های خروجی شامل checkpoint پایتون، ONNX با عرض پویا، واژگان و گزارش تجمیعی هستند. Workflow فقط همین artifactهای مدل و گزارش را commit می‌کند؛ دادهٔ خام روی runner می‌ماند و حذف می‌شود.
 
-آموزش دستی از GitHub Actions → **Train experimental mixed Persian OCR** همواره `both` و تمام ردیف‌ها را انتخاب می‌کند. فایل `tools/ocr/mixed-training-request.json` درخواست یک‌بارهٔ آموزش کامل همین شاخه است؛ workflow پس از اجرا آن را مصرف و حذف می‌کند.
+برای شروع آموزش جدید، workflow را از GitHub Actions → **Train experimental mixed Persian OCR** دستی اجرا کنید؛ workflow همواره `both` و تمام ردیف‌ها را انتخاب می‌کند. درخواست یک‌بارهٔ خودکار حذف شده تا push کد OCR ناخواسته یک job چندساعتهٔ جدید راه نیندازد.
+
+### ذخیره و ادامهٔ آموزش
+
+- `training-resume.pt` پس از مقداردهی اولیه و **پس از هر batch/optimizer-step کامل‌شده** به‌صورت اتمی و با flush دیسک نوشته می‌شود؛ شامل وزن‌ها، optimizer، حالت RNG، شمارهٔ epoch/batch، loss تجمیعی، پیکربندی و fingerprint داده است. resume در میانهٔ epoch از همان batch بعدی ادامه می‌دهد؛ checkpointهای نسخهٔ قدیمیِ مرز-epoch هم به‌صورت خودکار خوانده می‌شوند. تغییر revision، ردیف‌ها، seed، batch size یا تعداد epoch باعث رد resume می‌شود.
+- با دریافت SIGINT/SIGTERM، trainer در مرز امن batch آخرین optimizer-step کامل را نگه می‌دارد و خارج می‌شود. مرحلهٔ `always()` در workflow پس از موفقیت، خطا، لغو یا timeout تلاش می‌کند checkpoint و `training-progress.json` را در artifact `mixed-persian-ocr-resume-<run-id>` برای ۹۰ روز آپلود کند؛ سپس همان artifact را دانلود و بایت‌به‌بایت بررسی می‌کند. فقط state مدل/optimizer و فرادادهٔ تجمیعی ذخیره می‌شوند؛ تصویرها و transcriptionها آپلود نمی‌شوند.
+- برای ادامه، workflow را دستی اجرا و `resume_run_id` را برابر شناسهٔ اجرای قبلیِ دارای artifact تأییدشده بگذارید؛ `epochs`، `batch_size` و `seed` را تغییر ندهید. اجرا داده‌ها را دوباره از منبع می‌گیرد، کامل‌بودن و fingerprint آن را بررسی و optimizer/RNG را بازیابی می‌کند؛ سپس از batch بعدی (یا از epoch بعدی برای artifact نسخهٔ قدیمی) ادامه می‌دهد.
+- برای سرعت ورودی، loader از batchهای نزدیک‌عرض (کاهش padding) و LRU cache محدود به ۵۱۲ MiB برای تصویرهای grayscale استفاده می‌کند؛ cache فقط در حافظهٔ runner است و در artifact نمی‌رود. تعداد hit/miss و حافظهٔ مصرف‌شده به‌شکل تجمیعی گزارش می‌شوند.
+- artifact نهایی مدل فقط پس از تکمیل همهٔ epochها و عبور از بررسی‌های بعدی منتشر می‌شود. لغو عادی و timeout فرصت cleanup/upload دارند؛ نابودی ناگهانی runner پیش از اجرای مرحلهٔ cleanup خارج از تضمین GitHub Actions است، پس run را تا زمانی که summary تأیید artifact را نشان نداده «قابل resume» فرض نکنید. `cancel-in-progress: false` نیز مانع لغو خودکار اجرای فعال به‌خاطر push/dispatch تازه می‌شود.
 
 ## جایگاه در محصول
 

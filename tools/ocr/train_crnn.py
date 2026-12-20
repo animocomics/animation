@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections import OrderedDict
 import random
 import re
 import time
@@ -16,7 +17,15 @@ import numpy as np
 import torch
 from torch import nn
 
-from crnn_model import BLANK_INDEX, UNKNOWN_CHARACTER, PersianCRNN, load_line_image, rounded_input_width, greedy_decode
+from crnn_model import (
+    BLANK_INDEX,
+    UNKNOWN_CHARACTER,
+    PersianCRNN,
+    greedy_decode,
+    load_line_image,
+    load_line_pixels,
+    rounded_input_width,
+)
 from training_utils import character_error_rate, rtl_visual_order, split_by_writer, word_error_rate, writer_count
 
 DASTKHAT_REPO = "MrFarahmand/DastKhat"
@@ -95,12 +104,30 @@ def load_dastkhat_records(data_dir: Path) -> tuple[list[dict[str, Any]], dict[st
     return records, metadata
 
 
+DEFAULT_IMAGE_CACHE_BYTES = 512 * 1024 * 1024
+
+
 class LineDataset:
-    def __init__(self, rows: Sequence[Mapping[str, Any]], char_to_index: Mapping[str, int], height: int, augment: bool):
+    def __init__(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        char_to_index: Mapping[str, int],
+        height: int,
+        augment: bool,
+        *,
+        image_cache_bytes: int = DEFAULT_IMAGE_CACHE_BYTES,
+    ):
+        if image_cache_bytes < 0:
+            raise ValueError("image cache budget cannot be negative")
         self.rows = list(rows)
         self.char_to_index = char_to_index
         self.height = height
         self.augment = augment
+        self.image_cache_bytes_limit = image_cache_bytes
+        self._image_cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self._image_cache_bytes = 0
+        self.image_cache_hits = 0
+        self.image_cache_misses = 0
         self.unknown_index = char_to_index[UNKNOWN_CHARACTER]
         self.widths: list[int] = []
         self.targets: list[list[int]] = []
@@ -124,6 +151,32 @@ class LineDataset:
     def __len__(self) -> int:
         return len(self.rows)
 
+    def _source_pixels(self, index: int) -> np.ndarray | None:
+        if self.image_cache_bytes_limit == 0:
+            return None
+        cached = self._image_cache.pop(index, None)
+        if cached is not None:
+            self._image_cache[index] = cached
+            self.image_cache_hits += 1
+            return cached
+        self.image_cache_misses += 1
+        pixels = load_line_pixels(self.rows[index]["_image_path"])
+        if pixels.nbytes <= self.image_cache_bytes_limit:
+            while self._image_cache and self._image_cache_bytes + pixels.nbytes > self.image_cache_bytes_limit:
+                _, evicted = self._image_cache.popitem(last=False)
+                self._image_cache_bytes -= evicted.nbytes
+            self._image_cache[index] = pixels
+            self._image_cache_bytes += pixels.nbytes
+        return pixels
+
+    def image_cache_stats(self) -> dict[str, int]:
+        return {
+            "hits": self.image_cache_hits,
+            "misses": self.image_cache_misses,
+            "bytes": self._image_cache_bytes,
+            "budget_bytes": self.image_cache_bytes_limit,
+        }
+
     def __getitem__(self, index: int) -> tuple[torch.Tensor, int, torch.Tensor, str]:
         row = self.rows[index]
         image, width = load_line_image(
@@ -131,6 +184,7 @@ class LineDataset:
             target_height=self.height,
             minimum_steps=minimum_ctc_steps(rtl_visual_order(row["text"])),
             augment=self.augment,
+            source_pixels=self._source_pixels(index),
         )
         return image, width, torch.tensor(self.targets[index], dtype=torch.long), self.references[index]
 
@@ -176,17 +230,36 @@ def run_epoch(
     optimizer: torch.optim.Optimizer | None,
     seed: int,
     progress_callback: Callable[[int, int, int, float], None] | None = None,
+    checkpoint_callback: Callable[[int, int, int, float, float], None] | None = None,
+    checkpoint_every_batches: int = 0,
+    start_batch: int = 0,
+    initial_seen: int = 0,
+    initial_total_loss: float = 0.0,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> tuple[float, float, float]:
     training = optimizer is not None
+    if start_batch < 0 or initial_seen < 0 or not math.isfinite(initial_total_loss) or initial_total_loss < 0:
+        raise ValueError("resume batch counters and accumulated loss must be finite and nonnegative")
+    if checkpoint_callback is not None and (not training or checkpoint_every_batches < 1):
+        raise ValueError("batch checkpoint callbacks require training and a positive save interval")
+    if not training and (start_batch or initial_seen or initial_total_loss):
+        raise ValueError("evaluation cannot resume from a training checkpoint")
     model.train(training)
-    total_loss = 0.0
-    seen = 0
+    total_loss = float(initial_total_loss)
+    seen = initial_seen
     references: list[str] = []
     hypotheses: list[str] = []
     context = torch.enable_grad() if training else torch.no_grad()
     batches = bucketed_batches(dataset.widths, batch_size, seed)
+    if start_batch > len(batches):
+        raise ValueError("resume batch index exceeds the epoch batch count")
+    expected_seen = sum(len(batch) for batch in batches[:start_batch])
+    if initial_seen != expected_seen:
+        raise ValueError(f"resume row count {initial_seen} does not match {expected_seen} completed batches")
     with context:
-        for batch_number, indices in enumerate(batches, start=1):
+        for batch_number, indices in enumerate(batches[start_batch:], start=start_batch + 1):
+            if stop_requested is not None and stop_requested():
+                break
             batch = collate_lines([dataset[index] for index in indices], height)
             images, input_lengths, targets, target_lengths, batch_references = batch
             images = images.to(device)
@@ -199,10 +272,14 @@ def run_epoch(
                 input_lengths.to(device),
                 target_lengths.to(device),
             )
+            if not bool(torch.isfinite(loss).item()):
+                raise ValueError(f"training loss became non-finite at batch {batch_number}")
+            if stop_requested is not None and stop_requested():
+                break
             if training:
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0, error_if_nonfinite=True)
                 optimizer.step()
             batch_count = len(indices)
             total_loss += float(loss.detach().cpu()) * batch_count
@@ -212,9 +289,21 @@ def run_epoch(
                 references.extend(batch_references)
                 hypotheses.extend(predictions)
             if progress_callback is not None and (
-                batch_number == 1 or batch_number % 100 == 0 or batch_number == len(batches)
+                batch_number == 1 or batch_number == start_batch + 1 or batch_number % 100 == 0 or batch_number == len(batches)
             ):
                 progress_callback(batch_number, len(batches), seen, total_loss / max(1, seen))
+            if checkpoint_callback is not None and (
+                batch_number % checkpoint_every_batches == 0 or batch_number == len(batches)
+            ):
+                checkpoint_callback(
+                    batch_number,
+                    len(batches),
+                    seen,
+                    total_loss / max(1, seen),
+                    total_loss,
+                )
+            if stop_requested is not None and stop_requested():
+                break
     if training:
         return total_loss / max(1, seen), math.nan, math.nan
     return (
