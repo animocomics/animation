@@ -197,6 +197,49 @@ jobs:
               print(f"  {dataset['repo_id']}: {dataset_rows:,} rows; license={dataset.get('license') or 'unspecified'}")
           PY
 
+      - name: Summarize sanitized fetch diagnostics on failure
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from html import escape
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          log_path = temp / "mixed-fetch.log"
+          summary_path = temp / "persian-ocr-mixed-data" / "summary.json"
+          lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines() if log_path.is_file() else []
+          failure_lines = [line for line in lines if line.startswith("FETCH ") and " state=failed" in line]
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              print("## Mixed OCR fetch diagnostics (sanitized)", file=summary)
+              print("Raw images and transcriptions remain only in runner temporary storage.", file=summary)
+              if failure_lines:
+                  print("<pre>" + escape(failure_lines[-1]) + "</pre>", file=summary)
+              else:
+                  print("No structured FETCH failure line was recorded; inspect the failed step's exit status.", file=summary)
+              if summary_path.is_file():
+                  report = json.loads(summary_path.read_text(encoding="utf-8"))
+                  print("", file=summary)
+                  print(f"Partial fetch status: `{report.get('status', 'unknown')}`.", file=summary)
+                  for dataset in report.get("datasets", []):
+                      rows = sum(int(split.get("rows_written", 0)) for split in dataset.get("splits", []))
+                      print(f"- `{dataset.get('key', 'unknown')}`: {rows} rows; status `{dataset.get('status', 'unknown')}`.", file=summary)
+          PY
+
+      - name: Upload sanitized fetch diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mixed-persian-ocr-fetch-diagnostics-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/mixed-fetch.log
+            ${{ runner.temp }}/persian-ocr-mixed-data/summary.json
+            ${{ runner.temp }}/persian-ocr-mixed-data/summary.md
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Validate complete mixed provenance and every prepared row
         timeout-minutes: 45
         run: |
