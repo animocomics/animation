@@ -13,8 +13,8 @@
 
 - `dastkhat_crnn.pt`: وزن‌ها، پیکربندی و واژگان مدل.
 - `vocab.json`: نگاشت نویسه‌ها و ترتیب RTL.
-- `training-metrics.json` و `summary.md`: revision منبع، اندازهٔ splitها، شمار نویسندگان، CER/WER نگه‌داشته‌شده و تنظیمات آموزش؛ پس از workflow، metrics ارزیابی بیرونی هم در این گزارش جمع‌بندی می‌شود.
-- `benchmark-evaluation.json`: CER/WER دو گروه `handwriting` و `printed` از benchmark، فقط برای ارزیابی پس از آموزش. این مجموعهٔ بدون مجوز اعلام‌شده هرگز وارد train، واژگان یا انتخاب checkpoint نمی‌شود؛ فقط اعداد تجمیعی منتشر می‌شوند و تصویر/برچسب در runner موقت می‌ماند.
+- `training-metrics.json` و `summary.md`: revision منبع، اندازهٔ splitها، شمار نویسندگان، CER/WER روی نویسندگان نگه‌داشته‌شده و تنظیمات آموزش؛ این baseline داخلی است و ادعای دقت محصول نیست.
+- `benchmark-evaluation.json`: وضعیت ارزیابی بیرونی. ارزیابی benchmark تا روشن‌شدن مجوز و نقش گروه‌های split عمداً `skipped` است؛ این داده وارد train، واژگان یا انتخاب checkpoint نشده و هیچ تصویر/برچسبی منتشر نمی‌شود.
 
 ## اجرای تشخیص یک تصویر خطی
 

@@ -313,7 +313,7 @@ jobs:
           rows = sum(int(split.get("rows_written", 0)) for split in splits)
           if rows < 2:
               raise SystemExit(f"DastKhat fetch returned too few rows: {rows}")
-          print(f"License guard passed: {license_name}; prepared {rows} DastKhat rows. Benchmark images are evaluated only in a separate post-training step.")
+          print(f"License guard passed: {license_name}; prepared {rows} DastKhat rows. The benchmark with unresolved license and source-split roles is excluded from training and evaluation.")
           PY
 
       - name: Check OCR source syntax and writer-disjoint data guards
@@ -331,29 +331,7 @@ jobs:
           --batch-size "$TRAIN_BATCH_SIZE"
           --seed "$TRAIN_SEED"
 
-      - name: Fetch the benchmark into temporary storage for evaluation only
-        id: fetch_benchmark
-        continue-on-error: true
-        run: >-
-          python tools/ocr/fetch_hf_datasets.py
-          --dataset printed
-          --max-samples-per-split 0
-          --max-total-gib 2
-          --output "$RUNNER_TEMP/persian-ocr-benchmark-eval"
-
-      - name: Evaluate both benchmark source groups without training on them
-        id: evaluate_benchmark
-        if: ${{ steps.fetch_benchmark.outcome == 'success' }}
-        continue-on-error: true
-        run: >-
-          python tools/ocr/evaluate_benchmark.py
-          --model "$RUNNER_TEMP/dastkhat-crnn/dastkhat_crnn.pt"
-          --data-dir "$RUNNER_TEMP/persian-ocr-benchmark-eval"
-          --output "$RUNNER_TEMP/dastkhat-crnn/benchmark-evaluation.json"
-          --batch-size "$TRAIN_BATCH_SIZE"
-
-      - name: Record an unavailable benchmark evaluation without losing the trained model
-        if: ${{ steps.fetch_benchmark.outcome != 'success' || steps.evaluate_benchmark.outcome == 'failure' }}
+      - name: Record benchmark evaluation as skipped pending license clarification
         run: |
           python - <<'PY'
           import json
@@ -361,16 +339,15 @@ jobs:
           from pathlib import Path
 
           output = Path(os.environ["RUNNER_TEMP"]) / "dastkhat-crnn"
-          fetch_outcome = "${{ steps.fetch_benchmark.outcome }}"
-          evaluate_outcome = "${{ steps.evaluate_benchmark.outcome }}"
           report = {
               "dataset": "Reza2kn/persian-ocr-double-benchmark",
-              "status": "unavailable",
-              "fetch_step": fetch_outcome,
-              "evaluation_step": evaluate_outcome,
+              "status": "skipped",
+              "reason": "license_and_source_split_roles_unconfirmed",
+              "fetch_step": "not_run",
+              "evaluation_step": "skipped",
               "training_used": False,
               "images_uploaded_or_committed": False,
-              "note": "The model was still trained and saved on DastKhat. Benchmark evaluation did not complete; see the GitHub Actions log for the failing step.",
+              "note": "Benchmark evaluation is intentionally withheld until its license and source-split roles are clarified. This training job uses only DastKhat.",
           }
           (output / "benchmark-evaluation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           metrics_path = output / "training-metrics.json"
@@ -378,7 +355,7 @@ jobs:
           metrics["external_evaluation"] = report
           metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           with (output / "summary.md").open("a", encoding="utf-8") as summary_file:
-              summary_file.write("\n## External benchmark evaluation\n\nBenchmark metrics are unavailable for this run; the DastKhat model and held-out-writer metrics are still saved. See the GitHub Actions log for details.\n")
+              summary_file.write("\n## External benchmark evaluation\n\nSkipped: the benchmark license and source-split roles remain unconfirmed. No benchmark data was used by this DastKhat-only training job.\n")
           PY
 
       - name: Verify the trained checkpoint can be loaded and run
@@ -411,9 +388,3 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Train DastKhat Persian OCR baseline"
           git push origin "HEAD:${GITHUB_REF_NAME}"
-
-      - name: Surface benchmark evaluation failure after preserving the trained model
-        if: ${{ steps.fetch_benchmark.outcome != 'success' || steps.evaluate_benchmark.outcome == 'failure' }}
-        run: |
-          echo "::error::The DastKhat model was trained and saved, but the external benchmark evaluation did not complete. See the benchmark-evaluation.json status and step logs."
-          exit 1

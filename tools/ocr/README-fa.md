@@ -35,10 +35,10 @@ Workflow دریافت بالا همچنان فقط داده را به‌صورت
 
 ## آموزش baseline دست‌خط DastKhat
 
-Job آموزش در workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) با افزودن درخواست یک‌بارهٔ `tools/ocr/train-request.json` به push فعال می‌شود؛ دادهٔ کامل DastKhat را روی runner می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. اجرای فعلی با درخواست یک‌بارهٔ `tools/ocr/train-request.json` تنظیم شده است: تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲. پس از موفقیت، workflow فایل درخواست را حذف می‌کند و وزن‌ها، واژگان، گزارش metrics و انتساب را فقط روی همین شاخه commit می‌کند؛ یک artifact پشتیبان ۳۰روزه هم می‌سازد.
+Job آموزش در workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) فقط با افزودن عمدی درخواست یک‌بارهٔ `tools/ocr/train-request.json` به push فعال می‌شود؛ دادهٔ کامل DastKhat را می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. آموزش فعلی با تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲ انجام شده و درخواست مصرف شده است؛ برای baseline موجود آموزش را بی‌دلیل دوباره اجرا نکن. پس از هر اجرای عمدی، workflow درخواست را حذف و خروجی‌ها را فقط روی همین شاخه ثبت می‌کند.
 
 - split validation به‌صورت قطعی و **کاملاً جداشده بر اساس `participant_id`** ساخته می‌شود؛ یک نویسنده هرگز هم در train و هم validation نمی‌آید.
 - گزارش `models/ocr/dastkhat/training-metrics.json` شامل CER/WER روی نویسنده‌های نگه‌داشته‌شده، شمار نمونه‌ها/نویسنده‌ها، revision و تنظیمات است. این یک baseline داخلی است، نه benchmark رسمی.
-- benchmark `Reza2kn/persian-ocr-double-benchmark` هرگز وارد آموزش، واژگان یا انتخاب checkpoint نمی‌شود: مجوز اعلام نشده و splitهای `handwriting`/`printed` نقش رسمی train/validation/test ندارند. پس از آموزش، workflow آن را جداگانه روی runner موقت ارزیابی می‌کند و فقط CER/WER تجمیعی را نگه می‌دارد؛ تصویر و برچسب نه commit می‌شوند و نه artifact می‌شوند.
+- benchmark `Reza2kn/persian-ocr-double-benchmark` تا روشن‌شدن مجوز و نقش گروه‌های `handwriting`/`printed` عمداً ارزیابی نمی‌شود و هرگز وارد آموزش، واژگان یا انتخاب checkpoint نمی‌شود. گزارشش وضعیت `skipped` را ثبت می‌کند؛ تصویر و برچسب benchmark در خروجی‌های این workflow نگه داشته نمی‌شوند.
 - وزن‌ها با انتساب DastKhat و CC BY 4.0 منتشر می‌شوند؛ اختلاف مجوز HF و مخزن GitHub را طبق یادداشت بالا رعایت کنید.
 - اجرای محلی: `python tools/ocr/train_crnn.py --data-dir /path/to/prepared-data --output-dir /tmp/dastkhat-model`; برای تشخیص یک خط از وزن commit‌شده: `python tools/ocr/recognize_line.py --image /path/to/line.png`.

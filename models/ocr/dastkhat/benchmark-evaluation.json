@@ -1,9 +1,10 @@
 {
   "dataset": "Reza2kn/persian-ocr-double-benchmark",
-  "status": "unavailable",
+  "status": "skipped",
+  "reason": "license_and_source_split_roles_unconfirmed",
   "fetch_step": "failure",
   "evaluation_step": "skipped",
   "training_used": false,
   "images_uploaded_or_committed": false,
-  "note": "The model was still trained and saved on DastKhat. Benchmark evaluation did not complete; see the GitHub Actions log for the failing step."
+  "note": "The earlier DastKhat training run attempted a benchmark fetch, which failed, so evaluation did not run. Evaluation remains withheld because the benchmark license and source-split roles are unconfirmed; only DastKhat was used for training."
 }

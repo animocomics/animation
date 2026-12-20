@@ -14,4 +14,4 @@ DastKhat by AmirReza Farahmand, https://github.com/AmirRezaFarahmand/DastKhat; H
 
 ## External benchmark evaluation
 
-Benchmark metrics are unavailable for this run; the DastKhat model and held-out-writer metrics are still saved. See the GitHub Actions log for details.
+Skipped: the prior fetch failed and the benchmark license and source-split roles remain unconfirmed. No benchmark evaluation was performed, and the model was trained only on DastKhat.
