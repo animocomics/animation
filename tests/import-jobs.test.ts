@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  canReadImportJob,
   describeImportJob,
   failImportJob,
   finishImportJob,
@@ -134,10 +135,35 @@ test("a grading job that is still running is reused, never started twice", () =>
 
 test("a grading job carries the finished result, not a draft", () => {
   resetImportJobs();
-  const { job } = startImportJob("grade:sub-2", Date.now(), "grade");
+  const { job } = startImportJob("grade:sub-2", Date.now(), "grade", { ownerId: "teacher-a" });
   finishImportJob(job.id, { result: { totalScore: 18, verification: "verified" }, usage: { inputTokens: 10, outputTokens: 5 } });
   const snapshot = describeImportJob(getImportJob(job.id)!);
   assert.equal(snapshot.status, "done");
   assert.equal(snapshot.kind, "grade");
   assert.deepEqual(snapshot.result, { totalScore: 18, verification: "verified" });
+  assert.equal(canReadImportJob(job, "teacher-a"), true);
+  assert.equal(canReadImportJob(job, "teacher-b"), false);
+  assert.equal(canReadImportJob(job, "admin", true), true);
+});
+
+test("only an identical completed grading job for the same owner is reused", () => {
+  resetImportJobs();
+  const started = startImportJob("grade:owner-a:digest", 1_000, "grade", { ownerId: "owner-a", reuseCompleted: true });
+  finishImportJob(started.job.id, { result: { totalScore: 18 }, usage: { inputTokens: 10, outputTokens: 5 } }, 2_000);
+
+  const retry = startImportJob("grade:owner-a:digest", 3_000, "grade", { ownerId: "owner-a", reuseCompleted: true });
+  assert.equal(retry.created, false);
+  assert.equal(retry.job.id, started.job.id);
+  assert.equal(retry.job.status, "done");
+
+  const otherOwner = startImportJob("grade:owner-a:digest", 3_000, "grade", { ownerId: "owner-b", reuseCompleted: true });
+  assert.equal(otherOwner.created, true, "a different workspace must never reuse another owner's result");
+});
+
+test("completed import jobs are not reused by default", () => {
+  resetImportJobs();
+  const started = startImportJob("import:same", 1_000, "import", { ownerId: "owner-a" });
+  finishImportJob(started.job.id, { questions: [{ number: 1 }] }, 2_000);
+  const retry = startImportJob("import:same", 3_000, "import", { ownerId: "owner-a" });
+  assert.equal(retry.created, true);
 });

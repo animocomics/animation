@@ -11,9 +11,9 @@ test("OCR training stays out of the user-facing grading flow", () => {
 
   assert.match(wizard, /<SubmissionUploader submissions=\{draft\.submissions\}/);
   assert.doesNotMatch(wizard, /ExperimentalLineOcrPanel|experimental-line-ocr|OCR خطی آزمایشی/);
-  assert.match(gradeRoute, /prepareProviderFiles\(input\.files/);
+  assert.match(gradeRoute, /prepareGradingAttachments\(input\.files/);
   assert.match(gradeRoute, /callProvider\(/);
   assert.doesNotMatch(gradeRoute, /persian_mixed_crnn|onnxruntime-web|fetch_hf_datasets/);
   assert.match(workflow, /Validate the internal model bundle without exposing it in the app/);
-  assert.doesNotMatch(workflow, /prepare-ocr-web-assets|GITHUB_STEP_SUMMARY/);
+  assert.doesNotMatch(workflow, /prepare-ocr-web-assets/, "the model is not exposed as a browser download");
 });

@@ -60,6 +60,7 @@ export function ReviewWorkspace() {
   const [scoreDrafts, setScoreDrafts] = useState<Record<string, number>>({});
   const [feedbackDraft, setFeedbackDraft] = useState("");
   const [previewPage, setPreviewPage] = useState(1);
+  const [previewFileIndex, setPreviewFileIndex] = useState<number | undefined>(undefined);
   const [approvalOpen, setApprovalOpen] = useState(false);
 
   const selectedSubmission = activeExam?.submissions.find((submission) => submission.id === submissionId && submission.result)
@@ -81,6 +82,7 @@ export function ReviewWorkspace() {
     setActiveQuestionId(firstFlagged?.questionId ?? "");
     setPanelTab("scores");
     setPreviewPage(1);
+    setPreviewFileIndex(undefined);
   }, [selectedSubmission?.id]);
 
   if (!activeExam || !selectedSubmission || !result) {
@@ -201,7 +203,8 @@ export function ReviewWorkspace() {
 
   const goToEvidence = (flag: ReviewFlag) => {
     if (flag.questionId) setActiveQuestionId(flag.questionId);
-    if (flag.page) setPreviewPage(flag.page);
+    setPreviewPage(flag.page ?? 1);
+    setPreviewFileIndex(undefined);
     setPanelTab("scores");
     document.getElementById(`result-${flag.questionId ?? "general"}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
@@ -232,13 +235,13 @@ export function ReviewWorkspace() {
           <div className="review-queue-footer"><ShieldCheck size={14} /><span>نمرهٔ نهایی فقط با تأیید معلم</span></div>
         </aside>
 
-        <div className="review-paper-column"><FilePreview files={currentSubmission.files} studentName={currentSubmission.studentName} requestedPage={previewPage} /><div className="paper-help-note"><Info size={14} /><span>اگر رونوشت با برگه فرق دارد، نمره را اصلاح کنید؛ مقدار اولیهٔ AI در تاریخچه می‌ماند.</span></div></div>
+        <div className="review-paper-column"><FilePreview files={currentSubmission.files} studentName={currentSubmission.studentName} requestedPage={previewPage} requestedFileIndex={previewFileIndex} /><div className="paper-help-note"><Info size={14} /><span>اگر رونوشت با برگه فرق دارد، نمره را اصلاح کنید؛ مقدار اولیهٔ AI در تاریخچه می‌ماند.</span></div></div>
 
         <aside className="card grading-review-panel">
           <div className="grading-student-header">
             <div className="grading-student-name"><span className="student-avatar">{getInitials(currentSubmission.studentName)}</span><div><h3>{currentSubmission.studentName || "هویت خوانده نشد"}</h3><p>{currentSubmission.studentCode || "بدون کد"} · {faDate(currentResult.gradedAt, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</p></div></div>
             <SubmissionStatusBadge status={currentSubmission.status} />
-            <div className="grading-score-summary"><ScoreRing value={currentResult.percentage} size={78} stroke={7} tone={currentResult.percentage < 50 ? "red" : currentResult.percentage < 75 ? "amber" : "brand"} /><div><span>نمرهٔ فعلی</span><strong>{faNumber(currentResult.totalScore)} <small>از {faNumber(currentResult.maxScore)}</small></strong><small>{currentSubmission.status === "approved" ? "تأیید نهایی معلم" : "پیش‌نویس قابل ویرایش"}</small></div><div className="grading-model-info"><Bot size={13} /><span>{currentResult.model}</span>{currentResult.verification === "verified" || currentResult.verification === "corrected" ? <span className="badge badge-success">ممیزی دوم</span> : null}</div></div>
+            <div className="grading-score-summary"><ScoreRing value={currentResult.percentage} size={78} stroke={7} tone={currentResult.percentage < 50 ? "red" : currentResult.percentage < 75 ? "amber" : "brand"} /><div><span>نمرهٔ فعلی</span><strong>{faNumber(currentResult.totalScore)} <small>از {faNumber(currentResult.maxScore)}</small></strong><small>{currentSubmission.status === "approved" ? "تأیید نهایی معلم" : "پیش‌نویس قابل ویرایش"}</small></div><div className="grading-model-info"><Bot size={13} /><span>{currentResult.model}{currentResult.verificationModel ? ` · بازبین: ${currentResult.verificationModel}` : ""}</span>{currentResult.verification === "verified" || currentResult.verification === "corrected" ? <span className="badge badge-success">ممیزی دوم</span> : currentResult.verification === "failed" ? <span className="badge badge-warning">ممیزی کامل نشد</span> : null}</div></div>
           </div>
 
           <div className="grading-panel-tabs"><button className={panelTab === "scores" ? "active" : ""} onClick={() => setPanelTab("scores")}><ListChecksIcon />نمره‌ها</button><button className={panelTab === "feedback" ? "active" : ""} onClick={() => setPanelTab("feedback")}><MessageSquareText size={15} />بازخورد</button><button className={panelTab === "audit" ? "active" : ""} onClick={() => setPanelTab("audit")}><History size={15} />تاریخچه</button></div>
@@ -264,7 +267,7 @@ export function ReviewWorkspace() {
                 {questionResult.needsReview && <div className="question-flag-line"><Flag size={12} />نیازمند بازبینی{questionResult.teacherEdited && <span>· نمره توسط معلم اصلاح شده</span>}</div>}
                 {open && <div className="question-result-body">
                   <div className="transcript-box"><div><span>رونوشت پاسخ دانش‌آموز</span><ConfidenceBar value={questionResult.confidence} /></div><p>{questionResult.transcript || "رونوشتی ثبت نشده است."}</p></div>
-                  {questionResult.evidence.excerpt && <button className="evidence-box" onClick={() => setPreviewPage(questionResult.evidence.page ?? 1)}><FileSearch size={16} /><span><strong>شاهد در برگه {questionResult.evidence.page ? `· صفحهٔ ${faNumber(questionResult.evidence.page)}` : ""}</strong><small>{questionResult.evidence.excerpt}</small></span><ExternalLink size={13} /></button>}
+                  {questionResult.evidence.excerpt && <button className="evidence-box" onClick={() => { setPreviewPage(questionResult.evidence.page ?? 1); setPreviewFileIndex(questionResult.evidence.fileIndex ?? undefined); }}><FileSearch size={16} /><span><strong>شاهد در برگه{questionResult.evidence.fileIndex ? ` · فایل ${faNumber(questionResult.evidence.fileIndex)}` : ""}{questionResult.evidence.page ? ` · صفحهٔ ${faNumber(questionResult.evidence.page)}` : ""}</strong><small>{questionResult.evidence.excerpt}</small></span><ExternalLink size={13} /></button>}
                   {questionResult.criteria.length > 0 && <div className="criterion-result-table"><div className="criterion-result-head"><span>نمرهٔ هر معیار / بخش</span><span>کسب‌شده از سهم معیار</span></div>{questionResult.criteria.map((criterion) => { const definition = question.rubric.find((item) => item.id === criterion.criterionId); return <div className="criterion-result-row" key={criterion.criterionId}><span><strong>{definition?.label ?? "معیار"}</strong><small>{criterion.note}</small></span><b>{faNumber(criterion.score)} / {faNumber(criterion.maxScore)}</b></div>; })}</div>}
                   <div className="ai-rationale"><Sparkles size={15} /><div><strong>دلیل ارزیابی مدل</strong><p>{questionResult.rationale}</p></div></div>
                   {questionResult.teacherEdited && <div className="teacher-edit-note"><UserRound size={14} /><span>نمرهٔ اولیهٔ AI: {faNumber(questionResult.originalAiScore ?? questionResult.score)} · مقدار فعلی توسط معلم اصلاح شده است.</span></div>}
@@ -282,7 +285,7 @@ export function ReviewWorkspace() {
             <button className="btn btn-primary" onClick={saveFeedback}><Check size={15} />ذخیرهٔ بازخورد</button>
           </div>}
 
-          {panelTab === "audit" && <div className="audit-panel"><div className="audit-model-card"><Bot size={19} /><div><strong>{currentResult.provider === "openai" ? "OpenAI" : currentResult.provider === "gemini" ? "Gemini" : currentResult.provider === "zai" ? "Z.AI GLM" : currentResult.provider === "minimax" ? "MiniMax" : currentResult.provider === "inkling" ? "Inkling / Tinker" : currentResult.provider === "mistral" ? "Mistral AI" : "DeepSeek"} · {currentResult.model}</strong><span>{faNumber(currentResult.usage.inputTokens + currentResult.usage.outputTokens)} توکن ثبت‌شده · {faDate(currentResult.gradedAt, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span></div></div><div className="audit-timeline">{[...currentSubmission.audit].reverse().map((entry) => <div className="audit-entry" key={entry.id}><span className={`audit-actor ${entry.actor}`}>{entry.actor === "teacher" ? <UserRound size={14} /> : entry.actor === "ai" ? <Bot size={14} /> : <CircleAlert size={14} />}</span><div><strong>{entry.action}</strong><p>{entry.details}</p><small>{faDate(entry.at, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</small></div></div>)}</div></div>}
+          {panelTab === "audit" && <div className="audit-panel"><div className="audit-model-card"><Bot size={19} /><div><strong>{currentResult.provider === "openai" ? "OpenAI" : currentResult.provider === "gemini" ? "Gemini" : currentResult.provider === "zai" ? "Z.AI GLM" : currentResult.provider === "minimax" ? "MiniMax" : currentResult.provider === "inkling" ? "Inkling / Tinker" : currentResult.provider === "mistral" ? "Mistral AI" : "DeepSeek"} · {currentResult.model}{currentResult.verificationModel ? ` + بازبین ${currentResult.verificationModel}` : ""}</strong><span>{faNumber(currentResult.usage.inputTokens + currentResult.usage.outputTokens)} توکن ثبت‌شده · {faDate(currentResult.gradedAt, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span></div></div><div className="audit-timeline">{[...currentSubmission.audit].reverse().map((entry) => <div className="audit-entry" key={entry.id}><span className={`audit-actor ${entry.actor}`}>{entry.actor === "teacher" ? <UserRound size={14} /> : entry.actor === "ai" ? <Bot size={14} /> : <CircleAlert size={14} />}</span><div><strong>{entry.action}</strong><p>{entry.details}</p><small>{faDate(entry.at, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</small></div></div>)}</div></div>}
 
           <div className="grading-panel-footer"><button className="btn btn-secondary btn-sm" onClick={() => exportStudentJson(currentExam, currentSubmission)}><Download size={14} />JSON</button>{currentSubmission.status === "approved" ? <span className="approved-stamp"><CheckCheck size={15} />تأیید شده توسط معلم</span> : <button className="btn btn-primary btn-sm" onClick={() => unresolvedCount ? setApprovalOpen(true) : approve()}>تأیید و برگهٔ بعدی<ChevronLeft size={14} /></button>}</div>
         </aside>

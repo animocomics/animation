@@ -25,7 +25,7 @@ test("the UI's submit path saves first, then starts and polls a question-import 
 });
 
 test("question and key imports get a pollable job before PDF text extraction and rasterisation", () => {
-  const jobStart = importRoute.indexOf("const started = startImportJob(jobKey)");
+  const jobStart = importRoute.indexOf('const started = startImportJob(jobKey, Date.now(), "import", { ownerId: user.id })');
   const background = importRoute.indexOf("void (async () => {", jobStart);
   const preparation = importRoute.indexOf("await prepareImportSources(", background);
   const response = importRoute.indexOf('return NextResponse.json({ jobId: started.job.id, status: "working"', background);

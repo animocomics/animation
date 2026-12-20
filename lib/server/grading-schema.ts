@@ -74,6 +74,7 @@ export const questionResultSchema = z.object({
   needsReview: z.boolean(),
   rationale: z.string(),
   evidence: z.object({
+    fileIndex: z.number().int().positive().nullable().optional(),
     page: z.number().int().positive().nullable(),
     excerpt: z.string(),
   }),
@@ -148,9 +149,10 @@ export const gradingJsonSchema = {
           evidence: {
             type: "object",
             additionalProperties: false,
-            required: ["page", "excerpt"],
+            required: ["fileIndex", "page", "excerpt"],
             properties: {
-              page: { type: ["number", "null"] },
+              fileIndex: { type: ["number", "null"], description: "فایل مبدأ از راهنمای پیوست‌ها، ۱-مبنا؛ نه شماره پیوست یا برش" },
+              page: { type: ["number", "null"], description: "شمارهٔ صفحه داخل فایل مبدأ، نه شمارهٔ پیوست یا برش" },
               excerpt: { type: "string" },
             },
           },

@@ -113,6 +113,22 @@ test("objective scoring uses the answer key and detects ambiguity", () => {
   assert.equal(deterministicObjectiveScore(fill, "ياخته").score, 2);
 });
 
+test("source-file evidence is preserved only when it maps to an uploaded file", () => {
+  const raw = rawModelResult();
+  const withSource = {
+    ...raw,
+    questions: raw.questions.map((question) => question.questionId === "q1"
+      ? { ...question, evidence: { ...question.evidence, fileIndex: 2 } }
+      : question),
+  };
+  const twoFiles = { ...request, files: [...request.files, { name: "page-2.png", type: "image/png" as const, data: "aGVsbG8=" }] };
+  const mapped = normalizeGradingResult(withSource, twoFiles, "openai", "gpt-4.1", { inputTokens: 1, outputTokens: 1 });
+  assert.equal(mapped.questions[0].evidence.fileIndex, 2);
+
+  const outOfRange = normalizeGradingResult(withSource, request, "openai", "gpt-4.1", { inputTokens: 1, outputTokens: 1 });
+  assert.equal(outOfRange.questions[0].evidence.fileIndex, null, "a model cannot direct the teacher to a nonexistent upload");
+});
+
 test("multiple response partial credit penalizes wrong selections without going below zero", () => {
   const multiple: Question = { ...mcq, type: "multiple_response", answer: "هسته، میتوکندری", partialCredit: true };
   assert.equal(deterministicObjectiveScore(multiple, "هسته، میتوکندری").score, 2);

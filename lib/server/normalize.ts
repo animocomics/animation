@@ -313,6 +313,7 @@ export function normalizeGradingResult(
       needsReview: raw.needsReview || localFlags.size > 0 || attachedFlag || confidence < request.exam.settings.reviewThreshold,
       rationale,
       evidence: {
+        fileIndex: raw.evidence.fileIndex && raw.evidence.fileIndex <= request.files.length ? raw.evidence.fileIndex : null,
         page: raw.evidence.page ?? null,
         excerpt: raw.evidence.excerpt,
       },

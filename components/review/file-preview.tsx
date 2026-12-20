@@ -13,12 +13,15 @@ import {
 } from "lucide-react";
 import { getStoredFile } from "../../lib/file-store";
 import type { FileMeta } from "../../lib/types";
+import { fileIndexForEvidence } from "../../lib/file-preview-mapping";
 import { faNumber } from "../../lib/utils";
 
-export function FilePreview({ files, studentName, requestedPage = 1 }: {
+export function FilePreview({ files, studentName, requestedPage = 1, requestedFileIndex }: {
   files: FileMeta[];
   studentName: string;
   requestedPage?: number;
+  /** 1-based original upload index from evidence.fileIndex; omitted for legacy/unknown mappings. */
+  requestedFileIndex?: number;
 }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [objectUrl, setObjectUrl] = useState("");
@@ -27,10 +30,11 @@ export function FilePreview({ files, studentName, requestedPage = 1 }: {
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const currentFile = files[currentIndex];
+  const fileSignature = files.map((file) => file.id).join("|");
 
   useEffect(() => {
-    if (requestedPage > 0 && files.length) setCurrentIndex(Math.min(files.length - 1, requestedPage - 1));
-  }, [requestedPage, files.length]);
+    if (files.length) setCurrentIndex(fileIndexForEvidence(files, requestedPage, requestedFileIndex));
+  }, [requestedPage, requestedFileIndex, fileSignature, files.length]);
 
   useEffect(() => {
     let url = "";
@@ -62,7 +66,7 @@ export function FilePreview({ files, studentName, requestedPage = 1 }: {
     };
   }, [currentFile, requestedPage]);
 
-  useEffect(() => { setZoom(1); setRotation(0); }, [currentIndex, requestedPage]);
+  useEffect(() => { setZoom(1); setRotation(0); }, [currentIndex, requestedPage, fileSignature]);
 
   return (
     <section className="card paper-preview-card">

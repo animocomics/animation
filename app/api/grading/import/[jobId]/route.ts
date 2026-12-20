@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireUser } from "@/lib/server/auth";
-import { describeImportJob, findRunningImportJob, getImportJob } from "@/lib/server/import-jobs";
+import { canReadImportJob, describeImportJob, getImportJob } from "@/lib/server/import-jobs";
 import { isAdminRole } from "@/lib/server/teacher-safe-error";
 
 export const runtime = "nodejs";
@@ -28,7 +28,9 @@ export async function GET(_request: Request, context: { params: Promise<{ jobId:
     }
     const { jobId } = await context.params;
     const job = getImportJob(jobId);
-    if (!job) {
+    if (!job || !canReadImportJob(job, user.id, isAdminRole(user.role))) {
+      // Use the same response for a missing or differently-owned ID so the endpoint does not
+      // disclose whether another workspace has an active or completed grading result.
       return NextResponse.json(
         { error: "این خواندن روی سرور پیدا نشد؛ معمولاً یعنی سرور در این فاصله راه‌اندازی مجدد شده است. یک بار دیگر برگه را بفرستید.", code: "import-job-missing" },
         { status: 404, headers: { "Cache-Control": "no-store" } },

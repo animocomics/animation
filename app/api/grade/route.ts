@@ -5,9 +5,11 @@ import { createId } from "@/lib/server/ids";
 import { readUserFile } from "@/lib/server/file-storage";
 import { gradeRequestSchema } from "@/lib/server/grading-schema";
 import { MAX_FILE_SIZE_BYTES } from "@/lib/file-constraints";
-import { failImportJob, finishImportJob, setImportStep, startImportJob } from "@/lib/server/import-jobs";
+import { failImportJob, findRunningImportJob, finishImportJob, setImportStep, startImportJob } from "@/lib/server/import-jobs";
+import { gradingWorkKey } from "@/lib/server/grading-work-key";
+import { gradingAttachmentManifest, gradingAttachmentSource, gradingSourcePagesForEvidence, prepareGradingAttachments } from "@/lib/server/grading-attachments";
 import { mergeIdentityObservations, mergeVerifiedResult, normalizeGradingResult } from "@/lib/server/normalize";
-import { prepareProviderFiles } from "@/lib/server/pdf-vision";
+import { gradingAuditMissingQuestionIds, gradingAuditQuestionIds, selectGradingVerifier, shouldAuditWholeSheet, shouldRunGradingAudit, verificationDisagreementQuestionIds } from "@/lib/server/grading-verifier";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { providerByteLimit as providerSizeLimit } from "@/lib/server/provider-traits";
 import { buildGradingPrompt, callProvider, ProviderError, salvageGradingAnswer } from "@/lib/server/providers";
@@ -182,7 +184,10 @@ export async function POST(request: Request) {
   let input: GradeApiRequest | undefined;
   let config: { provider: ProviderId; model: string; apiKey: string } | undefined;
   let jobId: string | undefined;
+  let gradeKey: string | undefined;
   const startedAt = Date.now();
+  const suppliedIdempotencyKey = request.headers.get("Idempotency-Key")?.trim() || "";
+  const idempotencyKey = /^[A-Za-z0-9_-]{8,128}$/.test(suppliedIdempotencyKey) ? suppliedIdempotencyKey : randomUUID();
 
   const recordJob = async (status: "succeeded" | "failed", usage = { inputTokens: 0, outputTokens: 0 }, error?: string) => {
     if (!user || !config) return;
@@ -217,15 +222,30 @@ export async function POST(request: Request) {
     config = GRADING_STANDIN
       ? { provider: "openai" as ProviderId, model: "nomreh-standin", apiKey: "standin" }
       : await getProviderConfig();
+    input = { ...parsed, files: await resolveGradeFiles(user.id, parsed.files) } as GradeApiRequest;
+    gradeKey = gradingWorkKey(
+      user.id,
+      input,
+      config as { provider: ProviderId; model: string; apiKey: string },
+      idempotencyKey,
+    );
     const jobKey = `${user.id}:${parsed.submissionId || parsed.examId}`;
     if (gradingInFlight.has(jobKey)) {
+      const sameAttempt = findRunningImportJob(gradeKey);
+      if (sameAttempt) {
+        return NextResponse.json(
+          { jobId: sameAttempt.id, status: "working", step: sameAttempt.step, reused: true },
+          { status: 202 },
+        );
+      }
       return NextResponse.json(
         { error: "این برگه همین حالا در حال تصحیح است. تا پایان همان اجرا صبر کنید و دوباره نفرستید." },
         { status: 429 },
       );
     }
+    // Resolve stored-file errors before taking the lock, and take it synchronously after the
+    // await so two concurrent POSTs cannot both claim the same submission.
     gradingInFlight.add(jobKey);
-    input = { ...parsed, files: await resolveGradeFiles(user.id, parsed.files) } as GradeApiRequest;
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof ProviderError) return NextResponse.json({ error: error.message }, { status: providerErrorHttpStatus(error.status) });
@@ -239,12 +259,31 @@ export async function POST(request: Request) {
   // "precise" mode a second one. Holding the browser's POST open for all of that is
   // what made the host's proxy answer 504 before the model did. So the POST now starts
   // a job and returns; the browser polls a millisecond request until the score exists.
-  const gradeKey = `grade:${input?.submissionId || input?.examId || ""}:${config?.provider || ""}:${config?.model || ""}`;
-  const startedGrade = startImportJob(gradeKey, Date.now(), "grade");
+  const gradeInput = input as GradeApiRequest;
+  const gradeOwnerId = (user as AuthUser).id;
+  const workKey = gradeKey as string;
+  const startedGrade = startImportJob(workKey, Date.now(), "grade", {
+    ownerId: gradeOwnerId,
+    reuseCompleted: true,
+  });
   if (!startedGrade.created) {
-    // The same submission is still being graded. Hand back the running job and do not
-    // start a second one: a second run is a second bill for identical work.
-    if (user) gradingInFlight.delete(`${user.id}:${(input as GradeApiRequest).submissionId || (input as GradeApiRequest).examId}`);
+    // Identical successful work can be returned from the short in-memory cache instead of
+    // buying the same pages twice. The result is already available, so do not make the browser
+    // wait for a poll interval just to retrieve it.
+    if (startedGrade.job.status === "done") {
+      gradingInFlight.delete(`${gradeOwnerId}:${gradeInput.submissionId || gradeInput.examId}`);
+      return NextResponse.json(
+        {
+          jobId: startedGrade.job.id,
+          status: "done",
+          step: startedGrade.job.step,
+          reused: true,
+          result: startedGrade.job.result?.result,
+        },
+        { status: 200 },
+      );
+    }
+    // The original run owns this lock and will release it when it finishes.
     return NextResponse.json(
       { jobId: startedGrade.job.id, status: "working", step: startedGrade.job.step, reused: true },
       { status: 202 },
@@ -254,28 +293,41 @@ export async function POST(request: Request) {
   let usage = { inputTokens: 0, outputTokens: 0 };
   void (async () => {
   try {
-    const providerFiles = await prepareProviderFiles(input.files, config.provider, { convertAllPdfs: approximateFileBytes > providerByteLimit });
+    const preciseMode = input.exam.settings.gradingMode === "precise";
+    if (preciseMode) setImportStep(startedGrade.job.id, "در حال آماده‌سازی صفحه‌ها برای تصحیح دقیق");
+    /*
+     * The first pass gets one whole-page image per page. Close-up crops are prepared only if the
+     * result actually needs another look, and then only for the source pages named by its evidence.
+     * This keeps Gemma's common one-pass case fast and avoids paying for dozens of crop images on a
+     * sheet it can already read. Precise mode rasterises PDFs here so source/page evidence is exact.
+     */
+    const providerFiles = await prepareGradingAttachments(input.files, config.provider, {
+      precise: false,
+      convertAllPdfs: preciseMode || approximateFileBytes > providerByteLimit,
+    });
     if (!providerFiles.length) throw new ProviderError("از فایل‌های ارسالی هیچ صفحه‌ای برای تصحیح آماده نشد؛ هیچ تماس مدلی انجام نشد و نمره‌ای ذخیره نمی‌شود.", 422);
     const preparedFileBytes = providerFiles.map((file) => Buffer.byteLength(file.data, "base64"));
     /*
      * Before a single token is spent: can this photograph be read at all?
      *
-     * The measurement is the same line finder the importer uses, so this is not a separate
-     * opinion — it is the number of pixels each line of handwriting will actually have. On the
-     * operator's own pages the range was 85 px (readable with effort) to 25 px (guesses), and no
-     * model closes that gap. The result is written to the job as a flag the teacher sees, and a
-     * page below the floor is still sent — refusing outright would hide the readable parts — but
-     * the reading is marked uncertain instead of being presented as settled.
+     * Measure the whole page before any detail-crop upscaling. An enlarged crop cannot recreate
+     * missing source pixels; measuring it would make a blurred low-resolution photo look healthy.
+     * The result is a teacher-visible warning, not a refusal: readable parts still go to the model.
      */
-    let qualityNote = "";
     const flagsForQuality: Array<{ quality: ReturnType<typeof judgeImageQuality>; file: string }> = [];
     try {
-      const measured = await measurePageQuality(input.files);
+      const measured = await measurePageQuality(providerFiles);
       if (measured) {
         const quality = judgeImageQuality(measured);
-        qualityNote = quality.verdict;
         if (!quality.usable) {
-          flagsForQuality.push({ quality, file: measured.file });
+          const source = gradingAttachmentSource(measured.file);
+          const sourceName = source.sourceFile
+            ? input.files[source.sourceFile - 1]?.name || `فایل ${source.sourceFile}`
+            : measured.file;
+          flagsForQuality.push({
+            quality,
+            file: source.page ? `${sourceName} · صفحهٔ ${source.page}` : sourceName,
+          });
         }
       }
     } catch {
@@ -289,7 +341,7 @@ export async function POST(request: Request) {
      */
     const qualityFlags = flagsForQuality.map(({ quality, file }) => ({
       id: `flag_quality_${randomUUID()}`,
-      type: "ambiguous" as const,
+      type: "low_quality" as const,
       severity: "warning" as const,
       message: `کیفیت عکس «${file}» برای خواندن مطمئن کافی نیست: ${quality.verdict}`,
     }));
@@ -341,18 +393,30 @@ export async function POST(request: Request) {
     const ask = async (
       group: { files: number[]; questionIds: string[] },
       previous?: Parameters<typeof normalizeGradingResult>[0] | null,
-      options: { mode?: "audit" | "continue"; settled?: string[] } = {},
+      options: {
+        mode?: "audit" | "continue";
+        settled?: string[];
+        modelConfig?: { provider: ProviderId; model: string; apiKey: string };
+        attachments?: GradeApiRequest["files"];
+      } = {},
     ) => {
-      const files = group.files.map((fileIndex) => providerFiles[fileIndex]);
+      const attachmentSet = options.attachments ?? providerFiles;
+      const files: GradeApiRequest["files"] = group.files.map((fileIndex) => {
+        const file = attachmentSet[fileIndex];
+        if (!file) throw new ProviderError("طرح بازبینی به پیوست آماده‌شده اشاره کرد که وجود ندارد؛ فایل‌ها دوباره آماده شوند.", 500);
+        return file;
+      });
       const whole = group.questionIds.length === input.exam.questions.length && !previous;
       const prompt = whole
         ? buildGradingPrompt(input)
         : previous
           ? buildGradingPrompt(input, previous as Parameters<typeof buildGradingPrompt>[1], group.questionIds, options.mode ?? "audit", options.settled)
           : buildGradingPrompt(input, undefined, group.questionIds);
+      const completePrompt = `${prompt}\n\n${gradingAttachmentManifest(files)}\nدر evidence.fileIndex شمارهٔ فایل مبدأ و در evidence.page شمارهٔ صفحه داخل همان فایل را بنویس؛ شمارهٔ پیوست یا شمارهٔ برش را به‌جای صفحه نگذار. اگر مبدأ یا صفحه از این راهنما و خود برگه روشن نیست، مقدار مربوط را null بگذار.`;
+      const callConfig = options.modelConfig ?? config;
       const call = GRADING_STANDIN
-        ? await callStandin(GRADING_STANDIN, prompt, files)
-        : await callProvider({ ...config, prompt, files });
+        ? await callStandin(GRADING_STANDIN, completePrompt, files)
+        : await callProvider({ ...callConfig, task: "grading", prompt: completePrompt, files });
       usage.inputTokens += call.usage.inputTokens;
       usage.outputTokens += call.usage.outputTokens;
       return call;
@@ -539,46 +603,109 @@ export async function POST(request: Request) {
      */
     const runNotes = normalized.flags.filter((flag) => flag.severity !== "info").map((flag) => ({ ...flag }));
 
-    const shouldVerify = input.exam.settings.gradingMode === "precise"
-      ? normalized.flags.length > 0 || normalized.questions.some((question) => question.needsReview)
-      : input.exam.settings.gradingMode === "balanced"
-        ? normalized.flags.some((flag) => flag.severity === "critical")
-        : false;
+    const verifierConfig = selectGradingVerifier(config);
+    const auditAllQuestions = shouldAuditWholeSheet(input.exam.settings.gradingMode, config.model, verifierConfig.model);
+    const shouldVerify = shouldRunGradingAudit(input.exam.settings.gradingMode, normalized, auditAllQuestions);
 
     if (shouldVerify) {
+      const auditQuestionIds = new Set(gradingAuditQuestionIds(
+        normalized,
+        input.exam.questions.map((question) => question.id),
+        auditAllQuestions,
+      ));
       try {
-        setImportStep(startedGrade.job.id, "در حال بازبینی دوم (حالت دقیق)");
-        /* The audit follows the same plan as the first pass: the same groups, the same pages, the
-         * same subset of questions. A second pass that asked for more than the first could not fit
-         * on the model that needed splitting in the first place. */
-        /* The audit asks about the same groups, and a group that needed a continuation in the first
-         * pass is audited with everything that pass answered: re-splitting here would audit an answer
-         * that is not the answer being checked. */
+        const usesSameModel = verifierConfig.model === config.model;
+        setImportStep(
+          startedGrade.job.id,
+          preciseMode
+            ? "در حال آماده‌سازی صفحه‌های هدفمند برای بازبینی"
+            : usesSameModel
+              ? "در حال بازبینی دوم با مدل اصلی"
+              : `در حال بازبینی با ${verifierConfig.model}`,
+        );
+
+        let auditFiles = providerFiles;
+        if (preciseMode) {
+          const selectedSourcePages = gradingSourcePagesForEvidence(
+            input.files,
+            normalized.questions
+              .filter((question) => auditQuestionIds.has(question.questionId))
+              .map((question) => question.evidence),
+          );
+          try {
+            auditFiles = await prepareGradingAttachments(input.files, config.provider, {
+              precise: true,
+              convertAllPdfs: true,
+              selectedSourcePages,
+            });
+          } catch (error) {
+            // The model may have named a page outside the PDF. Keep the second look useful by
+            // widening to the whole source set rather than silently auditing the wrong page.
+            if (!(error instanceof ProviderError) || !/صفحهٔ درخواست‌شده/.test(error.message)) throw error;
+            auditFiles = await prepareGradingAttachments(input.files, config.provider, {
+              precise: true,
+              convertAllPdfs: true,
+              selectedSourcePages: new Map(input.files.map((_, index) => [index + 1, null] as const)),
+            });
+          }
+        }
+        if (!auditFiles.length) throw new ProviderError("برای بازبینی هیچ پیوستی آماده نشد؛ پاسخ مرحلهٔ اول حفظ و نتیجه نیازمند بررسی معلم است.", 422);
+
+        /*
+         * Use the same Gemma by default: only uncertain questions are reread, with a fresh
+         * instruction to transcribe from the close-up before comparing the first draft. A different
+         * verifier is used only when an administrator explicitly configures one. The audit gets its
+         * own page/question plan because its targeted crops are a different (usually much smaller)
+         * attachment set than the first full-page pass.
+         */
         const auditResults: Array<Parameters<typeof mergeVerifiedResult>[0]> = [];
-        for (const [index, group] of plan.groups.entries()) {
-          if (plan.groups.length > 1) setImportStep(startedGrade.job.id, `بازبینی دوم، بخش ${index + 1} از ${plan.groups.length}`);
-          if (index > 0 && budget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
-          const from = groupStarts[index];
-          const to = index + 1 < plan.groups.length ? groupStarts[index + 1] : rawResults.length;
-          const answeredHere = new Map<string, RawQuestion>();
-          for (const result of rawResults.slice(from, to)) {
-            for (const question of result.questions) {
-              if (!question.transcript.trim()) continue;
-              const existing = answeredHere.get(question.questionId);
-              if (!existing || question.confidence > existing.confidence) answeredHere.set(question.questionId, question);
+        const auditScopes: string[][] = [];
+        const firstResult = rawResults[0];
+        if (!firstResult) throw new ProviderError("پاسخ مرحلهٔ اول برای بازبینی در دسترس نیست.", 500);
+        const auditDraftById = new Map<string, RawQuestion>();
+        for (const result of rawResults) {
+          for (const question of result.questions) {
+            if (!auditQuestionIds.has(question.questionId)) continue;
+            const existing = auditDraftById.get(question.questionId);
+            if (!existing || (!existing.transcript.trim() && question.transcript.trim()) || (Boolean(existing.transcript.trim()) === Boolean(question.transcript.trim()) && question.confidence > existing.confidence)) {
+              auditDraftById.set(question.questionId, question);
             }
           }
-          const draftOf = { ...rawResults[from], questions: [...answeredHere.values()] };
-          /*
-           * The audit is asked about the questions that group actually answered, not about the
-           * group's whole planned list. A group whose tail was dropped for time never saw those
-           * questions; asking the audit about them is how an "unanswered" verdict, produced by the
-           * audit's own blind spot, replaced a real first-pass answer.
-           */
-          const auditGroup = { files: group.files, questionIds: [...answeredHere.keys()] };
-          if (!auditGroup.questionIds.length) continue;
-          const call = await ask(auditGroup, draftOf as Parameters<typeof normalizeGradingResult>[0]);
+        }
+        const auditDraft = { ...firstResult, questions: [...auditDraftById.values()] };
+        const auditQuestionList = [...auditQuestionIds];
+        const auditBudgetPlan = planGradingCalls({
+          promptTokens: estimateTextTokens(buildGradingPrompt(
+            input,
+            auditDraft as Parameters<typeof normalizeGradingResult>[0],
+            auditQuestionList,
+            "audit",
+          )),
+          fileTokens: auditFiles.map(() => budget.imageTokens),
+          fileBytes: auditFiles.map((file) => Buffer.byteLength(file.data, "base64")),
+          maxBytesPerCall: providerByteLimit,
+          questions: input.exam.questions.filter((question) => auditQuestionIds.has(question.id)),
+          budget,
+        });
+        if (auditBudgetPlan.oversize) throw new ProviderError(auditBudgetPlan.notes.at(-1) || "طرح بازبینی از سقف تماس‌های مجاز بیشتر است.", 413);
+        for (const note of auditBudgetPlan.notes) console.log(`grade audit plan: ${note}`);
+
+        for (const [index, group] of auditBudgetPlan.groups.entries()) {
+          const scopedQuestionIds = group.questionIds.filter((questionId) => auditQuestionIds.has(questionId));
+          if (!scopedQuestionIds.length) continue;
+          if (auditBudgetPlan.groups.length > 1) {
+            setImportStep(startedGrade.job.id, `بازبینی سؤال‌های نیازمند بررسی، بخش ${index + 1} از ${auditBudgetPlan.groups.length}`);
+          }
+          if (index > 0 && budget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
+          const draftOf = { ...firstResult, questions: [...auditDraftById.values()].filter((question) => scopedQuestionIds.includes(question.questionId)) };
+          const auditGroup = { files: group.files, questionIds: scopedQuestionIds };
+          const call = await ask(auditGroup, draftOf as Parameters<typeof normalizeGradingResult>[0], {
+            mode: "audit",
+            modelConfig: verifierConfig,
+            attachments: auditFiles,
+          });
           auditResults.push(call.result);
+          auditScopes.push(scopedQuestionIds);
         }
         /*
          * The audit's answer, merged question by question, never wholesale.
@@ -605,18 +732,22 @@ export async function POST(request: Request) {
             else if (question.confidence > existing.confidence) baseById.set(question.questionId, question);
           }
         }
-        for (const audit of auditResults) {
-          /* An audit only speaks about the questions it was asked; anything else in its answer is a
-           * verdict on a page it was not shown. What matters here is the opposite direction: a
-           * question the audit leaves out keeps the first pass's answer, it does not become empty. */
+        for (const [auditIndex, audit] of auditResults.entries()) {
+          const scope = new Set(auditScopes[auditIndex] || []);
+          /* A verifier may not grade a question it was not asked about. Conversely, if the first
+           * model omitted an answer but the verifier recovered it from the image, keep that recovery. */
           for (const question of audit.questions) {
+            if (!scope.has(question.questionId)) continue;
             const existing = baseById.get(question.questionId);
-            if (!existing) continue;
-            if (answered(existing) && !answered(question)) continue;
+            if (existing && answered(existing) && !answered(question)) continue;
             baseById.set(question.questionId, question);
           }
         }
-        const dedupedFlags = [...rawResults.flatMap((result) => result.flags), ...auditResults.flatMap((result) => result.flags)]
+        const auditFlags = auditResults.flatMap((result, index) => {
+          const scope = new Set(auditScopes[index] || []);
+          return result.flags.filter((flag) => !flag.questionId || scope.has(flag.questionId));
+        });
+        const dedupedFlags = [...rawResults.flatMap((result) => result.flags), ...auditFlags]
           .filter((flag, index, all) => all.findIndex((candidate) => candidate.type === flag.type && candidate.message === flag.message && candidate.questionId === flag.questionId && candidate.page === flag.page) === index);
         const auditedIdentity = mergeIdentityObservations([...rawResults, ...auditResults]);
         const identityFlags = auditedIdentity.conflicts.length
@@ -635,25 +766,130 @@ export async function POST(request: Request) {
           flags: [...dedupedFlags, ...identityFlags],
         };
         const verified = normalizeGradingResult(merged, input, config.provider, config.model, usage, "verified");
-        const changed = verified.totalScore !== normalized.totalScore || verified.questions.some((question, index) => question.score !== normalized.questions[index]?.score);
-        verified.verification = changed ? "corrected" : "verified";
+        const scopedAuditResults = auditResults.map((audit, index) => {
+          const scope = new Set(auditScopes[index] || []);
+          return { ...audit, questions: audit.questions.filter((question) => scope.has(question.questionId)) };
+        });
+        const expectedCriteriaByQuestionId = Object.fromEntries(
+          input.exam.questions
+            .filter((question) => auditQuestionIds.has(question.id))
+            .map((question) => [question.id, question.rubric.map((criterion) => criterion.id)]),
+        );
+        const auditNormalizedResults = scopedAuditResults.map((audit, index) => {
+          const scope = new Set(auditScopes[index] || []);
+          const auditInput: GradeApiRequest = {
+            ...input,
+            exam: {
+              ...input.exam,
+              passScore: 0,
+              questions: input.exam.questions.filter((question) => scope.has(question.id)),
+            },
+          };
+          return normalizeGradingResult(audit, auditInput, verifierConfig.provider, verifierConfig.model, usage, "verified");
+        });
+        const criteriaCompletedByServer = [...new Set(auditNormalizedResults.flatMap((audit) => audit.questions
+          .filter((question) => {
+            const expected = expectedCriteriaByQuestionId[question.questionId] || [];
+            const actual = question.criteria.map((criterion) => criterion.criterionId);
+            return expected.length > 0
+              && expected.length === actual.length
+              && new Set(actual).size === actual.length
+              && expected.every((criterionId) => actual.includes(criterionId))
+              && !question.flags.includes("rubric_mismatch");
+          })
+          .map((question) => question.questionId)))];
+        const missingAuditQuestionIds = gradingAuditMissingQuestionIds(
+          [...auditQuestionIds],
+          scopedAuditResults,
+          expectedCriteriaByQuestionId,
+          criteriaCompletedByServer,
+        );
+        const disagreementQuestionIds = [...new Set([
+          ...auditNormalizedResults.flatMap((audit, index) => verificationDisagreementQuestionIds(normalized, audit, auditScopes[index])),
+          ...verificationDisagreementQuestionIds(normalized, verified, [...auditQuestionIds]),
+        ])];
+        const changed = verified.totalScore !== normalized.totalScore || disagreementQuestionIds.length > 0;
+        verified.verification = missingAuditQuestionIds.length ? "failed" : changed ? "corrected" : "verified";
+        if (verifierConfig.model !== config.model) verified.verificationModel = verifierConfig.model;
         normalized = verified;
         /* What the run itself said — a cut plan, a disagreeing merge, an unread question — survives
          * the audit. Otherwise the second pass is how a warning disappears from a sheet that deserved
          * it. */
         const present = new Set(normalized.flags.map((flag) => flag.message));
-        const missing = runNotes.filter((flag) => !present.has(flag.message));
-        if (missing.length) normalized = { ...normalized, flags: [...missing, ...normalized.flags] };
-      } catch (error) {
+        const missingRunNotes = runNotes.filter((flag) => !present.has(flag.message));
+        if (missingRunNotes.length) normalized = { ...normalized, flags: [...missingRunNotes, ...normalized.flags] };
+
+        const disputed = new Set(disagreementQuestionIds);
+        const unavailable = new Set(missingAuditQuestionIds);
+        if (disputed.size || unavailable.size) {
+          const questionsById = new Map(input.exam.questions.map((question) => [question.id, question]));
+          const reviewFlags = [
+            ...[...disputed].filter((id) => !unavailable.has(id)).map((questionId) => {
+              const question = questionsById.get(questionId);
+              const reviewerLabel = verifierConfig.model !== config.model
+                ? `مدل بازبین «${verifierConfig.model}»`
+                : "بازخوانی دوم همان مدل";
+              return {
+                id: `flag_${randomUUID()}`,
+                type: "ambiguous" as const,
+                severity: "warning" as const,
+                questionId,
+                message: `مرحلهٔ اول و ${reviewerLabel} در خوانش یا نمرهٔ سؤال ${question?.number ?? ""} اختلاف داشتند؛ نمرهٔ فعلی پیشنهادی است و باید با برگهٔ اصلی بررسی شود.`,
+              };
+            }),
+            ...[...unavailable].map((questionId) => {
+              const question = questionsById.get(questionId);
+              return {
+                id: `flag_${randomUUID()}`,
+                type: "provider_error" as const,
+                severity: "warning" as const,
+                questionId,
+                message: `بازبین برای سؤال ${question?.number ?? ""} نتیجهٔ کامل برنگرداند؛ پاسخ مرحلهٔ اول حفظ شد و نیازمند بررسی معلم است.`,
+              };
+            }),
+          ];
+          normalized = {
+            ...normalized,
+            questions: normalized.questions.map((question) => {
+              if (!disputed.has(question.questionId) && !unavailable.has(question.questionId)) return question;
+              const flagType = unavailable.has(question.questionId) ? "provider_error" : "ambiguous";
+              return {
+                ...question,
+                needsReview: true,
+                flags: [...new Set([...question.flags, flagType])],
+                rationale: `${question.rationale} دو مرحله دربارهٔ این سؤال اختلاف داشتند یا بازبینی کامل نشد؛ تصمیم معلم لازم است.`.trim(),
+              };
+            }),
+            flags: [...reviewFlags, ...normalized.flags],
+          };
+        }
+        const questionFlags = new Set(normalized.flags.filter((flag) => flag.questionId && flag.severity !== "info").map((flag) => flag.questionId as string));
+        if (questionFlags.size) {
+          normalized = {
+            ...normalized,
+            questions: normalized.questions.map((question) => questionFlags.has(question.questionId) ? { ...question, needsReview: true } : question),
+          };
+        }
+      } catch {
+        const incompleteAuditMessage = "بازبینی دوم کامل نشد؛ پاسخ مرحلهٔ اول حفظ شده و سؤال‌های هدفِ بازبینی نیازمند بررسی معلم‌اند.";
         normalized = {
           ...normalized,
           verification: "failed",
-          flags: [...normalized.flags, {
+          ...(verifierConfig.model !== config.model ? { verificationModel: verifierConfig.model } : {}),
+          questions: normalized.questions.map((question) => auditQuestionIds.has(question.questionId)
+            ? {
+              ...question,
+              needsReview: true,
+              flags: [...new Set([...question.flags, "provider_error"])],
+              rationale: `${question.rationale} ${incompleteAuditMessage}`.trim(),
+            }
+            : question),
+          flags: [{
             id: `flag_${randomUUID()}`,
             type: "provider_error",
             severity: "warning",
-            message: error instanceof Error ? `بازبینی دوم کامل نشد: ${error.message}` : "بازبینی دوم کامل نشد؛ نتیجهٔ اول نیازمند تأیید معلم است.",
-          }],
+            message: incompleteAuditMessage,
+          }, ...normalized.flags],
         };
       }
     }
@@ -842,11 +1078,10 @@ export async function POST(request: Request) {
     }
 
     await recordJob("succeeded", usage);
-    if (user && input) gradingInFlight.delete(`${user.id}:${(input as GradeApiRequest).submissionId || (input as GradeApiRequest).examId}`);
     finishImportJob(startedGrade.job.id, { result: normalized satisfies GradingResult, usage });
+    if (user && input) gradingInFlight.delete(`${user.id}:${(input as GradeApiRequest).submissionId || (input as GradeApiRequest).examId}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "تصحیح برگه کامل نشد.";
-    if (user) gradingInFlight.delete(`${user.id}:${input?.submissionId || input?.examId || ""}`);
     await recordJob("failed", usage, message);
     if (error instanceof ProviderError) {
       // Keep the teacher-safe explanation on the job; the poll route exposes the
@@ -867,6 +1102,7 @@ export async function POST(request: Request) {
         code: safe.code,
       });
     }
+    if (user && input) gradingInFlight.delete(`${user.id}:${input.submissionId || input.examId}`);
   }
   })();
 

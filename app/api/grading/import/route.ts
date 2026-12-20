@@ -271,7 +271,7 @@ export async function POST(request: Request) {
       ? createHash("sha256").update(JSON.stringify(answerKeyQuestionMap.map((question) => ({ number: question.number, type: question.type, options: question.options })))).digest("hex")
       : "";
     const jobKey = `questions-import:${user.id}:${input.examId}:${input.mode}:${duplicateKey([input.mode, config.provider, config.model, answerKeyMapIdentity, ...input.sources.map((source) => source.storedId).sort()])}`;
-    const started = startImportJob(jobKey);
+    const started = startImportJob(jobKey, Date.now(), "import", { ownerId: user.id });
     if (!started.created) {
       // Same exam, same pages, same model, still running: hand back the job in flight
       // instead of buying the same work a second time.

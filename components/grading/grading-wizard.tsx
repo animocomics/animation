@@ -165,6 +165,9 @@ export function GradingWizard() {
   const abortRef = useRef<AbortController | null>(null);
   const failedIds = useRef<Set<string>>(new Set());
   const finishedIds = useRef<Set<string>>(new Set());
+  // Reuse the same idempotency key only while this browser still considers the submission
+  // unresolved; a deliberate new grading run after success gets a fresh key.
+  const gradeAttemptIds = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     if (!existingExamId || !storageReady || loadedExisting.current === existingExamId) return;
@@ -381,10 +384,12 @@ export function GradingWizard() {
         setActiveIds((current) => [...current, submission.id]);
         try {
           const files = submission.files.map((file) => ({ storedId: file.storedId, name: file.name, type: file.type }));
+          const idempotencyKey = gradeAttemptIds.current.get(submission.id) || uid("grade_attempt");
+          gradeAttemptIds.current.set(submission.id, idempotencyKey);
           if (controller.signal.aborted) throw new Error("تصحیح توسط کاربر لغو شد.");
           const response = await fetch("/api/grade", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
             signal: controller.signal,
             body: JSON.stringify({
               examId: draft.id,
@@ -403,11 +408,13 @@ export function GradingWizard() {
           // The POST starts the grading job and returns at once; the score arrives on a
           // poll. Waiting on the POST itself was what let a proxy limit turn a slow
           // grading run into "504" with no result at all.
-          const started = await response.json() as { jobId?: string; error?: string };
+          const started = await response.json() as { jobId?: string; status?: "working" | "done"; result?: GradingResult; error?: string };
           if (!response.ok || !started.jobId) throw new Error(started.error || "نتیجهٔ معتبر از سرور دریافت نشد.");
-          const finished = await pollGradingJob(started.jobId, (snapshot) => {
-            setLiveStep({ step: shortStep(String(snapshot.step || "")), seconds: snapshot.elapsedSeconds || 0 });
-          });
+          const finished = started.status === "done" && started.result
+            ? { status: "done" as const, result: started.result }
+            : await pollGradingJob(started.jobId, (snapshot) => {
+              setLiveStep({ step: shortStep(String(snapshot.step || "")), seconds: snapshot.elapsedSeconds || 0 });
+            });
           if (finished.status === "failed" || !finished.result) throw new Error(finished.error || "نتیجهٔ معتبر از سرور دریافت نشد.");
           const result = finished.result;
           const schoolClass = classes.find((item) => item.id === draft.classId);
@@ -422,6 +429,7 @@ export function GradingWizard() {
               details: `${result.model} · ${faNumber(result.questions.length)} سؤال · ${faNumber(result.flags.length)} هشدار · ${identityPatched.identityMessage || "هویت بررسی شد"}`,
             }],
           });
+          gradeAttemptIds.current.delete(submission.id);
           failedIds.current.delete(submission.id);
         } catch (error) {
           const aborted = controller.signal.aborted;
@@ -537,11 +545,11 @@ export function GradingWizard() {
               <div className="grading-mode-options">
                 {([
                   ["fast", "سریع", "یک ارزیابی؛ مناسب تمرین کم‌اهمیت"],
-                  ["balanced", "متعادل", "ممیزی دوم فقط هشدارهای بحرانی"],
-                  ["precise", "دقیق", "ممیزی دوم همهٔ موارد پرچم‌دار"],
-                ] as const).map(([value, label, description]) => <label className={`grading-mode-option ${draft.settings.gradingMode === value ? "selected" : ""}`} key={value}><input type="radio" name="grading-mode" value={value} checked={draft.settings.gradingMode === value} onChange={() => updateDraft({ settings: { ...draft.settings, gradingMode: value } })} /><span className="radio-check">{draft.settings.gradingMode === value && <Check size={12} />}</span><span><strong>{label}</strong><small>{description}</small></span>{value === "precise" && <span className="badge badge-success">پیشنهادی</span>}</label>)}
+                  ["balanced", "متعادل", "بازبینی دوم همان مدل فقط برای هشدارهای بحرانی"],
+                  ["precise", "دقیق", "صفحهٔ کامل اول؛ بازخوانی موارد پرچم‌دار با برش نزدیک اگر منبع/صفحه روشن باشد"],
+                ] as const).map(([value, label, description]) => <label className={`grading-mode-option ${draft.settings.gradingMode === value ? "selected" : ""}`} key={value}><input type="radio" name="grading-mode" value={value} checked={draft.settings.gradingMode === value} onChange={() => updateDraft({ settings: { ...draft.settings, gradingMode: value } })} /><span className="radio-check">{draft.settings.gradingMode === value && <Check size={12} />}</span><span><strong>{label}</strong><small>{description}</small></span>{value === "precise" && <span className="badge badge-success">کنترل بیشتر</span>}</label>)}
               </div>
-              <div className="threshold-field"><div><label htmlFor="review-threshold">آستانهٔ ارجاع به معلم</label><strong>{faNumber(draft.settings.reviewThreshold * 100, 0)}٪</strong></div><input id="review-threshold" type="range" min="0.5" max="0.95" step="0.05" value={draft.settings.reviewThreshold} onChange={(event) => updateDraft({ settings: { ...draft.settings, reviewThreshold: Number(event.target.value) } })} /><div><span>آزادتر</span><span>محتاط‌تر</span></div><p>اگر اعتماد گزارش‌شدهٔ مدل کمتر از این مقدار باشد، نمره برای بازبینی پرچم می‌شود.</p></div>
+              <div className="threshold-field"><div><label htmlFor="review-threshold">آستانهٔ ارجاع به معلم</label><strong>{faNumber(draft.settings.reviewThreshold * 100, 0)}٪</strong></div><input id="review-threshold" type="range" min="0.5" max="0.95" step="0.05" value={draft.settings.reviewThreshold} onChange={(event) => updateDraft({ settings: { ...draft.settings, reviewThreshold: Number(event.target.value) } })} /><div><span>آزادتر</span><span>محتاط‌تر</span></div><p>اعتماد کمتر از این مقدار برای بازبینی پرچم می‌شود. در حالت دقیق، آستانهٔ بالاتر برش نزدیک و تماس بازخوانی بیشتری فعال می‌کند؛ زمان/هزینه هم بیشتر می‌شود.</p></div>
               <div className="policy-switches">
                 <label className="switch-field"><span><strong>عدم ارسال فهرست هویت</strong><small>نام و کد فهرست کلاس به مدل داده نمی‌شود؛ هویت فقط از متن روی تصویر برگه خوانده می‌شود.</small></span><span className="switch"><input type="checkbox" checked={draft.settings.anonymize} onChange={(event) => updateDraft({ settings: { ...draft.settings, anonymize: event.target.checked } })} /><span className="switch-slider" /></span></label>
                 <label className="switch-field"><span><strong>تأیید الزامی معلم</strong><small>نمره تا تأیید شما موقت بماند</small></span><span className="switch"><input type="checkbox" checked={draft.settings.requireApproval} onChange={(event) => updateDraft({ settings: { ...draft.settings, requireApproval: event.target.checked } })} /><span className="switch-slider" /></span></label>
@@ -594,7 +602,7 @@ export function GradingWizard() {
 
           <aside className="run-side-column">
             <section className="card api-run-card"><div className="card-header"><div><h3 className="card-title">سرویس تصحیح</h3><p className="card-subtitle">اتصال متمرکز و محفوظ نزد مدیر</p></div><KeyRound size={18} className="text-brand" /></div><div className="api-run-body"><div className={`server-provider-status ${providerStatus.configured ? "connected" : "disconnected"}`}><span>{providerStatus.configured ? <CheckCircle2 size={21} /> : <CircleAlert size={21} />}</span><div><strong>{providerStatus.configured ? `${providerStatus.providerLabel} آمادهٔ تصحیح است` : "اتصال هوش مصنوعی فعال نیست"}</strong><p>{providerStatus.configured ? `${providerStatus.model} · کلید API فقط روی سرور خوانده می‌شود.` : user.role === "admin" ? "برای فعال‌سازی به مدیریت سامانه بروید." : "مدیر سامانه باید سرویس را پیکربندی کند."}</p></div></div>{["deepseek", "zai", "minimax", "inkling", "mistral"].includes(providerStatus.provider) && hasSelectedPdf && <div className="privacy-mini pdf-conversion-note"><FileUp size={15} /><span>PDF پیش از ارسال به {providerStatus.providerLabel} داخل سرور به تصویر صفحه تبدیل می‌شود؛ فایل اصلی برای پیش‌نمایش حفظ می‌شود.</span></div>}{user.role === "admin" && <Link href="/admin" className="btn btn-secondary full-width">مدیریت اتصال <ChevronLeft size={15} /></Link>}<div className="privacy-mini"><LockKeyhole size={15} /><span>نام و کلاس روی برگه استخراج و با فهرست کلاس تطبیق داده می‌شود؛ عدم تطبیق به بازبینی می‌رود.</span></div></div></section>
-            <section className="card accuracy-reminder"><WandSparkles size={21} /><h3>چه چیزی برگردانده می‌شود؟</h3><ul><li>رونوشت و پاسخ هر سؤال</li><li>نمرهٔ هر معیار با دلیل و شاهد</li><li>نام و کد دانش‌آموز فقط از متن خوانش‌پذیر برگه</li><li>هشدار دست‌خط ناخوانا و تصویر مبهم</li><li>ممیزی دوم در موارد تعیین‌شده</li></ul><p>هیچ پاسخ، نمره یا هویتی حدس زده نمی‌شود؛ موارد مبهم و نمرهٔ نهایی با تأیید شما مشخص می‌شود.</p></section>
+            <section className="card accuracy-reminder"><WandSparkles size={21} /><h3>چه چیزی برگردانده می‌شود؟</h3><ul><li>رونوشت و پاسخ هر سؤال</li><li>نمرهٔ هر معیار با دلیل و شاهد</li><li>نام و کد دانش‌آموز فقط از متن خوانش‌پذیر برگه</li><li>هشدار دست‌خط ناخوانا و تصویر مبهم</li><li>بازخوانی نزدیک با همان مدل فقط برای موارد پرچم‌دار در حالت دقیق</li></ul><p>هیچ پاسخ، نمره یا هویتی حدس زده نمی‌شود؛ موارد مبهم و نمرهٔ نهایی با تأیید شما مشخص می‌شود.</p></section>
           </aside>
         </div>}
       </div>

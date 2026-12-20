@@ -154,6 +154,9 @@ export interface QuestionResult {
   needsReview: boolean;
   rationale: string;
   evidence: {
+    /** Source file index (1-based), when known from the attachment manifest. */
+    fileIndex?: number | null;
+    /** Page number within that source file, never the attachment/crop number. */
     page: number | null;
     excerpt: string;
   };
@@ -205,6 +208,8 @@ export interface GradingResult {
   flags: ReviewFlag[];
   provider: ProviderId;
   model: string;
+  /** Model used for the second opinion, when it differs from the primary model. */
+  verificationModel?: string;
   gradedAt: string;
   verification: "not_requested" | "verified" | "corrected" | "failed";
   usage: {

@@ -45,6 +45,8 @@ export type ImportJobError = {
 export type ImportJob = {
   id: string;
   key: string;
+  /** Workspace owner; required for polling so one teacher cannot read another's result. */
+  ownerId?: string;
   /** "import" reads a sheet into a draft; "grade" scores a student's pages. */
   kind: "import" | "grade";
   status: ImportJobStatus;
@@ -78,16 +80,25 @@ export function resetImportJobs(): void {
  * The dedupe is the money guard, not a UX nicety: the same exam, the same pages and
  * the same model is the same paid request. Returning the running job instead of a
  * second one means a double click, a refreshed tab or a retried POST after a proxy
- * error all wait for one bill.
+ * error all wait for one bill. Grading can also opt into reusing an identical successful
+ * result for the short in-memory retention window; imports do not reuse completed results.
  */
-export function startImportJob(key: string, now = Date.now(), kind: ImportJob["kind"] = "import"): { job: ImportJob; created: boolean } {
+export function startImportJob(
+  key: string,
+  now = Date.now(),
+  kind: ImportJob["kind"] = "import",
+  options: { ownerId?: string; reuseCompleted?: boolean } = {},
+): { job: ImportJob; created: boolean } {
   prune(now);
   for (const job of jobs.values()) {
-    if (job.key === key && job.status === "working") return { job, created: false };
+    if (job.key !== key || job.ownerId !== options.ownerId) continue;
+    if (job.status === "working") return { job, created: false };
+    if (options.reuseCompleted && job.status === "done" && job.kind === kind) return { job, created: false };
   }
   const job: ImportJob = {
     id: newId(now),
     key,
+    ...(options.ownerId ? { ownerId: options.ownerId } : {}),
     kind,
     status: "working",
     startedAt: now,
@@ -95,6 +106,11 @@ export function startImportJob(key: string, now = Date.now(), kind: ImportJob["k
   };
   jobs.set(job.id, job);
   return { job, created: true };
+}
+
+/** A job's result is private to its workspace; only an admin may inspect another owner. */
+export function canReadImportJob(job: ImportJob, userId: string, isAdmin = false): boolean {
+  return isAdmin || (Boolean(job.ownerId) && job.ownerId === userId);
 }
 
 /**

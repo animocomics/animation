@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { gradingAttachmentManifest, gradingAttachmentSource, prepareGradingAttachments } from "../lib/server/grading-attachments";
 import { preparePageImages, prepareProviderFiles, renderPdfToVisionFiles } from "../lib/server/pdf-vision";
 import { PdfTextReadError, readPdfTextPages } from "../lib/server/pdf-text-reader";
 import { planProviderFileBatches, runProviderFileBatches } from "../lib/server/provider-file-batches";
@@ -145,6 +146,88 @@ test("every page of a PDF reaches the model, not only the first", async () => {
   /* The order is the teacher's order: the manifest is built from it. */
   const order = prepared.map((file) => (/(\d+)/.exec(/(صفحه \d+)/.exec(file.name)?.[1] || "") || [])[1]);
   assert.deepEqual(order, [...order].sort((a, b) => Number(a) - Number(b)));
+});
+
+test("grading raster pages keep their original upload index and page in an explicit manifest", async () => {
+  const prepared = await prepareGradingAttachments(
+    [await makePdf(2), await makePdf(1)],
+    "deepseek",
+    { precise: false, convertAllPdfs: true },
+  );
+  assert.deepEqual(prepared.map((file) => gradingAttachmentSource(file.name)), [
+    { sourceFile: 1, page: 1, part: null, partCount: null },
+    { sourceFile: 1, page: 2, part: null, partCount: null },
+    { sourceFile: 2, page: 1, part: null, partCount: null },
+  ]);
+  const manifest = gradingAttachmentManifest(prepared);
+  assert.match(manifest, /پیوست 3، فایل مبدأ 2، صفحه 1/);
+});
+
+test("precise recheck crops only the evidenced PDF page and keeps its original file index", async () => {
+  const prepared = await prepareGradingAttachments(
+    [await makePdf(2), await makePdf(4)],
+    "openrouter",
+    {
+      precise: true,
+      convertAllPdfs: true,
+      selectedSourcePages: new Map([[2, [3]]]),
+    },
+  );
+  assert.ok(prepared.length > 0);
+  assert.deepEqual(
+    [...new Set(prepared.map((file) => gradingAttachmentSource(file.name).sourceFile))],
+    [2],
+  );
+  assert.deepEqual(
+    [...new Set(prepared.map((file) => gradingAttachmentSource(file.name).page))],
+    [3],
+  );
+});
+
+test("precise recheck crops a known image source without inventing a PDF page number", async () => {
+  const canvas = createCanvas(1200, 1600);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#111";
+  for (let line = 0; line < 18; line += 1) {
+    const y = 80 + line * 78;
+    for (let glyph = 0; glyph < 24; glyph += 1) {
+      const x = 70 + glyph * 34;
+      context.fillRect(x, y + (glyph % 3) * 3, 18, 28);
+      if (glyph % 4 === 0) context.fillRect(x + 5, y - 7, 5, 5);
+    }
+  }
+  const image: GradeApiRequest["files"][number] = {
+    name: "student.jpg",
+    type: "image/jpeg",
+    data: canvas.toBuffer("image/jpeg", 90).toString("base64"),
+  };
+  const prepared = await prepareGradingAttachments([image], "openrouter", {
+    precise: true,
+    convertAllPdfs: true,
+    selectedSourcePages: new Map([[1, [1]]]),
+  });
+  assert.ok(prepared.length > 1, "a known image source should receive bounded close-up crops on a precise recheck");
+  assert.deepEqual([...new Set(prepared.map((file) => gradingAttachmentSource(file.name).sourceFile))], [1]);
+  assert.deepEqual([...new Set(prepared.map((file) => gradingAttachmentSource(file.name).page))], [null]);
+  assert.ok(prepared.every((file) => gradingAttachmentSource(file.name).part !== null));
+});
+
+test("ambiguous PDF evidence widens to full pages without making expensive page crops", async () => {
+  const prepared = await prepareGradingAttachments(
+    [await makePdf(2)],
+    "openrouter",
+    {
+      precise: true,
+      convertAllPdfs: true,
+      selectedSourcePages: new Map([[1, null]]),
+    },
+  );
+  assert.deepEqual(prepared.map((file) => gradingAttachmentSource(file.name)), [
+    { sourceFile: 1, page: 1, part: null, partCount: null },
+    { sourceFile: 1, page: 2, part: null, partCount: null },
+  ]);
 });
 
 test("question-import jobs render PDFs above the legacy 50/60 caps and batch every page in order", async () => {
