@@ -243,6 +243,9 @@ def fetch_dataset(
                     "split": split_name,
                     "row_index": row_index,
                     "sample_id": str(row.get(id_column)) if id_column and row.get(id_column) is not None else None,
+                    # Preserve DastKhat's actual participant column for strict writer-disjoint splitting.
+                    "participant_id": str(row.get(writer_column)) if writer_column and writer_column.casefold() == "participant_id" and row.get(writer_column) is not None else None,
+                    # Keep a generic writer field for future datasets whose identifier has another name.
                     "writer_id": str(row.get(writer_column)) if writer_column and row.get(writer_column) is not None else None,
                     "image": image_rel.as_posix(),
                     "width": width,

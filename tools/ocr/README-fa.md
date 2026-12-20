@@ -31,4 +31,14 @@ Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml
 - `MrFarahmand/DastKhat`: split `train`، تصویر `image`، برچسب `text`؛ کارت HF مجوز `CC-BY-4.0` گزارش کرد. مخزن GitHub مجوز MIT دارد؛ اختلاف در [`data/lexicon/README-fa.md`](../../data/lexicon/README-fa.md) ثبت شده و برای دادهٔ HF، تا روشن‌شدن اختلاف انتساب CC BY 4.0 را رعایت می‌کنیم.
 - `Reza2kn/persian-ocr-double-benchmark`: splitهای `handwriting` و `printed`، تصویر `image` و برچسب `label`؛ مجوز در کارت HF اعلام نشده است. فعلاً از آن برای آموزش یا انتشار تصویرها استفاده نمی‌کنیم تا مجوز و نقش splitها روشن شود.
 
-این workflow **دریافت و وارسی schema** را انجام می‌دهد، نه آموزش مدل. قدم بعدی ساختن train/validation جداشده بر اساس نویسنده برای DastKhat و نگه‌داشتن benchmark به‌عنوان ارزیابیِ جداست؛ سپس باید یک recognizer و محیط آموزش انتخاب/فراهم شود. هیچ داده‌ای از Hugging Face داخل bundle برنامه یا `data/lexicon` کپی نمی‌شود.
+Workflow دریافت بالا همچنان فقط داده را به‌صورت موقت آماده می‌کند؛ فایل تصویر/برچسب وارد Git یا bundle برنامه نمی‌شود. هیچ داده‌ای از Hugging Face داخل `data/lexicon` کپی نمی‌شود.
+
+## آموزش baseline دست‌خط DastKhat
+
+Workflow جداگانهٔ [`train-persian-ocr.yml`](../../.github/workflows/train-persian-ocr.yml) دادهٔ کامل DastKhat را روی runner می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. اجرای فعلی با درخواست یک‌بارهٔ `tools/ocr/train-request.json` تنظیم شده است: تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲. پس از موفقیت، workflow فایل درخواست را حذف می‌کند و وزن‌ها، واژگان، گزارش metrics و انتساب را فقط روی همین شاخه commit می‌کند؛ یک artifact پشتیبان ۳۰روزه هم می‌سازد.
+
+- split validation به‌صورت قطعی و **کاملاً جداشده بر اساس `participant_id`** ساخته می‌شود؛ یک نویسنده هرگز هم در train و هم validation نمی‌آید.
+- گزارش `models/ocr/dastkhat/training-metrics.json` شامل CER/WER روی نویسنده‌های نگه‌داشته‌شده، شمار نمونه‌ها/نویسنده‌ها، revision و تنظیمات است. این یک baseline داخلی است، نه benchmark رسمی.
+- benchmark `Reza2kn/persian-ocr-double-benchmark` هرگز وارد آموزش، واژگان یا انتخاب checkpoint نمی‌شود: مجوز اعلام نشده و splitهای `handwriting`/`printed` نقش رسمی train/validation/test ندارند. پس از آموزش، workflow آن را جداگانه روی runner موقت ارزیابی می‌کند و فقط CER/WER تجمیعی را نگه می‌دارد؛ تصویر و برچسب نه commit می‌شوند و نه artifact می‌شوند.
+- وزن‌ها با انتساب DastKhat و CC BY 4.0 منتشر می‌شوند؛ اختلاف مجوز HF و مخزن GitHub را طبق یادداشت بالا رعایت کنید.
+- اجرای محلی: `python tools/ocr/train_crnn.py --data-dir /path/to/prepared-data --output-dir /tmp/dastkhat-model`; برای تشخیص یک خط از وزن commit‌شده: `python tools/ocr/recognize_line.py --image /path/to/line.png`.
