@@ -47,7 +47,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      OUTPUT_DIR: ${{ runner.temp }}/persian-ocr-hf-data
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_DATASET_SELECTION: ${{ github.event.inputs.dataset || 'both' }}
@@ -73,10 +72,10 @@ jobs:
           --dataset "$HF_DATASET_SELECTION"
           --max-samples-per-split "$HF_MAX_SAMPLES"
           --max-total-gib "$HF_MAX_TOTAL_GIB"
-          --output "$OUTPUT_DIR"
+          --output "$RUNNER_TEMP/persian-ocr-hf-data"
 
       - name: Add the split/schema report to the run summary
-        run: cat "$OUTPUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        run: cat "$RUNNER_TEMP/persian-ocr-hf-data/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the dataset metadata report
         uses: actions/upload-artifact@v4
