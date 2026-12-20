@@ -175,13 +175,16 @@ test("the measurement refuses to invent a number when the base is too small", as
   }
 });
 
-test("words worth checking are chosen without punctuation or digits", async () => {
+test("words worth checking are chosen without punctuation or numbers", async () => {
   const { appendSamples, candidateWords, checkReading, measureAccuracy, matchSignature, parseGroundTruth, parseInkml, readSamples, shapeSignature, signatureDistance, storeStats } = await loadKb();
   const words = candidateWords("قاعدهٔ لاضرر، در مبحث ۱۲ الفاظ (ضمان) و بیان؛ لنگرودی!");
   assert.ok(words.includes("لاضرر"));
   assert.ok(words.includes("لنگرودی"));
   assert.ok(!words.some((word) => /^\d+$/.test(word)));
   assert.ok(!words.some((word) => /[،؛()!]/.test(word)));
+
+  const numbers = candidateWords("نمره ۱۲۴ و ۳٫۱۳ و ۱۲٪، شمارهٔ ۰۹۱۲ و کد 12345 و عدد ١٢٣ و ١٫٥ و ١٢٬٣٤٥");
+  assert.deepEqual(numbers.filter((word) => /[0-9۰-۹٠-٩]/u.test(word)), [], "Persian, Arabic and ASCII numeric tokens are not vocabulary issues");
 });
 
 test("a reading is corroborated only when the word is real and a real pad of it exists", async () => {
@@ -303,6 +306,26 @@ test("a word the vocabulary does not know is found, with its location", async ()
   assert.ok(words.includes("ژژژژ"), `expected the invented word, got ${JSON.stringify(words)}`);
   assert.ok(!words.includes("کتاب"), "a real word is not an issue");
   assert.equal(issues.find((issue: { word: string }) => issue.word === "ژژژژ")?.where, "q2");
+});
+
+test("DastKhat ground-truth forms survive the real tokenizer and are known to default review", async () => {
+  const { review, kb } = await reviewModule();
+  // These are verbatim reference sentences from the audited DastKhat samples.csv snapshot.
+  // In particular, «داده‌ها» tokenizes to «دادهها» (not «دادههای»), so assert the tokenizer's
+  // actual output instead of an unattached spelling that only happens to be in the supplement.
+  const samples = [
+    { id: "dastkhat-80", text: "داده‌ها باید با دقت ذخیره شوند." },
+    { id: "dastkhat-34", text: "نرم‌افزار آزاد به اشتراک دانش کمک می‌کند." },
+    { id: "dastkhat-2", text: "هنر می‌تواند احساسات را بیان کند." },
+  ];
+  const emitted = new Set(samples.flatMap((sample) => kb.candidateWords(sample.text)));
+  for (const word of ["دادهها", "نرمافزار", "میتواند"]) {
+    assert.ok(emitted.has(word), `the actual tokenizer should emit «${word}» from a labeled sentence`);
+  }
+  const unknown = review.findUnknownWords(samples, { learned: new Set() }).map((issue: { word: string }) => issue.word);
+  for (const word of ["دادهها", "نرمافزار", "میتواند"]) {
+    assert.ok(!unknown.includes(word), `DastKhat-labeled form «${word}» should be in the supplemental vocabulary; got ${JSON.stringify(unknown)}`);
+  }
 });
 
 test("a fix the vocabulary does not know is refused, and so is a fix the model is unsure of", async () => {

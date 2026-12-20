@@ -256,9 +256,17 @@ async function main() {
     let evidenceJson = null;
     try { evidenceJson = JSON.parse(evidence.body); } catch { /* reported below */ }
     check(
-      "the 100,807-word vocabulary shipped inside the file",
+      "the default vocabulary shipped inside the file",
       evidence.status === 200 && evidenceJson?.inLexicon === true && Number(evidenceJson?.lexiconSize) > 100000,
       `inLexicon=${evidenceJson?.inLexicon}, lexiconSize=${evidenceJson?.lexiconSize}`,
+    );
+    const dastkhatEvidence = await request(`${base}/api/kb/evidence?word=${encodeURIComponent("میتواند")}`, { headers: { cookie: knowledgeAccount.cookie } });
+    let dastkhatEvidenceJson = null;
+    try { dastkhatEvidenceJson = JSON.parse(dastkhatEvidence.body); } catch { /* reported below */ }
+    check(
+      "DastKhat ground-truth vocabulary ships inside the executable",
+      dastkhatEvidence.status === 200 && dastkhatEvidenceJson?.inLexicon === true && Number(dastkhatEvidenceJson?.lexiconSize) > 101000,
+      `inLexicon=${dastkhatEvidenceJson?.inLexicon}, lexiconSize=${dastkhatEvidenceJson?.lexiconSize}`,
     );
 
     check(

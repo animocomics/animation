@@ -75,6 +75,57 @@ test("a printed score follows its linked answer, but an absent score never repla
   assert.deepEqual(draft.questions[0].rubric, existing[0].rubric, "no detailed rubric is invented or rewritten");
 });
 
+test("explicit per-part scores from a separate key populate rubric and remain tied to their printed question", () => {
+  const existing = [question(4, "short_answer")];
+  existing[0].maxScore = 2;
+  const extracted = answerKeyImportResultSchema.parse({
+    answers: [{
+      questionNumber: 4,
+      answer: "پاسخ مرجع خوانده‌شده",
+      selectedOptions: [],
+      maxScore: "۲",
+      rubric: [
+        { label: "فرمول", description: "نوشتن رابطهٔ درست", points: "۰٫۵" },
+        { label: "جایگذاری", description: "قرار دادن عددها", points: 0.5 },
+        { label: "نتیجه", description: "عدد نهایی", points: 1 },
+      ],
+      complete: true,
+      issues: [],
+    }],
+    warnings: [],
+  });
+  const draft = applyImportedAnswerKey(extracted, existing);
+  assert.equal(draft.questions[0].answer, "پاسخ مرجع خوانده‌شده");
+  assert.equal(draft.questions[0].maxScore, 2);
+  assert.deepEqual(draft.questions[0].rubric.map(({ label, description, points }) => ({ label, description, points })), [
+    { label: "فرمول", description: "نوشتن رابطهٔ درست", points: 0.5 },
+    { label: "جایگذاری", description: "قرار دادن عددها", points: 0.5 },
+    { label: "نتیجه", description: "عدد نهایی", points: 1 },
+  ]);
+  assert.ok(draft.questions[0].rubric.every((criterion) => criterion.id && criterion.id !== existing[0].rubric[0].id));
+  assert.deepEqual(draft.warnings, [], "matching total and criterion points need no warning");
+});
+
+test("a visible rubric is kept and a mismatch with the total is surfaced instead of discarded", () => {
+  const existing = [question(3, "short_answer")];
+  const extracted = answerKeyImportResultSchema.parse({
+    answers: [{
+      questionNumber: 3,
+      answer: "پاسخ",
+      selectedOptions: [],
+      maxScore: 3,
+      rubric: [{ label: "بخش اول", description: "شرط خوانده‌شده", points: 2 }],
+      complete: true,
+      issues: [],
+    }],
+    warnings: [],
+  });
+  const draft = applyImportedAnswerKey(extracted, existing);
+  assert.equal(draft.questions[0].rubric[0].points, 2, "the model-observed criterion is preserved for teacher review");
+  assert.equal(draft.questions[0].maxScore, 3);
+  assert.ok(draft.warnings.some((warning) => /جمع بارم تفصیلی \(2\) با نمرهٔ کل \(3\)/.test(warning)));
+});
+
 test("a combined import links keys by unique printed numbers, not renumbered draft rows", () => {
   const existing = [question(1, "short_answer"), question(2, "short_answer")];
   const extracted = answerKeyImportResultSchema.parse({
@@ -152,7 +203,15 @@ test("a standalone key can be transcribed with no question sheet or pre-imported
   assert.match(prompt, /مستقل و فقط با شمارهٔ چاپ‌شدهٔ کلید/);
   assert.doesNotMatch(prompt, /صورت و پاسخ قبلی/);
   const detached = answerKeyImportResultSchema.parse({
-    answers: [{ questionNumber: 7, answer: "ب", selectedOptions: [], maxScore: 2, complete: true, issues: [] }],
+    answers: [{
+      questionNumber: 7,
+      answer: "ب",
+      selectedOptions: [],
+      maxScore: "۲",
+      rubric: [{ label: "بخش اول", description: "توضیح خوانده‌شده", points: "۰٫۵" }],
+      complete: true,
+      issues: [],
+    }],
     warnings: [],
   });
   assert.deepEqual(detached.answers[0], {
@@ -160,9 +219,10 @@ test("a standalone key can be transcribed with no question sheet or pre-imported
     answer: "ب",
     selectedOptions: [],
     maxScore: 2,
+    rubric: [{ label: "بخش اول", description: "توضیح خوانده‌شده", points: 0.5 }],
     complete: true,
     issues: [],
-  }, "numbered answers and any score explicitly printed beside them survive without question objects");
+  }, "numbered answers, total score and explicit criterion points survive without question objects");
 });
 
 test("answer-key prompts can use original numbers and text-layer evidence without exposing old answers", () => {
@@ -208,6 +268,10 @@ test("separate-key prompt contains no previous answer or question text and expli
   const prompt = buildAnswerKeyImportPrompt(JSON.stringify([{ file: 1, role: "فقط کلید/پاسخ معلم" }]), existing);
   assert.match(prompt, /بدون صورت و پاسخ قبلی/);
   assert.match(prompt, /حل نکن/);
+  assert.match(prompt, /نمرهٔ کلِ صریح/);
+  assert.match(prompt, /معیارِ بارمِ صریح/);
+  assert.match(prompt, /rubric باید تمام بخش‌های نمره‌دارِ صریح را جداگانه داشته باشد/);
+  assert.doesNotMatch(prompt, /هیچ متن، نمره یا بارمی تولید نکن/);
   assert.ok(!prompt.includes(existing[0].prompt));
   assert.ok(!prompt.includes(existing[0].answer));
   assert.ok(prompt.includes("optionCount"));

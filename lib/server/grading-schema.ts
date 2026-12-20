@@ -156,15 +156,16 @@ export const gradingJsonSchema = {
           },
           criteria: {
             type: "array",
+            description: "برای هر معیار rubric دقیقاً یک مورد با criterionId اصلی؛ هرگز این ریزنمره‌ها را با یک نمرهٔ کل جایگزین نکن",
             items: {
               type: "object",
               additionalProperties: false,
               required: ["criterionId", "score", "maxScore", "note"],
               properties: {
-                criterionId: { type: "string" },
-                score: { type: "number" },
-                maxScore: { type: "number", minimum: 0 },
-                note: { type: "string" },
+                criterionId: { type: "string", description: "عیناً یکی از شناسه‌های rubric همان سؤال" },
+                score: { type: "number", description: "نمرهٔ همین معیار، بین صفر و سقف خودش" },
+                maxScore: { type: "number", minimum: 0, description: "برابر points همان معیار در rubric" },
+                note: { type: "string", description: "شاهد کوتاه از پاسخ برای این نمرهٔ معیار" },
               },
             },
           },

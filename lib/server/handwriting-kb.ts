@@ -995,7 +995,10 @@ export function candidateWords(text: string, limit = 40): string[] {
   for (const token of String(text || "").split(/[\s،؛:؟!.()«»"'…\-—/\\]+/u)) {
     const clean = token.replace(/[\u064B-\u0652\u200c]/g, "").trim();
     if (clean.length < 3) continue;
-    if (/^\d+$/.test(clean)) continue;
+    // Persian digits (including decimals, grouped numbers and percentages) are not words.
+    // `\d` only matches ASCII digits in JavaScript, so the old check sent Persian numerals
+    // such as ۱۲۴ and ۳٫۱۳ to the word-review pass as suspicious vocabulary.
+    if (/^[0-9۰-۹٠-٩]+(?:[.,٫٬/][0-9۰-۹٠-٩]+)*(?:%|٪)?$/u.test(clean)) continue;
     if (seen.has(clean)) continue;
     seen.add(clean);
     words.push(clean);

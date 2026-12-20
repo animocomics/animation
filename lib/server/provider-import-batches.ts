@@ -152,6 +152,11 @@ function answerSignature(entry: AnswerKeyImportResult["answers"][number]): strin
     answer: entry.answer.trim().replace(/\s+/g, " "),
     selectedOptions: [...entry.selectedOptions].sort((left, right) => left - right),
     maxScore: entry.maxScore,
+    rubric: entry.rubric.map((criterion) => ({
+      label: criterion.label.trim().replace(/\s+/g, " "),
+      description: criterion.description.trim().replace(/\s+/g, " "),
+      points: criterion.points,
+    })),
   });
 }
 
@@ -177,15 +182,15 @@ export function mergeAnswerKeyProviderResponses(
         answer: "",
         selectedOptions: [],
         maxScore: null,
+        rubric: [],
         complete: false,
-        issues: ["دو دستهٔ تصویر برای این شماره پاسخ‌های متفاوت نشان دادند؛ کلید باید با برگهٔ اصلی بررسی شود."],
+        issues: ["دو دستهٔ تصویر برای این شماره پاسخ یا بارم متفاوت نشان دادند؛ کلید باید با برگهٔ اصلی بررسی شود."],
       };
     }
 
-    const mostInformative = [...entries].sort((left, right) =>
-      (right.answer.trim().length + right.selectedOptions.length * 20) -
-      (left.answer.trim().length + left.selectedOptions.length * 20),
-    )[0];
+    const informativeness = (entry: AnswerKeyImportResult["answers"][number]) =>
+      entry.answer.trim().length + entry.selectedOptions.length * 20 + entry.rubric.length * 80;
+    const mostInformative = [...entries].sort((left, right) => informativeness(right) - informativeness(left))[0];
     return {
       ...mostInformative,
       complete: false,

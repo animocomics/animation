@@ -1,7 +1,7 @@
 /**
  * Words the base learned that the dictionary never had.
  *
- * The 100,807-word list is a dictionary, and a dictionary is finished. Classroom Persian is
+ * The 101,043-term default vocabulary is a dictionary, and a dictionary is finished. Classroom Persian is
  * not: «لنگرودی» is somebody's name, «کاملا» is written without its tanvin every day, and
  * every year brings words no list contains. Treating each of those as a suspicion forever is
  * how a review pass becomes noise a teacher learns to ignore.

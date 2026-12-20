@@ -37,6 +37,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const { LEXICON_FILES, sanitizeStandaloneData } = require("./standalone-assets.cjs");
 
 const APP_ROOT = path.resolve(__dirname, "..");
 const OUTPUT = path.resolve(
@@ -237,7 +238,12 @@ function main() {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
 
-  const files = walk(APP_ROOT, "", []);
+  const standaloneDataPrefix = ".next/standalone/data/";
+  const allowedStandaloneData = new Set(LEXICON_FILES.map((name) => `lexicon/${name}`));
+  const files = walk(APP_ROOT, "", []).filter((relative) => {
+    if (!relative.startsWith(standaloneDataPrefix)) return true;
+    return allowedStandaloneData.has(relative.slice(standaloneDataPrefix.length));
+  });
   if (!files.length) throw new Error("Nothing to package.");
 
   const refused = [];
@@ -250,6 +256,8 @@ function main() {
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(path.join(APP_ROOT, relative), destination);
   }
+  const standaloneCopy = path.join(STAGE, ".next", "standalone");
+  if (fs.existsSync(standaloneCopy)) sanitizeStandaloneData(standaloneCopy);
   if (refused.length) {
     throw new Error(`Refusing to package: these files look like they contain secrets: ${refused.join(", ")}`);
   }
@@ -274,6 +282,7 @@ function main() {
   }
   console.log(`client assets verified=${referenced.size}`);
 
+  const archiveEntries = walk(STAGE, "", []).length;
   fs.rmSync(OUTPUT, { force: true });
   execFileSync("zip", ["-q", "-r", "-9", OUTPUT, "."], { cwd: STAGE, stdio: "inherit" });
   fs.rmSync(STAGE, { recursive: true, force: true });
@@ -282,7 +291,7 @@ function main() {
   const digest = crypto.createHash("sha256").update(fs.readFileSync(OUTPUT)).digest("hex");
 
   console.log(`NOMREH_DEPLOY_ZIP_OK file=${path.basename(OUTPUT)}`);
-  console.log(`entries=${files.length}`);
+  console.log(`entries=${archiveEntries}`);
   console.log(`bytes=${bytes}`);
   console.log(`sha256=${digest}`);
 }

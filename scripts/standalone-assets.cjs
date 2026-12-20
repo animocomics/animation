@@ -78,6 +78,30 @@ function copyStatic() {
 }
 
 /**
+ * Keep only the licensed dictionaries in a distributable standalone copy.
+ *
+ * Next's output tracer can copy the whole ignored `data/` directory because the application reads
+ * runtime paths dynamically. That directory may contain a local SQLite database or outbound-usage
+ * state, neither of which belongs in a deploy archive or executable. The running application's
+ * working tree is not modified: each packager applies this whitelist only to its disposable staging
+ * copy, preserving any runtime data beside the source build.
+ */
+const LEXICON_FILES = ["fa-words.txt", "dastkhat-words.txt", "README-fa.md", "LICENSE-lilak.txt", "LICENSE-dastkhat.txt"];
+function sanitizeStandaloneData(targetRoot, sourceLexicon = path.join(root, "data", "lexicon")) {
+  if (!targetRoot) throw new Error("a disposable standalone staging directory is required");
+  const missing = LEXICON_FILES.filter((name) => !fs.existsSync(path.join(sourceLexicon, name)));
+  if (missing.length) throw new Error(`cannot package the standalone lexicon; missing ${missing.join(", ")}`);
+
+  const dataRoot = path.join(targetRoot, "data");
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+  const targetLexicon = path.join(dataRoot, "lexicon");
+  fs.mkdirSync(targetLexicon, { recursive: true });
+  for (const name of LEXICON_FILES) fs.copyFileSync(path.join(sourceLexicon, name), path.join(targetLexicon, name));
+  console.log("    standalone package: kept the licensed lexicon; excluded local runtime data");
+  return LEXICON_FILES.slice();
+}
+
+/**
  * The proof. Not "the files are there" — the files being there was already true for `pdf.mjs`
  * while every conversion failed. This runs pdf.js from inside the standalone tree, decodes a
  * generated page's text, and renders it through `@napi-rs/canvas`, which is the pair of operations
@@ -304,4 +328,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main };
+module.exports = { LEXICON_FILES, main, sanitizeStandaloneData };

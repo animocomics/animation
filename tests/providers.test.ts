@@ -19,6 +19,40 @@ async function mockFetch(handler: (url: string, init: RequestInit) => Promise<Re
   try { await run(); } finally { globalThis.fetch = original; }
 }
 
+test("grading prompt explicitly lists every rubric criterion and its score ceiling", () => {
+  const prompt = buildGradingPrompt({
+    examId: "exam_rubric",
+    exam: {
+      title: "آزمون",
+      subject: "ریاضی",
+      passScore: 0,
+      settings: { gradingMode: "fast", reviewThreshold: 0.8, anonymize: true, requireApproval: true, instructions: "" },
+      questions: [{
+        id: "question_rubric",
+        number: 4,
+        type: "math",
+        prompt: "مسئله را حل کنید.",
+        maxScore: 1.5,
+        answer: "پاسخ مرجع",
+        options: [],
+        acceptedAnswers: [],
+        partialCredit: true,
+        errorCarriedForward: false,
+        rubric: [
+          { id: "formula", label: "فرمول", description: "رابطهٔ درست", points: 0.5 },
+          { id: "calculation", label: "محاسبه", description: "جایگذاری و حل", points: 1 },
+        ],
+      }],
+    },
+    student: { name: "", code: "" },
+    files: [{ name: "sheet.png", type: "image/png", data: "aGVsbG8=" }],
+  });
+  assert.match(prompt, /ریزبارم اجباری، بدون حذف معیار/);
+  assert.match(prompt, /"criterionId":"formula","label":"فرمول","maxScore":0.5/);
+  assert.match(prompt, /"criterionId":"calculation","label":"محاسبه","maxScore":1/);
+  assert.match(prompt, /score هر سؤال را از جمع score معیارها بگیر/);
+});
+
 test("OpenAI adapter sends multimodal Responses input, strict schema and parses usage", async () => {
   await mockFetch((url, init) => {
     assert.equal(url, "https://api.openai.com/v1/responses");
@@ -27,6 +61,7 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
     assert.equal(body.store, false);
     assert.equal(body.text.format.strict, true);
     assert.match(body.instructions, /سیاه\/پرشده/);
+    assert.match(body.instructions, /برای هر criterionId دقیقاً یک عضو/);
     const content = body.input[0].content;
     assert.ok(content.some((part: { type: string }) => part.type === "input_image"));
     assert.ok(content.some((part: { type: string }) => part.type === "input_file"));
@@ -86,19 +121,25 @@ test("separate answer-key import uses its strict schema and filled-mark instruct
     answers: [{ questionNumber: 1, answer: "", selectedOptions: [2], complete: true, issues: [] }],
     warnings: [],
   };
+  let capturedUrl = "";
+  let body: Record<string, any> | undefined;
   await mockFetch((url, init) => {
-    assert.equal(url, "https://api.openai.com/v1/responses");
-    const body = JSON.parse(String(init.body));
-    assert.equal(body.text.format.name, "nomreh_answer_key_import");
-    assert.equal(body.text.format.strict, true);
-    assert.match(body.instructions, /سیاه یا پر کردن/);
-    assert.match(body.instructions, /نه حل‌کننده/);
-    assert.equal(body.text.format.schema.properties.answers.type, "array");
+    capturedUrl = url;
+    body = JSON.parse(String(init.body));
     return Response.json({ output_text: JSON.stringify(extracted) });
   }, async () => {
     const response = await callProvider({ provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "prompt", files: files.slice(0, 1), task: "answer-key-import" });
     assert.deepEqual(response.result.answers[0].selectedOptions, [2]);
   });
+  assert.equal(capturedUrl, "https://api.openai.com/v1/responses");
+  assert.equal(body?.text.format.name, "nomreh_answer_key_import");
+  assert.equal(body?.text.format.strict, true);
+  assert.match(body?.instructions, /سیاه یا پر کردن/);
+  assert.match(body?.instructions, /نه حل‌کننده/);
+  assert.match(body?.instructions, /معیارِ بارمِ صریح/);
+  assert.equal(body?.text.format.schema.properties.answers.type, "array");
+  assert.ok(body?.text.format.schema.properties.answers.items.required.includes("rubric"));
+  assert.equal(body?.text.format.schema.properties.answers.items.properties.rubric.type, "array");
 });
 
 test("answer-key import salvages complete rows from truncated JSON and carries an empty batch", async () => {

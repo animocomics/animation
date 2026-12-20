@@ -37,12 +37,15 @@ function copy(src, dest) {
   fs.copyFileSync(src, dest);
 }
 
-function findLexicon() {
-  const candidates = [
-    path.join(HERE, "data", "lexicon", "fa-words.txt"),
-    path.join(HERE, "..", "..", "data", "lexicon", "fa-words.txt"),
+function findLexicons() {
+  const roots = [
+    path.join(HERE, "data", "lexicon"),
+    path.join(HERE, "..", "..", "data", "lexicon"),
   ];
-  return candidates.find((file) => fs.existsSync(file)) || null;
+  const root = roots.find((directory) => fs.existsSync(path.join(directory, "fa-words.txt")));
+  if (!root) return { root: null, files: [] };
+  const names = ["fa-words.txt", "dastkhat-words.txt"];
+  return { root, files: names.map((name) => path.join(root, name)).filter((file) => fs.existsSync(file)) };
 }
 
 function buildDir() {
@@ -53,10 +56,14 @@ function buildDir() {
   copy(path.join(HERE, "start-windows.bat"), path.join(OUT, "start-windows.bat"));
   copy(path.join(HERE, "README-fa.md"), path.join(OUT, "README-fa.md"));
 
-  const lexicon = findLexicon();
-  if (lexicon) {
-    copy(lexicon, path.join(OUT, "data", "lexicon", "fa-words.txt"));
-    console.log(`  lexicon: ${lexicon} → dist/data/lexicon/`);
+  const lexicons = findLexicons();
+  if (lexicons.root) {
+    for (const file of lexicons.files) copy(file, path.join(OUT, "data", "lexicon", path.basename(file)));
+    for (const name of ["README-fa.md", "LICENSE-lilak.txt", "LICENSE-dastkhat.txt"]) {
+      const file = path.join(lexicons.root, name);
+      if (fs.existsSync(file)) copy(file, path.join(OUT, "data", "lexicon", name));
+    }
+    console.log(`  lexicon: ${lexicons.files.map((file) => path.basename(file)).join(" + ")} → dist/data/lexicon/`);
   } else {
     console.log("  lexicon: not found — the lookup panel will report «unknown» for every word");
   }
@@ -188,8 +195,8 @@ async function buildSea(runtimeBinary) {
   const server = fs.readFileSync(path.join(OUT, "server.cjs"), "utf8").replace(/^#![^\n]*\n/, "");
   // The word list travels inside the executable too: one file that cannot read Persian is
   // not a deliverable, and a loose `data/` folder beside an .exe is exactly what gets lost.
-  const lexiconPath = findLexicon();
-  const lexicon = lexiconPath ? fs.readFileSync(lexiconPath, "utf8") : "";
+  const lexicons = findLexicons();
+  const lexicon = lexicons.files.map((file) => fs.readFileSync(file, "utf8")).join("\n");
   fs.writeFileSync(entry, [
     "// Generated: the panel and the vocabulary are embedded so the executable is one file.",
     `const EMBEDDED_PANEL = ${JSON.stringify(panel)};`,

@@ -623,6 +623,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .answer-key-draft-complete { color: var(--brand-dark) !important; }
 .answer-key-draft-review, .answer-key-draft-issues, .answer-key-draft-warnings { color: var(--amber) !important; }
 .answer-key-draft-issues { grid-column: 1 / -1; }
+.answer-key-draft-rubric { grid-column: 1 / -1; padding: 7px 8px; border-radius: 7px; background: #f6f9f6; color: var(--ink); font-size: 8px; line-height: 1.8; }
+.answer-key-draft-rubric ul { margin: 3px 15px 0 0; padding: 0; color: var(--muted); }
 .answer-key-draft-warnings { margin: 8px 17px 0 0; padding: 0; font-size: 8px; line-height: 1.7; }
 .question-source-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
 .question-source-footer p { display: flex; align-items: flex-start; gap: 6px; max-width: 690px; color: var(--muted); font-size: 8px; line-height: 1.9; }

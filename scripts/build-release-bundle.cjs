@@ -166,13 +166,18 @@ function packApp() {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     execFileSync("cp", ["-r", absolute, target], { stdio: "inherit" });
   }
+  const standaloneCopy = path.join(staging, ".next", "standalone");
+  if (fs.existsSync(standaloneCopy)) require("./standalone-assets.cjs").sanitizeStandaloneData(standaloneCopy);
   // A second copy of source trees inside the bundle would double its size and never be read: the
   // standalone server carries its own compiled route handlers.
   for (const entry of ["app", "lib", "components", "next.config.ts"]) {
     fs.rmSync(path.join(staging, entry), { recursive: true, force: true });
   }
-  // The compiler cache is 40 MB of nothing useful on a host that never compiles.
+  // Compiler and development caches are never read by the deployed server. Next 16 writes a
+  // separate `.next/dev` tree (including a potentially 100+ MB Turbopack cache), so remove it as
+  // well as the production compiler cache before packing.
   fs.rmSync(path.join(staging, ".next", "cache"), { recursive: true, force: true });
+  fs.rmSync(path.join(staging, ".next", "dev"), { recursive: true, force: true });
   fs.rmSync(path.join(staging, ".next", "trace"), { force: true });
 
   fs.mkdirSync(VENDOR, { recursive: true });

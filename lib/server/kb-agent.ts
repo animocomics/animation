@@ -9,7 +9,7 @@
  * The division is enforced, not described:
  *   • the model proposes what it thinks a shape says, or which row looks mislabelled;
  *   • the code checks every proposal before anything is written — the word must be exactly
- *     one word, it must exist in the 100,807-word vocabulary, and the id must name a row that
+ *     one word, it must exist in the 101,043-term default vocabulary, and the id must name a row that
  *     exists;
  *   • a refused proposal changes nothing and is reported with its reason, because a model
  *     that is silently ignored cannot be told apart from a model that never ran;
@@ -95,7 +95,7 @@ export function judgeLabel(
   const word = String(label.word ?? "").trim();
   if (!word) return { id, accepted: false, word: "", reason: "واژهٔ خالی" };
   if (word.split(/\s+/).filter(Boolean).length !== 1) return { id, accepted: false, word, reason: "بیش از یک واژه است" };
-  if (!hasWord(word)) return { id, accepted: false, word, reason: "در واژگان ۱۰۰٬۸۰۷‌واژه‌ای نیست" };
+  if (!hasWord(word)) return { id, accepted: false, word, reason: "در واژگان پیش‌فرض ۱۰۱٬۰۴۳‌واژه‌ای نیست" };
   if (sample.word === word) return { id, accepted: false, word, reason: "از قبل همین بود" };
   return { id, accepted: true, word, reason: sample.word ? `جای «${sample.word}» نوشته می‌شود` : "واژهٔ خالی پر می‌شود" };
 }

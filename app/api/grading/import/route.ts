@@ -38,14 +38,10 @@ export const maxDuration = 600;
  * The pages of the single PDF that can be read exactly — and the pages that cannot.
  *
  * Only a single, purely-digital source qualifies, and after measurement the decision is made *per
- * page* rather than per file. One PDF holds the exam (pages 1–4, 85–91% Persian letters: prose) and
- * the official marking key (pages 5–7, 47–63%: formulas). The first version of this asked whether
- * *every* page was prose and, when the answer was no, sent all seven pages to a vision model — paying
- * to guess at four pages whose characters were already in hand.
- *
- * So: prose pages are read as text, formula pages are rendered as images, and both reach the model in
- * one prompt, which is the same prompt and the same schema as before. A page that has no layer at all
- * is a scan and takes the image path like any photo. Nothing is guessed either way.
+ * page* rather than per file. This applies to the question-and-key import and to a separate answer-key
+ * import: exact prose and printed score annotations are useful evidence even when the chosen vision
+ * model is weaker at reading the small marks. Formula pages are still rendered as images. A page that
+ * has no usable text layer is a scan and takes the image path like any photo. Nothing is guessed.
  */
 type TextLayerPlan = {
   /** The exact characters, with a page marker per page, or "" when there are none to trust. */
@@ -127,9 +123,9 @@ const ROLE_LABELS = { questions: "فقط سؤال", answers: "فقط کلید/پ
 /**
  * Reads/rasterises all source pages and builds the exact manifest the model receives.
  *
- * This is intentionally separate from POST's quick validation. For question imports it runs only
- * after a pollable job has been created, so PDF.js and canvas work cannot hold the start request open
- * or fail before the teacher gets a job id.
+ * This is intentionally separate from POST's quick validation. It runs only after a pollable job has
+ * been created, so PDF.js and canvas work cannot hold the start request open or fail before the
+ * teacher gets a job id.
  */
 async function prepareImportSources(
   files: GradeApiRequest["files"],
@@ -142,8 +138,8 @@ async function prepareImportSources(
     `start: ${files.length} source(s) [${files.map((file) => `${file.type.replace("application/", "")} ${Math.round(file.data.length * 0.75 / 1024)}KB`).join(", ")}], provider ${provider}`,
   );
   onStep?.(hasPdf ? "در حال بررسی متن و صفحه‌های PDF" : "در حال آماده‌سازی تصویرهای سؤال و کلید");
-  const textPlan = input.mode === "questions-and-key" ? await pdfTextPlan(files) : null;
-  logImport(`text layer ${input.mode === "answer-key-only" ? "not assessed (answer-key-only vision mode)" : !hasPdf ? "not applicable" : textPlan ? (textPlan.scanned ? "scan document" : `prose pages ${textPlan.prosePages.join("/")}`) : "unavailable; local raster + vision fallback"}`);
+  const textPlan = hasPdf ? await pdfTextPlan(files) : null;
+  logImport(`text layer ${!hasPdf ? "not applicable" : textPlan ? (textPlan.scanned ? "scan document" : `prose pages ${textPlan.prosePages.join("/")}; formula pages ${textPlan.formulaPages.join("/")}`) : "unavailable; local raster + vision fallback"}`);
   /* Only the pages that need eyes are rendered; the rest of the file is already read. */
   const renderOnly = textPlan && !textPlan.scanned ? textPlan.formulaPages : undefined;
 
@@ -198,7 +194,10 @@ function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, bat
     const mapScope = hasQuestionMap
       ? "همهٔ شماره‌های آزمون در نقشه آمده‌اند"
       : "هیچ نقشهٔ سؤال یا فایل سؤال موجود نیست؛ شماره را فقط از خود کلید بخوان";
-    return `\n\nاین فقط ${label} از تصاویر کلید است؛ ${mapScope}، اما فقط تصاویر همین دسته را می‌بینی. فقط شماره‌هایی را در answers بیاور که مدرک پاسخشان در تصاویر همین دسته دیده می‌شود؛ شماره‌های بی‌مدرک را حذف کن تا خروجی کوتاه و دقیق بماند. برای مدرکِ حاضر اما مبهم، complete=false و علت را در issues بنویس. پاسخ یا علامت را حدس نزن؛ دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
+    const evidenceScope = hasTextLayer
+      ? "متن دقیق همهٔ صفحه‌های PDF نیز در همین پیام آمده است؛ ردیف‌های روشنِ آن متن مدرک حاضرند و می‌توانی آن‌ها را بخوانی. تصاویر این دسته برای بررسی علامت‌ها، فرمول‌ها و نمره‌های ریز هستند."
+      : "فقط تصاویر همین دسته حاضرند؛ به صفحهٔ غایب استناد نکن.";
+    return `\n\nاین فقط ${label} از تصاویر کلید است؛ ${mapScope}. ${evidenceScope} فقط پاسخ/نمره/معیارهایی را بیاور که مدرکشان در متن حاضر یا تصویر همین دسته دیده می‌شود؛ شماره‌های کاملاً بی‌مدرک را حذف کن. هر نمرهٔ جداگانهٔ خوانا را در rubric همان ردیف نگه دار. برای مدرکِ حاضر اما مبهم، complete=false و علت را در issues بنویس. پاسخ، نمره یا معیار را حدس نزن؛ دسته‌های دیگر جداگانه خوانده و خروجی‌ها با هم ادغام می‌شوند.`;
   }
   return `\n\nاین فقط ${label} از تصاویر فایل است؛ همهٔ تصویرهای PDF در این تماس حاضر نیستند. فقط از تصویرهای همین دسته و${hasTextLayer ? " متن دقیق استخراج‌شده‌ای که در همین پیام آمده" : " شواهدی که واقعاً در همین پیام دیده می‌شود"} استفاده کن. دربارهٔ تصویر یا صفحهٔ غایب حدس نزن؛ اگر سؤال ناقص است complete=false و علت را در issues بنویس. expectedQuestionCount را حذف کن، چون این دسته تعداد کل سؤال‌های کل فایل را نشان نمی‌دهد. خروجی دسته‌ها بعداً با هم ادغام می‌شود.`;
 }
@@ -309,8 +308,10 @@ export async function POST(request: Request) {
             provider: config.provider,
             files: providerFiles,
             manifest,
-            buildPrompt: (batchManifest, batchIndex, batchCount) =>
-              `${buildAnswerKeyImportPrompt(JSON.stringify(batchManifest), answerKeyQuestionMap)}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, false, hasCompleteQuestionMap)}`,
+            buildPrompt: (batchManifest, batchIndex, batchCount) => {
+              const textDocument = textPlan && !textPlan.scanned ? textPlan.document : undefined;
+              return `${buildAnswerKeyImportPrompt(JSON.stringify(batchManifest), answerKeyQuestionMap, { textDocument })}${importBatchScopeNote("answer-key-only", batchIndex, batchCount, Boolean(textDocument), hasCompleteQuestionMap)}`;
+            },
             onStep: ({ batchIndex, batchCount, fileCount }) => {
               const step = batchCount > 1
                 ? `در حال خواندن کلید، دستهٔ ${batchIndex + 1} از ${batchCount} (${fileCount} تصویر)`

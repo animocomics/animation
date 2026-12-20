@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import { readFileSync } from "node:fs";
 import { FALLBACK_MODEL_OPTIONS, RECOMMENDED_MODELS, SUPPORTS_ACCOUNT_MODEL_DISCOVERY, mergeModelOptions } from "../lib/provider-catalog";
 import { openrouterBaseUrl, OPENROUTER_HEADERS, PROVIDER_LABELS } from "../lib/server/providers";
@@ -335,7 +337,8 @@ test("the lexicon is evidence: it ranks candidates and never rejects a word", as
   const { loadLexicon, lookUp, rankCandidates } = await import("../lib/server/lexicon");
   const { words } = loadLexicon();
   if (words.size === 0) return; // the list is data, not code; absent in a bare checkout
-  assert.ok(words.size > 50_000, `expected a real list, got ${words.size}`);
+  assert.ok(words.size > 101_000, `expected the 100k-word base plus the DastKhat supplement, got ${words.size}`);
+  assert.equal(lookUp("میتواند"), "known", "a DastKhat ground-truth form is included in the default lexicon");
   // The operator's two readings are BOTH real words — a list cannot choose between them.
   // Only the subject glossary can, and only because this course is about ضمان.
   assert.equal(lookUp("ضمان"), "known");
@@ -354,4 +357,23 @@ test("the lexicon is read once, not per word", async () => {
   const second = loadLexicon();
   assert.equal(second.words, first.words, "the same Set must be reused");
   assert.ok(Date.now() - started < 50, "a cached read must be instant");
+});
+
+test("NOMREH_LEXICON fully replaces both default lists", async () => {
+  const { loadLexicon } = await import("../lib/server/lexicon");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-custom-lexicon-"));
+  const file = path.join(dir, "custom.txt");
+  const previous = process.env.NOMREH_LEXICON;
+  fs.writeFileSync(file, "واژهٔ‌خودی\n");
+  try {
+    process.env.NOMREH_LEXICON = file;
+    const custom = loadLexicon();
+    assert.equal(custom.words.size, 1);
+    assert.ok(custom.words.has("واژهٔ خودی"), "the custom file is normalized and loaded");
+    assert.ok(!custom.words.has("میتواند"), "the DastKhat supplement is not appended to a custom list");
+  } finally {
+    if (previous === undefined) delete process.env.NOMREH_LEXICON;
+    else process.env.NOMREH_LEXICON = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

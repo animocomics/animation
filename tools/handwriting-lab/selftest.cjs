@@ -93,7 +93,9 @@ async function main() {
   fs.rmSync(BOOT, { force: true });
 
   const stub = await startStub();
-  const child = spawn(process.execPath, [path.join(__dirname, "server.cjs")], {
+  const serverPath = process.env.HWLAB_SERVER || path.join(__dirname, "server.cjs");
+  const binary = process.env.HWLAB_BINARY === "1";
+  const child = spawn(binary ? serverPath : process.execPath, binary ? [] : [serverPath], {
     env: { ...process.env, HWLAB_PORT: String(PORT), HWLAB_BOOT: BOOT },
     stdio: "ignore",
   });
@@ -128,6 +130,9 @@ async function main() {
 
     const lookup = await request("GET", `/api/lexicon/lookup?word=${encodeURIComponent("ضمان")}`, undefined, cookie);
     check("vocabulary knows «ضمان»", lookup.json && lookup.json.verdict === "known", lookup.json ? lookup.json.verdict : "no answer");
+
+    const dastkhatLookup = await request("GET", `/api/lexicon/lookup?word=${encodeURIComponent("میتواند")}`, undefined, cookie);
+    check("DastKhat-labeled words are part of the shipped vocabulary", dastkhatLookup.json && dastkhatLookup.json.verdict === "known", dastkhatLookup.json ? dastkhatLookup.json.verdict : "no answer");
 
     const unknown = await request("GET", `/api/lexicon/lookup?word=${encodeURIComponent("قققق")}`, undefined, cookie);
     check("vocabulary says «unknown» instead of inventing", unknown.json && unknown.json.verdict !== "known", unknown.json ? unknown.json.verdict : "");

@@ -116,21 +116,37 @@ function lexicon() {
     LEXICON = { words, file: "embedded", bytes: EMBEDDED_LEXICON.length };
     return LEXICON;
   }
+  const configured = loadSettings().lexiconPath;
   const candidates = [
-    loadSettings().lexiconPath,
-    path.join(dataDir(), "lexicon", "fa-words.txt"),
-    path.join(HERE, "data", "lexicon", "fa-words.txt"),
-    path.join(HERE, "..", "..", "data", "lexicon", "fa-words.txt"),
-  ].filter(Boolean);
-  for (const file of candidates) {
+    ...(configured ? [{ file: configured, supplement: "" }] : []),
+    {
+      file: path.join(dataDir(), "lexicon", "fa-words.txt"),
+      supplement: path.join(dataDir(), "lexicon", "dastkhat-words.txt"),
+    },
+    {
+      file: path.join(HERE, "data", "lexicon", "fa-words.txt"),
+      supplement: path.join(HERE, "data", "lexicon", "dastkhat-words.txt"),
+    },
+    {
+      file: path.join(HERE, "..", "..", "data", "lexicon", "fa-words.txt"),
+      supplement: path.join(HERE, "..", "..", "data", "lexicon", "dastkhat-words.txt"),
+    },
+  ];
+  for (const source of candidates) {
     try {
-      const text = fs.readFileSync(file, "utf8");
+      const base = fs.readFileSync(source.file, "utf8");
+      let supplement = "";
+      if (source.supplement) {
+        try { supplement = fs.readFileSync(source.supplement, "utf8"); }
+        catch { /* older portable folders can still use the base vocabulary */ }
+      }
+      const text = `${base}\n${supplement}`;
       const words = new Set();
       for (const line of text.split("\n")) {
         const w = normaliseWord(line);
         if (w) words.add(w);
       }
-      LEXICON = { words, file, bytes: text.length };
+      LEXICON = { words, file: source.file, bytes: Buffer.byteLength(text) };
       return LEXICON;
     } catch { /* try the next path */ }
   }
@@ -908,7 +924,7 @@ function visionHint(model) {
  * The split matters, so it is enforced rather than described:
  *   • the model proposes — which word a shape is, which row looks mislabelled, whether a
  *     pair of samples are the same word — and every proposal is a *decision*, not a fact;
- *   • the code checks — a word must exist in the 100,907-word vocabulary, the proposal must
+ *   • the code checks — a word must exist in the 101,043-term default vocabulary, the proposal must
  *     be about a sample that exists, and a relabel is written down with the row it changed;
  *   • a rejected proposal changes nothing and is reported with its reason, because a model
  *     that is silently ignored is indistinguishable from a model that never ran.
@@ -932,8 +948,8 @@ const AGENT = {
 /**
  * The vocabulary, for checking a model's proposal.
  *
- * Reuses the loader the panel already trusts — including the copy embedded in the .exe — so
- * the check is against the same 100,907 words the rest of the program uses, not a second list
+ * Reuses the loader the panel already trusts — including the vocabulary embedded in the .exe — so
+ * the check uses the same default list plus DastKhat supplement as the rest of the program, not a second list
  * that could disagree with it.
  */
 function lexiconWords() {

@@ -12,6 +12,12 @@ name: Build the Android app (APK)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the verified APK to the public GitHub Release"
+        type: boolean
+        required: true
+        default: false
   push:
     branches:
       - main
@@ -389,6 +395,7 @@ jobs:
       # the package name and the certificate fingerprint — so the person downloading it can check the
       # file instead of trusting the sentence.
       - name: Publish it as a release download
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

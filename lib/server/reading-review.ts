@@ -2,7 +2,7 @@
  * The base, telling the model where it went wrong.
  *
  * The model reads a sheet and produces words. Some of those words are not Persian words at all
- * — they are misreadings — and the 100,807-word vocabulary knows that without a second model
+ * — they are misreadings — and the 101,043-term default vocabulary knows that without a second model
  * call. What it cannot do is say what the word *should* have been: a shape index is not a
  * reader.
  *

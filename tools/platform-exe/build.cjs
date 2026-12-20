@@ -57,11 +57,17 @@ async function main() {
   // the TypeScript program, and `next build` then type-checks the copy too.
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-app-"));
   copyTree(standalone, staging);
+  require(path.join(ROOT, "scripts", "standalone-assets.cjs")).sanitizeStandaloneData(staging);
   // The vocabulary travels with the app: the review pass cannot check a reading without it.
-  const lexicon = path.join(ROOT, "data", "lexicon", "fa-words.txt");
-  if (fs.existsSync(lexicon)) {
-    fs.mkdirSync(path.join(staging, "data", "lexicon"), { recursive: true });
-    fs.copyFileSync(lexicon, path.join(staging, "data", "lexicon", "fa-words.txt"));
+  // Keep each source and its license beside the files it contributes.
+  const lexiconDir = path.join(ROOT, "data", "lexicon");
+  const lexiconFiles = ["fa-words.txt", "dastkhat-words.txt", "README-fa.md", "LICENSE-lilak.txt", "LICENSE-dastkhat.txt"];
+  const copiedLexiconFiles = lexiconFiles.filter((name) => fs.existsSync(path.join(lexiconDir, name)));
+  if (copiedLexiconFiles.includes("fa-words.txt")) {
+    const targetDir = path.join(staging, "data", "lexicon");
+    fs.mkdirSync(targetDir, { recursive: true });
+    for (const name of copiedLexiconFiles) fs.copyFileSync(path.join(lexiconDir, name), path.join(targetDir, name));
+    console.log(`  vocabulary: ${copiedLexiconFiles.filter((name) => name.endsWith(".txt") && !name.startsWith("LICENSE-")).join(" + ")}`);
   } else {
     console.log("  warning: no lexicon found — the reading review will report «unknown» for every word");
   }

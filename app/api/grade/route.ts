@@ -661,7 +661,7 @@ export async function POST(request: Request) {
     /*
      * The knowledge base, used for what it can actually support.
      *
-     * Step one is free: every word in the reading that the 100,807-word vocabulary does not
+     * Step one is free: every word in the reading that the 101,043-term default vocabulary does not
      * know is a misreading, a specialist term, or a name — and the list says which words to
      * look at without spending a token.
      *

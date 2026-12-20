@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 
 /**
  * What the base holds for one word: how many real writers wrote it, which pads, and whether
- * the word exists in the 100,907-word Persian list at all.
+ * the word exists in the default Persian lexicon at all.
  *
  * This is the "show me what it actually did" request. Every example names a real corpus pad;
  * nothing here is generated, and an unknown word is reported as unknown rather than guessed.

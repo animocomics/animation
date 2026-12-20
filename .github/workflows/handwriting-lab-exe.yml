@@ -15,6 +15,7 @@ on:
       - 'arena/**'
     paths:
       - 'tools/handwriting-lab/**'
+      - 'data/lexicon/**'
       - '.github/workflows/handwriting-lab-exe.yml'
 
 permissions:
@@ -91,10 +92,12 @@ jobs:
 
           curl -fsS -b jar.txt "http://127.0.0.1:4860/api/lexicon/lookup?word=%D8%B6%D9%85%D8%A7%D9%86" > lookup.json 2>&1 || report "lookup"
           grep -q '"verdict":"known"' lookup.json || report "lookup returned $(cat lookup.json)"
+          curl -fsS -b jar.txt -G --data-urlencode 'word=میتواند' http://127.0.0.1:4860/api/lexicon/lookup > dastkhat-lookup.json 2>&1 || report "DastKhat lookup"
+          grep -q '"verdict":"known"' dastkhat-lookup.json || report "DastKhat lookup returned $(cat dastkhat-lookup.json)"
 
           curl -fsS -b jar.txt http://127.0.0.1:4860/ > panel.html 2>&1 || report "panel"
           grep -q 'آزمایشگاه دستخط' panel.html || report "panel has no title"
-          echo "the .exe starts, logs in, stores a folder, and reads the vocabulary from inside itself"
+          echo "the .exe starts, logs in, stores a folder, and reads the base and DastKhat vocabulary from inside itself"
           cat lab.log
 
       - name: Keep the .exe as a build artefact
@@ -114,4 +117,4 @@ jobs:
         run: |
           set -euo pipefail
           gh release delete handwriting-lab --yes --cleanup-tag 2>/dev/null || true
-          gh release create handwriting-lab             tools/handwriting-lab/dist/handwriting-lab.exe             --title "Handwriting Lab"             --notes "Local Windows panel. Run the .exe, log in as knowledge / 123456789, choose a data folder. The vocabulary (100,807 Persian words) is inside the file. Built from ${{ github.sha }} on a Windows runner."
+          gh release create handwriting-lab             tools/handwriting-lab/dist/handwriting-lab.exe             --title "Handwriting Lab"             --notes "Local Windows panel. Run the .exe, log in as knowledge / 123456789, choose a data folder. The default 101,043-term Persian vocabulary (including the attributed DastKhat supplement) is inside the file. Built from ${{ github.sha }} on a Windows runner."

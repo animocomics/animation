@@ -301,7 +301,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           onChange({ answerKeyDraft: finished.answerKeyDraft });
           notify({
             title: "کلید مستقل ذخیره شد",
-            description: `کلید به‌تنهایی پذیرفته شد: ${faNumber(finished.answerKeyDraft.answers.length)} ردیف شماره‌دار نگه داشته شد. برای اتصال به صورت سؤال و گزینه‌ها، بعداً سؤال‌ها را وارد و فایل کلید را دوباره بخوانید.`,
+            description: `کلید به‌تنهایی پذیرفته شد: ${faNumber(finished.answerKeyDraft.answers.length)} ردیف شماره‌دار و ${faNumber(finished.answerKeyDraft.answers.reduce((sum, entry) => sum + (entry.rubric?.length ?? 0), 0))} معیارِ صریح نگه داشته شد. برای اتصال به سؤال‌ها، بعداً سؤال‌ها را وارد و فایل کلید را دوباره بخوانید.`,
             variant: "success",
           });
           return;
@@ -323,7 +323,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
               ? `${faNumber(readableCount)} سؤال خوانا شد؛ ${faNumber(blankCount)} جای خالی حفظ شد`
               : `${faNumber(readableCount)} سؤال خوانده شد`,
           description: keyOnly
-            ? "صورت، نمره و بارم تغییر نکرد؛ کلیدها را با پاسخ‌نامه مقایسه و تأیید کنید."
+            ? "صورت سؤال تغییر نکرد؛ پاسخ، نمرهٔ صریح و معیارهای بارمِ خوانده‌شده در پیش‌نویس نشستند. همه را با کلید اصلی مقایسه و تأیید کنید."
             : blankCount
               ? "شمارهٔ جای خالی در پیش‌نویس ثابت مانده است؛ آن را از روی برگه کامل کنید و سؤال‌های بعدی جابه‌جا نشده‌اند."
               : "شمار سؤال‌های برگه را با این عدد مقایسه کنید؛ اگر سؤالی جا افتاده، همان بخش را دوباره و واضح‌تر بخوانید.",
@@ -358,7 +358,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       onChange({ questions: payload.questions, questionsImported: true, questionImportWarnings: payload.warnings ?? [], questionsNeedReview: true });
       notify({
         title: keyOnly ? "کلید جدا روی سؤال‌ها نشست" : "پیش‌نویس سؤال‌ها ساخته شد",
-        description: keyOnly ? "صورت، نمره و بارم تغییر نکرد؛ کلیدها را با پاسخ‌نامه مقایسه و تأیید کنید." : "همهٔ صورت‌ها، کلیدها و نمره‌ها را با برگهٔ اصلی مقایسه و سپس تأیید کنید.",
+        description: keyOnly ? "صورت سؤال دست‌نخورده ماند؛ پاسخ، نمرهٔ صریح و معیارهای بارمِ خوانده‌شده در پیش‌نویس نشستند. همه را با کلید اصلی مقایسه و سپس تأیید کنید." : "همهٔ صورت‌ها، کلیدها و نمره‌ها را با برگهٔ اصلی مقایسه و سپس تأیید کنید.",
         variant: "success",
       });
     } catch (error) {
@@ -410,19 +410,20 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         </article>)}
       </div> : <p className="question-source-empty">می‌توانید فقط فایل کلید را وارد کنید؛ اگر سؤال‌ها هنوز آماده نیستند، ردیف‌های شماره‌دار کلید مستقل ذخیره می‌شوند و بعداً می‌توانید آن را با سؤال‌ها تطبیق دهید.</p>}
 
-      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ کلید شماره‌دار به‌تنهایی ذخیره می‌شود." : questionMapReady ? "سؤال‌ها و گزینه‌ها کامل‌اند؛ پاسخ‌های خوانا بر اساس شمارهٔ چاپ‌شده به همان سؤال وصل می‌شوند." : "یک یا چند ردیف سؤال یا گزینه ناقص است؛ کلید شماره‌دار مستقل ذخیره می‌شود و هیچ پاسخ حدسی به ردیف نامطمئن وصل نمی‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
+      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ پاسخ، نمرهٔ کل و معیارهای صریح کلید شماره‌دار به‌تنهایی ذخیره می‌شوند." : questionMapReady ? "سؤال‌ها و گزینه‌ها کامل‌اند؛ پاسخ‌ها، نمرهٔ کل و معیارهای صریح بر اساس شمارهٔ چاپ‌شده به همان سؤال وصل می‌شوند." : "یک یا چند ردیف سؤال یا گزینه ناقص است؛ پاسخ‌ها و معیارهای کلید مستقل ذخیره می‌شوند و هیچ پاسخ حدسی به ردیف نامطمئن وصل نمی‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
       {answerKeyDraft ? <section className="answer-key-draft" aria-label="کلید مستقل ذخیره‌شده">
         <div className="answer-key-draft-heading">
           <div><strong><KeyRound size={16} />کلید مستقل ذخیره شد</strong><span>{faNumber(answerKeyDraft.answers.length)} ردیف · {answerKeyDraft.sourceNames.join("، ") || "منبع کلید"}</span></div>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChange({ answerKeyDraft: undefined })}><Trash2 size={15} />پاک‌کردن</button>
         </div>
-        <p>این رونوشت بدون ساختن سؤال نگه داشته شده و هنوز به صورت سؤال یا گزینه‌ای وصل نیست. وقتی سؤال‌ها و گزینه‌ها آماده شدند، همین فایل کلید را با «فقط خواندن کلید» دوباره بخوانید تا اتصال بر اساس شماره و نوع سؤال بررسی شود.</p>
+          <p>این رونوشت بدون ساختن سؤال نگه داشته شده و هنوز به صورت سؤال یا گزینه‌ای وصل نیست. پاسخ‌ها، نمرهٔ کلِ صریح و معیارهای نمره‌دارِ دیده‌شده حفظ شده‌اند. وقتی سؤال‌ها و گزینه‌ها آماده شدند، همین فایل کلید را با «فقط خواندن کلید» دوباره بخوانید تا اتصال بر اساس شماره و نوع سؤال بررسی شود.</p>
         {answerKeyDraft.warnings.length ? <ul className="answer-key-draft-warnings">{answerKeyDraft.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul> : null}
         <div className="answer-key-draft-list">{answerKeyDraft.answers.map((entry, index) => <article className="answer-key-draft-row" key={`${entry.questionNumber}-${index}`}>
           <strong>سؤال {faNumber(entry.questionNumber)}</strong>
           <span>پاسخ: {entry.answer.trim() || (entry.selectedOptions.length ? `گزینهٔ ${entry.selectedOptions.map((item) => faNumber(item)).join("، ")}` : "پاسخ خوانا ثبت نشد")}</span>
           <small>{entry.maxScore === null ? "نمره در کلید درج نشده" : `نمره: ${faNumber(entry.maxScore)}`}</small>
           <small className={entry.complete && !entry.issues.length ? "answer-key-draft-complete" : "answer-key-draft-review"}>{entry.complete && !entry.issues.length ? "خوانا" : "نیازمند بررسی"}</small>
+          {entry.rubric?.length ? <div className="answer-key-draft-rubric"><strong>بارم تفصیلی:</strong><ul>{entry.rubric.map((criterion, criterionIndex) => <li key={`${criterionIndex}-${criterion.label}`}>{criterion.label}{criterion.description ? ` — ${criterion.description}` : ""} · {faNumber(criterion.points)} نمره</li>)}</ul></div> : null}
           {entry.issues.length ? <small className="answer-key-draft-issues">{entry.issues.join(" · ")}</small> : null}
         </article>)}</div>
       </section> : null}

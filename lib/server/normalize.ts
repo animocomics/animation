@@ -236,9 +236,25 @@ export function normalizeGradingResult(
       });
     }
 
+    const expectedCriterionIds = new Set(question.rubric.map((criterion) => criterion.id));
+    const rawCriterionIds = raw.criteria.map((criterion) => criterion.criterionId);
     const rawCriteria = new Map(raw.criteria.map((criterion) => [criterion.criterionId, criterion]));
+    const criteriaComplete = question.rubric.length > 0
+      && ((raw.criteria.length === question.rubric.length
+        && new Set(rawCriterionIds).size === rawCriterionIds.length
+        && rawCriterionIds.every((id) => expectedCriterionIds.has(id))
+        && question.rubric.every((criterion) => rawCriteria.has(criterion.id))
+      ) || (question.rubric.length === 1 && deterministic.score !== undefined));
     const criteria = question.rubric.map((criterion) => {
       const result = rawCriteria.get(criterion.id);
+      if (!result && question.rubric.length === 1 && deterministic.score !== undefined) {
+        return {
+          criterionId: criterion.id,
+          score: suppressModelScore ? 0 : round(clamp(deterministic.score, 0, criterion.points), 2),
+          maxScore: criterion.points,
+          note: "نمرهٔ این معیار از تطبیق قطعی پاسخ با کلید محاسبه شد.",
+        };
+      }
       if (!result) {
         localFlags.add("rubric_mismatch");
         return { criterionId: criterion.id, score: 0, maxScore: criterion.points, note: "مدل این معیار را گزارش نکرد؛ بررسی دستی لازم است." };
@@ -250,11 +266,12 @@ export function normalizeGradingResult(
         note: result.note,
       };
     });
-    if (question.rubric.length && raw.criteria.length < question.rubric.length) {
+    if (question.rubric.length && !criteriaComplete) {
+      localFlags.add("rubric_mismatch");
       addFlag({
         type: "rubric_mismatch",
         severity: "warning",
-        message: `گزارش معیارهای سؤال ${question.number} ناقص است.`,
+        message: `گزارش معیارهای سؤال ${question.number} ناقص، تکراری یا دارای شناسهٔ نامعتبر است؛ تا تکمیل ریزبارم نمره صادر نشد.`,
         questionId: question.id,
         page: raw.evidence.page ?? undefined,
       });
@@ -264,15 +281,25 @@ export function normalizeGradingResult(
       criteria[0].score = score;
     }
     const criteriaTotal = round(criteria.reduce((sum, criterion) => sum + criterion.score, 0), 2);
-    if (criteria.length > 0 && Math.abs(criteriaTotal - score) > 0.001) {
-      localFlags.add("rubric_mismatch");
-      addFlag({
-        type: "rubric_mismatch",
-        severity: "warning",
-        message: `جمع نمرهٔ معیارهای سؤال ${question.number} (${criteriaTotal}) با نمرهٔ سؤال (${score}) یکسان نیست؛ نمره تا بررسی معلم قطعی نیست.`,
-        questionId: question.id,
-        page: raw.evidence.page ?? undefined,
-      });
+    if (criteria.length > 0 && criteriaComplete && !suppressModelScore) {
+      const modelScore = score;
+      score = round(clamp(criteriaTotal, 0, question.maxScore), 2);
+      if (Math.abs(criteriaTotal - modelScore) > 0.001) {
+        localFlags.add("rubric_mismatch");
+        rationale = `${rationale} نمرهٔ سؤال از جمع معیارهای صریح محاسبه شد.`.trim();
+        addFlag({
+          type: "rubric_mismatch",
+          severity: "warning",
+          message: `نمرهٔ کل گزارش‌شده برای سؤال ${question.number} با جمع معیارها برابر نبود؛ جمع معیارها (${criteriaTotal}) به‌عنوان نمرهٔ کل موقت استفاده شد و سؤال باید بازبینی شود.`,
+          questionId: question.id,
+          page: raw.evidence.page ?? undefined,
+        });
+      }
+    } else if (question.rubric.length && !criteriaComplete && !suppressModelScore) {
+      // A total-only answer cannot substitute for criteria that were not scored. Keep the
+      // known criterion observations visible, but prevent an unsupported total from looking final.
+      score = 0;
+      rationale = `${rationale} گزارش معیارها کامل نبود؛ نمرهٔ کل موقت صفر شد تا معلم ریزبارم را بررسی کند.`.trim();
     }
 
     const attachedFlag = flags.some((flag) => flag.questionId === question.id && flag.severity !== "info");

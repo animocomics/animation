@@ -18,7 +18,7 @@
  *   mode D  line crops, 4× upscaled, sharpened — same pixels, more of them for the model
  *
  * And then two passes that cost nothing on the free tier:
- *   vocabulary check  every reading against data/lexicon/fa-words.txt (100,807 words)
+ *   vocabulary check  every reading against the app's default lexicon, including the DastKhat supplement
  *   free review       the free text model is shown the reading and the unknown words, and asked
  *                     which ones the teacher most likely wrote. It never sees an image, so it
  *                     cannot invent one — it only edits words that are already there.
@@ -637,15 +637,27 @@ async function languageOnly(file, referencePath) {
 /* ── vocabulary ───────────────────────────────────────────────────────────────────────────── */
 
 let lexicon;
+let lexiconSourceKey = "";
 function loadLexicon() {
-  if (lexicon) return lexicon;
-  const file = path.join(ROOT, "data/lexicon/fa-words.txt");
+  const configured = String(process.env.NOMREH_LEXICON || "").trim();
+  const files = configured
+    ? [configured]
+    : [path.join(ROOT, "data/lexicon/fa-words.txt"), path.join(ROOT, "data/lexicon/dastkhat-words.txt")];
+  const sourceKey = files.join("\0");
+  if (lexicon && sourceKey === lexiconSourceKey) return lexicon;
   const words = new Set();
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
-    const word = normalise(line.trim());
-    if (word) words.add(word);
+  for (const file of files) {
+    try {
+      for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+        const word = normalise(line.trim());
+        if (word) words.add(word);
+      }
+    } catch {
+      // A missing supplement is optional; a missing base list simply leaves fewer hints.
+    }
   }
   lexicon = words;
+  lexiconSourceKey = sourceKey;
   return lexicon;
 }
 
@@ -654,10 +666,14 @@ function normalise(value) {
   return String(value || "")
     .replace(/ي/g, "ی")
     .replace(/ك/g, "ک")
-    .replace(/[٠-٩]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])
+    .replace(/[٠-٩]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[digit.charCodeAt(0) - 0x0660])
     .replace(/[«»"'“”،؛.,:()\[\]]/g, "")
     .replace(/\u200c/g, "\u200c")
     .trim();
+}
+
+function isNumericToken(value) {
+  return /^[0-9۰-۹٠-٩]+(?:[.,٫٬/][0-9۰-۹٠-٩]+)*(?:%|٪)?$/u.test(String(value || ""));
 }
 
 function unknownWords(reading) {
@@ -666,7 +682,7 @@ function unknownWords(reading) {
   for (const raw of reading.split(/[\s\u200c]+/)) {
     const word = normalise(raw);
     if (!word || word.length < 2) continue;
-    if (/^[۰-۹]+$/.test(word)) continue;
+    if (isNumericToken(word)) continue;
     if (words.has(word)) continue;
     // A half-space (ZWNJ) is a spelling choice, not a misspelling: «می‌ماند», «سخن‌های»,
     // «خرده‌فرهنگ‌ها» are all correct words whose joined form is what a word list usually stores.
@@ -779,7 +795,7 @@ function plausibility(reading) {
   const words = tokens(reading);
   if (!words.length) return 0;
   const dictionary = loadLexicon();
-  const known = words.filter((word) => dictionary.has(word) || dictionary.has(word.replace(/\u200c/g, "")) || /^[۰-۹]+$/.test(word)).length;
+  const known = words.filter((word) => dictionary.has(word) || dictionary.has(word.replace(/\u200c/g, "")) || isNumericToken(word)).length;
   return Math.round((known / words.length) * 1000) / 10;
 }
 
@@ -1098,7 +1114,7 @@ function buildReport(results, started, visionFailure) {
     lines.push("> این گزارش فقط نیمهٔ زبانی کار را نشان می‌دهد؛ هیچ مدلی این عکس‌ها را ندیده است.");
     lines.push("");
   }
-  lines.push("> عدد «واژه‌های شناخته‌شده» درصد واژه‌هایی است که در واژه‌نامهٔ ۱۰۰٫۸۰۷ واژه‌ای فارسی هست. خوانشی که واژهٔ ساختگی زیاد دارد، خوانش نیست.");
+  lines.push("> «واژه‌های شناخته‌شده» سهم توکن‌هایی است که در واژگان پیش‌فرض ۱۰۱٬۰۴۳‌واژه‌ای (Lilak به‌علاوهٔ مکمل ۲۳۶‌واژه‌ای DastKhat) هستند یا عدد تشخیص داده می‌شوند. این فقط شاخص واژگانی است، نه CER/WER یا دقت OCR؛ افزودن واژه‌ها به‌تنهایی خوانش را بهتر نمی‌کند و خوانش را خودکار تأیید نمی‌کند.");
   lines.push("> عدد «توافق» درصد هم‌خوانی دو حالت مستقل است؛ جایی که حالت‌ها اختلاف دارند، آن واژه واقعاً خوانده نشده.");
   lines.push("");
   for (const page of results) {
@@ -1142,9 +1158,14 @@ function buildReport(results, started, visionFailure) {
   return lines.join("\n");
 }
 
-main().catch((error) => {
-  // The message alone was not enough to locate a crash: "Invalid array length" says nothing about
-  // which line threw it. The stack goes to stderr so the run's log tail names the file and line.
-  process.stderr.write(`\n${String(error.message || error)}\n${String(error.stack || "").split("\n").slice(1, 5).join("\n")}\n`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    // The message alone was not enough to locate a crash: "Invalid array length" says nothing about
+    // which line threw it. The stack goes to stderr so the run's log tail names the file and line.
+    process.stderr.write(`\n${String(error.message || error)}\n${String(error.stack || "").split("\n").slice(1, 5).join("\n")}\n`);
+    process.exit(1);
+  });
+}
+
+// Also expose the pure vocabulary helpers so they can be tested without starting a paid model run.
+module.exports = { isNumericToken, loadLexicon, plausibility, unknownWords };

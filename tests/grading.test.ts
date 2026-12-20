@@ -203,8 +203,20 @@ test("fractional criterion allocations remain explicit and inconsistent totals r
   assert.equal(result.questions[0].needsReview, false);
   raw.questions[0].score = 1;
   const mismatch = normalizeGradingResult(raw, fractionalRequest, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
-  assert.equal(mismatch.questions[0].needsReview, true);
-  assert.ok(mismatch.flags.some((flag) => flag.type === "rubric_mismatch" && flag.message.includes("جمع نمره")));
+  assert.equal(mismatch.questions[0].score, 0.5, "the verified criterion sum, not a conflicting aggregate, is the computed question score");
+  assert.equal(mismatch.questions[0].needsReview, true, "a contradictory model total still raises a review flag");
+  assert.ok(mismatch.flags.some((flag) => flag.type === "rubric_mismatch" && /با جمع معیارها برابر نبود/.test(flag.message)));
+});
+
+test("a total-only model answer cannot silently replace a missing criterion breakdown", () => {
+  const raw = rawModelResult();
+  raw.questions[1].score = 2.5;
+  raw.questions[1].criteria = [];
+  const result = normalizeGradingResult(raw, request, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+  assert.equal(result.questions[1].score, 0, "missing criterion scores are not guessed from the overall score");
+  assert.equal(result.questions[1].criteria[0].score, 0);
+  assert.equal(result.questions[1].needsReview, true);
+  assert.ok(result.flags.some((flag) => flag.type === "rubric_mismatch" && /تا تکمیل ریزبارم نمره صادر نشد/.test(flag.message)));
 });
 
 test("a missing model question never disappears silently", () => {

@@ -452,7 +452,7 @@ export function HandwritingKnowledge() {
         <div className="card-header">
           <div>
             <div className="card-title">یک واژه را ببین: چه کسانی و چطور نوشته‌اند</div>
-            <div className="card-subtitle">واژه در فهرست ۱۰۰٬۹۰۷ واژه‌ای بررسی می‌شود و نمونه‌های واقعی همان واژه می‌آید</div>
+            <div className="card-subtitle">واژه در فهرست پیش‌فرض ۱۰۱٬۰۴۳‌واژه‌ای، شامل مکمل DastKhat، بررسی می‌شود و نمونه‌های همان واژه می‌آید</div>
           </div>
           <Search size={18} />
         </div>
@@ -661,7 +661,7 @@ export function HandwritingKnowledge() {
           </>
         ) : null}
         <p className="kb-footnote">
-          هیچ پیشنهادی بی‌بررسی نوشته نمی‌شود: واژه باید یک واژه باشد، در واژگان ۱۰۰٬۸۰۷‌واژه‌ای
+          هیچ پیشنهادی بی‌بررسی نوشته نمی‌شود: واژه باید یک واژه باشد، در واژگان پیش‌فرض ۱۰۱٬۰۴۳‌واژه‌ای
           باشد و سطرش وجود داشته باشد. هر تغییر با واژهٔ قبلی در <span dir="ltr">agent-log.jsonl</span> ثبت می‌شود.
         </p>
       </section>

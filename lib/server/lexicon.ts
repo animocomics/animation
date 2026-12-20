@@ -20,7 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const cache = { words: new Set<string>(), loadedAt: 0, bytes: 0 };
+const cache = { words: new Set<string>(), loadedAt: 0, bytes: 0, sourceKey: "" };
 
 /** Where the word list lives; a deployment may point elsewhere. */
 export function lexiconPath(): string {
@@ -30,27 +30,46 @@ export function lexiconPath(): string {
 }
 
 /**
- * The list is 1.6 MB and is read once per process. Kept deliberately simple: a teacher
- * waiting for a sheet should never pay for a second read.
+ * Default installations include a small, separately licensed vocabulary supplement made
+ * from the DastKhat Persian handwriting corpus. An explicit NOMREH_LEXICON remains a full
+ * replacement, so deployments that supply their own word list do not inherit extra terms.
+ */
+function lexiconPaths(): string[] {
+  if (String(process.env.NOMREH_LEXICON || "").trim()) return [lexiconPath()];
+  return [lexiconPath(), path.join(path.dirname(lexiconPath()), "dastkhat-words.txt")];
+}
+
+/**
+ * The list is about 1.6 MB and is read once per process. Kept deliberately simple: a teacher
+ * waiting for a sheet should never pay for a second read. The default list and its small
+ * DastKhat supplement are merged in memory; a configured custom list still replaces both.
  */
 export function loadLexicon(): { words: Set<string>; bytes: number } {
-  if (cache.words.size > 0) return { words: cache.words, bytes: cache.bytes };
-  try {
-    const stat = fs.statSync(lexiconPath());
-    const text = fs.readFileSync(lexiconPath(), "utf8");
-    const words = new Set<string>();
-    for (const line of text.split("\n")) {
-      const word = line.trim();
-      if (word) words.add(normaliseWord(word));
-    }
-    cache.words = words;
-    cache.bytes = stat.size;
-    cache.loadedAt = Date.now();
-    return { words, bytes: cache.bytes };
-  } catch {
-    // No list is a smaller hint, not a failure: the read must still happen.
-    return { words: new Set<string>(), bytes: 0 };
+  const sources = lexiconPaths();
+  const sourceKey = sources.join("\0");
+  if (cache.sourceKey === sourceKey && (cache.words.size > 0 || cache.bytes > 0)) {
+    return { words: cache.words, bytes: cache.bytes };
   }
+  const words = new Set<string>();
+  let bytes = 0;
+  for (const file of sources) {
+    try {
+      const stat = fs.statSync(file);
+      const text = fs.readFileSync(file, "utf8");
+      bytes += stat.size;
+      for (const line of text.split("\n")) {
+        const word = line.trim();
+        if (word) words.add(normaliseWord(word));
+      }
+    } catch {
+      // A missing supplement or list is a smaller hint, not a failure: the read must still happen.
+    }
+  }
+  cache.words = words;
+  cache.bytes = bytes;
+  cache.loadedAt = Date.now();
+  cache.sourceKey = sourceKey;
+  return { words, bytes };
 }
 
 /** Persian writers interchange these two letters, so a word list must too. */
@@ -105,7 +124,7 @@ export function rankCandidates(candidates: string[], subjectTerms: string[] = []
 /**
  * The part of the vocabulary worth putting in front of the model for one sheet.
  *
- * Sending 100,907 words would cost more than the sheet. What helps is the *subject's* own
+ * Sending the full 100,000+ term vocabulary would cost more than the sheet. What helps is the *subject's* own
  * words (the glossary) plus the words whose shapes are commonly confused with each other —
  * a few hundred, which is what the reader can actually hold in mind at once.
  */

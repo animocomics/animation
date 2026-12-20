@@ -124,6 +124,8 @@ export interface AnswerKeyDraftEntry {
   selectedOptions: number[];
   /** Null means the source did not visibly print a score for this row. */
   maxScore: number | null;
+  /** Explicit per-part scores from the key; optional so old saved drafts remain readable. */
+  rubric?: Array<{ label: string; description: string; points: number }>;
   complete: boolean;
   issues: string[];
 }

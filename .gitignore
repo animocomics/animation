@@ -10,6 +10,13 @@ out/
 coverage/
 *.tsbuildinfo
 data/
+# Ship the attributed DastKhat word-only supplement and its license; keep host datasets ignored.
+!data/
+data/*
+!data/lexicon/
+data/lexicon/*
+!data/lexicon/dastkhat-words.txt
+!data/lexicon/LICENSE-dastkhat.txt
 *.db
 *.db-shm
 *.db-wal

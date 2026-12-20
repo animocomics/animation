@@ -325,6 +325,28 @@ test("the glibc report scans shared libraries, not only .node modules", () => {
   }
 });
 
+test("the standalone payload keeps only the licensed lexicon, never local data", () => {
+  const { sanitizeStandaloneData } = require(path.join(root, "scripts", "standalone-assets.cjs"));
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "nomreh-standalone-data-"));
+  const standalone = path.join(sandbox, "standalone");
+  const sourceLexicon = path.join(sandbox, "source-lexicon");
+  const expected = ["fa-words.txt", "dastkhat-words.txt", "README-fa.md", "LICENSE-lilak.txt", "LICENSE-dastkhat.txt"].sort();
+  try {
+    fs.mkdirSync(path.join(standalone, "data", "lexicon"), { recursive: true });
+    fs.mkdirSync(sourceLexicon, { recursive: true });
+    fs.writeFileSync(path.join(standalone, "data", "nomreh.db"), "private database");
+    fs.writeFileSync(path.join(standalone, "data", "outbound-window.json"), "private runtime state");
+    fs.writeFileSync(path.join(standalone, "data", "lexicon", "untracked-custom.txt"), "private custom list");
+    for (const name of expected) fs.writeFileSync(path.join(sourceLexicon, name), name);
+
+    sanitizeStandaloneData(standalone, sourceLexicon);
+    assert.deepEqual(fs.readdirSync(path.join(standalone, "data")), ["lexicon"]);
+    assert.deepEqual(fs.readdirSync(path.join(standalone, "data", "lexicon")).sort(), expected);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
 test("a deployment whose source is newer than its build says so", () => {
   /*
    * Git deployment copies files and runs no build, so a commit that changes `lib/` without a new
