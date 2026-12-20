@@ -35,7 +35,7 @@ Workflow دریافت بالا همچنان فقط داده را به‌صورت
 
 ## آموزش baseline دست‌خط DastKhat
 
-Workflow جداگانهٔ [`train-persian-ocr.yml`](../../.github/workflows/train-persian-ocr.yml) دادهٔ کامل DastKhat را روی runner می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. اجرای فعلی با درخواست یک‌بارهٔ `tools/ocr/train-request.json` تنظیم شده است: تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲. پس از موفقیت، workflow فایل درخواست را حذف می‌کند و وزن‌ها، واژگان، گزارش metrics و انتساب را فقط روی همین شاخه commit می‌کند؛ یک artifact پشتیبان ۳۰روزه هم می‌سازد.
+Job آموزش در workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) با افزودن درخواست یک‌بارهٔ `tools/ocr/train-request.json` به push فعال می‌شود؛ دادهٔ کامل DastKhat را روی runner می‌گیرد و یک مدل CNN+BiLSTM+CTC کوچک را از صفر آموزش می‌دهد. اجرای فعلی با درخواست یک‌بارهٔ `tools/ocr/train-request.json` تنظیم شده است: تمام نمونه‌ها، ۲۰ epoch، batch size برابر ۸ و seed برابر ۴۲. پس از موفقیت، workflow فایل درخواست را حذف می‌کند و وزن‌ها، واژگان، گزارش metrics و انتساب را فقط روی همین شاخه commit می‌کند؛ یک artifact پشتیبان ۳۰روزه هم می‌سازد.
 
 - split validation به‌صورت قطعی و **کاملاً جداشده بر اساس `participant_id`** ساخته می‌شود؛ یک نویسنده هرگز هم در train و هم validation نمی‌آید.
 - گزارش `models/ocr/dastkhat/training-metrics.json` شامل CER/WER روی نویسنده‌های نگه‌داشته‌شده، شمار نمونه‌ها/نویسنده‌ها، revision و تنظیمات است. این یک baseline داخلی است، نه benchmark رسمی.
