@@ -116,6 +116,7 @@ jobs:
       # foreign binaries it removed and the checks that passed — because a claim in a release
       # description is worth exactly as much as the log behind it, and the log is not always
       # reachable. Anyone can compare these lines with the file they downloaded.
+      # The artifact is uploaded for every successful build; this step alone creates a public download.
       - name: Publish it as a release download
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_release) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-platform-release]')) }}
         shell: bash
