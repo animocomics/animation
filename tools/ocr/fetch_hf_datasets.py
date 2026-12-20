@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Fetch small, auditable image/text slices of the Persian OCR datasets from Hugging Face.
+
+The script streams rows instead of cloning a dataset repository wholesale. It preserves the
+upstream split names and writes a JSONL manifest plus lossless PNG copies under a temporary output
+folder. It never commits dataset content into the source repository.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+from typing import Any, Iterable
+
+DATASETS = {
+    "dastkhat": "MrFarahmand/DastKhat",
+    "printed": "Reza2kn/persian-ocr-double-benchmark",
+}
+IMAGE_COLUMNS = ("image", "img", "picture", "image_path", "image_file", "path", "file")
+TEXT_COLUMNS = ("text", "label", "transcription", "transcript", "ground_truth", "reference", "target", "sentence")
+ID_COLUMNS = ("sample_id", "example_id", "id", "uid")
+WRITER_COLUMNS = ("participant_id", "writer_id", "writer", "author_id")
+MAX_IMAGE_PIXELS = 100_000_000
+
+
+def choose_column(columns: Iterable[str], candidates: Iterable[str]) -> str | None:
+    """Choose a known column name case-insensitively, preferring the candidate order."""
+    lookup = {str(column).casefold(): str(column) for column in columns}
+    return next((lookup[name.casefold()] for name in candidates if name.casefold() in lookup), None)
+
+
+def safe_component(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(value)).strip(".-_")
+    return cleaned[:100] or "unknown"
+
+
+def value_as_text(value: Any) -> str:
+    if value is None:
+        raise ValueError("the selected transcription field is null")
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return "\n".join(value_as_text(part) for part in value)
+    if isinstance(value, dict):
+        for key in TEXT_COLUMNS:
+            if key in value:
+                return value_as_text(value[key])
+    return str(value)
+
+
+def _image_from_value(value: Any, repo_id: str, token: str | None):
+    """Decode a HF Image value or retrieve a relative image file from that dataset repo."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    if isinstance(value, Image.Image):
+        return value.copy()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return Image.open(BytesIO(bytes(value)))
+
+    if isinstance(value, dict):
+        encoded = value.get("bytes")
+        if encoded:
+            return Image.open(BytesIO(encoded))
+        value = value.get("path")
+
+    if isinstance(value, (str, os.PathLike)):
+        raw_path = str(value)
+        if raw_path.startswith(("http://", "https://")):
+            raise ValueError("remote image URLs are not fetched; provide an HF Image/path column")
+
+        local = Path(raw_path)
+        if local.is_absolute():
+            resolved_local = local.resolve()
+            cache_roots = [
+                Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")).resolve(),
+                Path(os.environ.get("HF_DATASETS_CACHE", Path.home() / ".cache" / "huggingface" / "datasets")).resolve(),
+            ]
+            if not any(resolved_local == root or root in resolved_local.parents for root in cache_roots):
+                raise ValueError("absolute image paths outside the Hugging Face cache are refused")
+            if not resolved_local.is_file():
+                raise ValueError(f"image path does not exist in the Hugging Face cache: {raw_path!r}")
+            return Image.open(resolved_local)
+
+        relative = PurePosixPath(raw_path.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            raise ValueError(f"unsafe or invalid image path in dataset row: {raw_path!r}")
+        from huggingface_hub import hf_hub_download
+
+        resolved = hf_hub_download(
+            repo_id=repo_id,
+            filename=relative.as_posix(),
+            repo_type="dataset",
+            token=token or None,
+        )
+        return Image.open(resolved)
+
+    raise ValueError(f"unsupported image value type: {type(value).__name__}")
+
+
+def save_image(value: Any, destination: Path, repo_id: str, token: str | None) -> tuple[int, int, int, str]:
+    from PIL import Image, ImageOps
+
+    source_image = _image_from_value(value, repo_id, token)
+    oriented = None
+    rgb = None
+    try:
+        oriented = ImageOps.exif_transpose(source_image)
+        width, height = oriented.size
+        if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"image dimensions are invalid or exceed {MAX_IMAGE_PIXELS:,} pixels: {width}x{height}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        rgb = oriented.convert("RGB")
+        rgb.save(destination, format="PNG", optimize=False)
+    finally:
+        if rgb is not None and rgb is not oriented:
+            rgb.close()
+        if oriented is not None and oriented is not source_image:
+            oriented.close()
+        source_image.close()
+    with destination.open("rb") as image_file:
+        digest = hashlib.file_digest(image_file, "sha256").hexdigest()
+    return width, height, destination.stat().st_size, digest
+
+
+def _feature_summary(features: Any) -> dict[str, str]:
+    if not features:
+        return {}
+    try:
+        return {str(name): str(feature) for name, feature in features.items()}
+    except AttributeError:
+        return {}
+
+
+def _read_license(repo_id: str, token: str | None) -> tuple[str | None, str | None]:
+    """Best-effort dataset-card metadata; never blocks a public data inspection."""
+    try:
+        from huggingface_hub import HfApi
+
+        info = HfApi().dataset_info(repo_id, token=token or None)
+        card = getattr(info, "cardData", None) or {}
+        if hasattr(card, "to_dict"):
+            card = card.to_dict()
+        if not isinstance(card, dict):
+            return None, getattr(info, "sha", None)
+        return card.get("license") or card.get("license_name"), getattr(info, "sha", None)
+    except Exception as error:  # noqa: BLE001 - card metadata is advisory, dataset loading is authoritative.
+        print(f"warning: could not read dataset card metadata for {repo_id}: {type(error).__name__}", file=sys.stderr)
+        return None, None
+
+
+def _iter_splits(loaded: Any) -> list[tuple[str, Any]]:
+    if hasattr(loaded, "items"):
+        items = list(loaded.items())
+        if items:
+            return [(str(name), dataset) for name, dataset in items]
+    return [("default", loaded)]
+
+
+def fetch_dataset(
+    key: str,
+    repo_id: str,
+    output_dir: Path,
+    token: str | None,
+    max_samples_per_split: int,
+    max_total_bytes: int,
+    already_written_bytes: int,
+) -> tuple[dict[str, Any], int]:
+    from datasets import load_dataset
+
+    license_name, revision = _read_license(repo_id, token)
+    print(f"\n[{key}] loading {repo_id} (streaming; license={license_name or 'unspecified'})")
+    loaded = load_dataset(repo_id, streaming=True, token=token or None)
+    reports: list[dict[str, Any]] = []
+    total_written = already_written_bytes
+
+    for split_name, stream in _iter_splits(loaded):
+        columns = list(getattr(stream, "column_names", []) or [])
+        features = _feature_summary(getattr(stream, "features", None))
+        image_column = choose_column(columns, IMAGE_COLUMNS)
+        text_column = choose_column(columns, TEXT_COLUMNS)
+        split_slug = safe_component(split_name)
+        split_root = output_dir / "datasets" / key / split_slug
+        manifest_path = split_root / "manifest.jsonl"
+        report: dict[str, Any] = {
+            "split": split_name,
+            "columns": columns,
+            "features": features,
+            "image_column": image_column,
+            "text_column": text_column,
+            "rows_written": 0,
+            "images_bytes": 0,
+            "manifest": manifest_path.relative_to(output_dir).as_posix(),
+        }
+        print(f"[{key}/{split_name}] columns={columns}; image={image_column}; text={text_column}")
+        if image_column is None or text_column is None:
+            reports.append(report)
+            raise RuntimeError(
+                f"{repo_id}/{split_name} does not expose a recognized image/text pair. "
+                f"Columns: {columns}. Features: {features}"
+            )
+
+        id_column = choose_column(columns, ID_COLUMNS)
+        writer_column = choose_column(columns, WRITER_COLUMNS)
+        split_root.mkdir(parents=True, exist_ok=True)
+        row_count = 0
+        with manifest_path.open("w", encoding="utf-8", newline="\n") as manifest:
+            for row_index, row in enumerate(stream):
+                if max_samples_per_split and row_count >= max_samples_per_split:
+                    break
+                text = value_as_text(row.get(text_column))
+                image_rel = Path("datasets") / key / split_slug / "images" / f"{row_count:06d}.png"
+                image_path = output_dir / image_rel
+                width, height, byte_size, digest = save_image(row.get(image_column), image_path, repo_id, token)
+                total_written += byte_size
+                if max_total_bytes and total_written > max_total_bytes:
+                    image_path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"prepared image data exceeded the {max_total_bytes / (1024**3):.2f} GiB safety budget; "
+                        "rerun with fewer rows or raise --max-total-gib"
+                    )
+                record = {
+                    "dataset": repo_id,
+                    "source_revision": revision,
+                    "split": split_name,
+                    "row_index": row_index,
+                    "sample_id": str(row.get(id_column)) if id_column and row.get(id_column) is not None else None,
+                    "writer_id": str(row.get(writer_column)) if writer_column and row.get(writer_column) is not None else None,
+                    "image": image_rel.as_posix(),
+                    "width": width,
+                    "height": height,
+                    "sha256": digest,
+                    "text": text,
+                }
+                manifest.write(json.dumps(record, ensure_ascii=False) + "\n")
+                row_count += 1
+                report["images_bytes"] += byte_size
+        report["rows_written"] = row_count
+        reports.append(report)
+        print(f"[{key}/{split_name}] prepared {row_count} rows ({report['images_bytes'] / (1024**2):.1f} MiB)")
+
+    dataset_report = {
+        "key": key,
+        "repo_id": repo_id,
+        "source_revision": revision,
+        "license": license_name,
+        "streaming": True,
+        "splits": reports,
+    }
+    return dataset_report, total_written - already_written_bytes
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", choices=("dastkhat", "printed", "both"), default="both")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--max-samples-per-split", type=int, default=64, help="0 means all rows")
+    parser.add_argument("--max-total-gib", type=float, default=2.0, help="safety cap for prepared PNGs; 0 disables it")
+    args = parser.parse_args()
+    if args.max_samples_per_split < 0:
+        parser.error("--max-samples-per-split must be 0 (all) or a positive integer")
+    if args.max_total_gib < 0:
+        parser.error("--max-total-gib must be 0 (unlimited) or a positive number")
+    return args
+
+
+def main() -> int:
+    args = parse_args()
+    token = os.environ.get("HF_TOKEN", "").strip() or None
+    selected = list(DATASETS) if args.dataset == "both" else [args.dataset]
+    output_dir = args.output.resolve()
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise RuntimeError(f"output directory must be empty to avoid mixing datasets: {output_dir}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    max_total_bytes = int(args.max_total_gib * (1024**3)) if args.max_total_gib else 0
+    total_written = 0
+    dataset_reports: list[dict[str, Any]] = []
+    for key in selected:
+        report, written = fetch_dataset(
+            key=key,
+            repo_id=DATASETS[key],
+            output_dir=output_dir,
+            token=token,
+            max_samples_per_split=args.max_samples_per_split,
+            max_total_bytes=max_total_bytes,
+            already_written_bytes=total_written,
+        )
+        total_written += written
+        dataset_reports.append(report)
+
+    summary = {
+        "source": "Hugging Face datasets API",
+        "selection": args.dataset,
+        "max_samples_per_split": args.max_samples_per_split,
+        "total_image_bytes": total_written,
+        "datasets": dataset_reports,
+    }
+    (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    markdown = [
+        "# Persian OCR data fetched from Hugging Face",
+        "",
+        f"Selection: `{args.dataset}`; max rows per upstream split: `{args.max_samples_per_split or 'all'}`.",
+        "",
+        "The original upstream split names are preserved. This output is a temporary prepared-data artifact, not a model and not an OCR accuracy result.",
+        "",
+        "| Dataset | Split | Rows prepared | Image column | Text column | License |",
+        "| --- | --- | ---: | --- | --- | --- |",
+    ]
+    for dataset_report in dataset_reports:
+        for split in dataset_report["splits"]:
+            markdown.append(
+                f"| `{dataset_report['repo_id']}` | `{split['split']}` | {split['rows_written']} | "
+                f"`{split['image_column']}` | `{split['text_column']}` | `{dataset_report['license'] or 'unspecified'}` |"
+            )
+    markdown.extend(["", f"Prepared PNG bytes: {total_written:,}.", ""])
+    (output_dir / "summary.md").write_text("\n".join(markdown), encoding="utf-8")
+    print(f"\nPrepared output: {output_dir} ({total_written / (1024**2):.1f} MiB of PNGs)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

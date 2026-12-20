@@ -1,0 +1,98 @@
+name: Fetch Persian OCR datasets from Hugging Face
+
+"on":
+  # Full data downloads are manual. Pushes that only change this workflow/tool use the capped 64-row preflight defaults.
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: Which public dataset(s) to fetch
+        required: true
+        type: choice
+        options:
+          - both
+          - dastkhat
+          - printed
+        default: both
+      max_samples_per_split:
+        description: Maximum rows per upstream split; set to 0 for all rows
+        required: true
+        type: string
+        default: "64"
+      max_total_gib:
+        description: Safety cap for prepared images; set to 0 for unlimited
+        required: true
+        type: string
+        default: "2"
+      include_images:
+        description: Upload the prepared image/label sample as a short-lived artifact (repository readers may access it)
+        required: true
+        type: boolean
+        default: false
+  push:
+    branches:
+      - arena/dfdcef22-animation
+    paths:
+      - .github/workflows/fetch-hf-ocr-data.yml
+      - tools/ocr/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fetch-hf-ocr-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      OUTPUT_DIR: ${{ runner.temp }}/persian-ocr-hf-data
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_DATASET_SELECTION: ${{ github.event.inputs.dataset || 'both' }}
+      HF_MAX_SAMPLES: ${{ github.event.inputs.max_samples_per_split || '64' }}
+      HF_MAX_TOTAL_GIB: ${{ github.event.inputs.max_total_gib || '2' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tools/ocr/requirements-hf.txt
+
+      - name: Install lightweight Hugging Face dataset tooling
+        run: python -m pip install --disable-pip-version-check -r tools/ocr/requirements-hf.txt
+
+      - name: Stream paired images and labels from Hugging Face
+        run: >-
+          python tools/ocr/fetch_hf_datasets.py
+          --dataset "$HF_DATASET_SELECTION"
+          --max-samples-per-split "$HF_MAX_SAMPLES"
+          --max-total-gib "$HF_MAX_TOTAL_GIB"
+          --output "$OUTPUT_DIR"
+
+      - name: Add the split/schema report to the run summary
+        run: cat "$OUTPUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the dataset metadata report
+        uses: actions/upload-artifact@v4
+        with:
+          name: persian-ocr-hf-report-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/persian-ocr-hf-data/summary.json
+            ${{ runner.temp }}/persian-ocr-hf-data/summary.md
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload prepared images and labels only when explicitly requested
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.include_images == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: persian-ocr-hf-data-${{ github.run_id }}
+          path: ${{ runner.temp }}/persian-ocr-hf-data/datasets/
+          if-no-files-found: error
+          retention-days: 1
