@@ -28,7 +28,7 @@ name: Train experimental mixed Persian OCR
       - arena/dfdcef22-animation
     paths:
       - .github/workflows/train-mixed-persian-ocr.yml
-      - tools/ocr/mixed-training-request.json
+      - tools/ocr/**
 
 permissions:
   contents: read
