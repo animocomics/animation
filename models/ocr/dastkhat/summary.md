@@ -12,6 +12,12 @@
 
 DastKhat by AmirReza Farahmand, https://github.com/AmirRezaFarahmand/DastKhat; Hugging Face dataset card declares CC BY 4.0.
 
-## External benchmark evaluation
+## External benchmark evaluation (evaluation only)
 
-Skipped: the prior fetch failed and the benchmark license and source-split roles remain unconfirmed. No benchmark evaluation was performed, and the model was trained only on DastKhat.
+- Dataset card license: `unspecified`. Images were fetched to temporary runner storage only; no benchmark images or labels were uploaded or committed.
+- The upstream `handwriting` and `printed` labels are source groups, not documented train/validation/test roles. This dataset was not used for model fitting, vocabulary fitting, or checkpoint selection.
+- `handwriting`: 6,669 rows; CER **94.79%**; WER **99.99%**.
+- `printed`: 6,669 rows; CER **76.17%**; WER **126.31%**.
+
+These descriptive external metrics are not a production accuracy claim.
+

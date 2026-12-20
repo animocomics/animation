@@ -1,10 +1,28 @@
 {
+  "status": "complete",
+  "model": "PersianCRNN-CNN-BiLSTM-CTC-v1",
   "dataset": "Reza2kn/persian-ocr-double-benchmark",
-  "status": "skipped",
-  "reason": "license_and_source_split_roles_unconfirmed",
-  "fetch_step": "failure",
-  "evaluation_step": "skipped",
+  "license_reported_by_dataset_card": "unspecified",
+  "role": "evaluation-only; never used for optimization, vocabulary fitting, or checkpoint selection",
+  "source_split_note": "The upstream split labels `handwriting` and `printed` describe source groups; no official train/validation/test roles or participant IDs were supplied.",
   "training_used": false,
   "images_uploaded_or_committed": false,
-  "note": "The earlier DastKhat training run attempted a benchmark fetch, which failed, so evaluation did not run. Evaluation remains withheld because the benchmark license and source-split roles are unconfirmed; only DastKhat was used for training."
+  "fetched_rows": 13338,
+  "split_metrics": {
+    "handwriting": {
+      "labeled_rows": 6669,
+      "unknown_character_occurrences": 56099,
+      "ctc_loss": 5.064642,
+      "character_error_rate": 0.947936,
+      "word_error_rate": 0.999853
+    },
+    "printed": {
+      "labeled_rows": 6669,
+      "unknown_character_occurrences": 5985,
+      "ctc_loss": 4.310782,
+      "character_error_rate": 0.761657,
+      "word_error_rate": 1.263116
+    }
+  },
+  "metric_note": "Greedy CTC decode on labeled benchmark rows. Treat as a descriptive, external evaluation only; source roles and license are not declared, and these figures are not a production accuracy claim."
 }
