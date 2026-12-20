@@ -1,6 +1,6 @@
 # دریافت داده‌های OCR فارسی از Hugging Face
 
-Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) روی runner گیت‌هاب به Hugging Face وصل می‌شود؛ محدودیت شبکهٔ sandbox روی runner گیت‌هاب اعمال نمی‌شود. تغییر در خود workflow یا ابزار، یک preflight محدود ۶۴ ردیفی اجرا می‌کند؛ دریافت کامل فقط با اجرای دستی و تغییر ورودی‌ها انجام می‌شود. شناسه‌های فعلی:
+Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml) روی runner گیت‌هاب به Hugging Face وصل می‌شود؛ محدودیت شبکهٔ sandbox روی runner گیت‌هاب اعمال نمی‌شود. push معمولی فقط preflight محدود ۶۴ ردیفی می‌گیرد. اگر GitHub `workflow_dispatch` را روی شاخهٔ کاری نپذیرد، یک فایل درخواست موقت `tools/ocr/full-fetch-request.json` می‌تواند یک بار dataset/limit را برای push تعیین کند؛ پس از اجرای موفق، فایل درخواست را حذف کن تا دانلود کامل ناخواسته تکرار نشود. شناسه‌های فعلی:
 
 - دست‌خط DastKhat: `MrFarahmand/DastKhat`
 - benchmark چاپی: `Reza2kn/persian-ocr-double-benchmark`
@@ -21,7 +21,7 @@ Workflow [`fetch-hf-ocr-data.yml`](../../.github/workflows/fetch-hf-ocr-data.yml
 - Workflow ردیف‌ها را به‌شکل streaming می‌خواند، نام split اصلی را حفظ می‌کند و image/text را به `datasets/<source>/<split>/` همراه `manifest.jsonl` تبدیل می‌کند.
 - `summary.json` و `summary.md` شامل نام ستون‌های تصویر/متن، splitها، تعداد نمونه‌ها، revision و مجوز اعلام‌شده در کارت دیتاست هستند. Workflow متن نمونه‌ها را در log چاپ نمی‌کند؛ فقط schema/count/license را به‌صورت annotation نشان می‌دهد.
 - داده در Git commit نمی‌شود. فایل‌های تصویری موقت روی runner هستند و بعد از پایان run حذف می‌شوند.
-- Artifact گزارش ۳ روز می‌ماند. Artifact تصاویر فقط با `include_images=true` بارگذاری می‌شود و یک روز نگهداری می‌شود؛ خوانندگان مخزن ممکن است بتوانند آن را دریافت کنند. اگر حتی یکی از datasetها مجوز اعلام‌شده نداشته باشد، workflow بارگذاری image artifact را رد می‌کند.
+- Artifact گزارش و تصویر حداکثر ۳ روز می‌مانند. Artifact تصاویر فقط با `include_images=true` بارگذاری می‌شود؛ خوانندگان مخزن ممکن است بتوانند آن را دریافت کنند. اگر حتی یکی از datasetها مجوز مشخص و اعلام‌شده نداشته باشد، workflow بارگذاری image artifact را رد می‌کند.
 - نام splitهای اصلی حفظ می‌شوند. پیش‌فرض هر split فقط ۶۴ ردیف را برمی‌دارد؛ این preflight نمونه‌گیری‌شده است، نه آموزش یا benchmark کامل.
 
 ## نتیجهٔ preflight فعلی

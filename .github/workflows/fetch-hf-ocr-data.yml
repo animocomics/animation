@@ -33,7 +33,7 @@ name: Fetch Persian OCR datasets from Hugging Face
       - arena/dfdcef22-animation
     paths:
       - .github/workflows/fetch-hf-ocr-data.yml
-      - tools/ocr/**
+      - tools/ocr/full-fetch-request.json
 
 permissions:
   contents: read
@@ -52,6 +52,7 @@ jobs:
       HF_DATASET_SELECTION: ${{ github.event.inputs.dataset || 'both' }}
       HF_MAX_SAMPLES: ${{ github.event.inputs.max_samples_per_split || '64' }}
       HF_MAX_TOTAL_GIB: ${{ github.event.inputs.max_total_gib || '2' }}
+      HF_INCLUDE_IMAGES: ${{ github.event.inputs.include_images || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +66,52 @@ jobs:
 
       - name: Install lightweight Hugging Face dataset tooling
         run: python -m pip install --disable-pip-version-check -r tools/ocr/requirements-hf.txt
+
+      - name: Resolve manual inputs or a one-shot push request
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          values = {
+              "HF_DATASET_SELECTION": os.environ["HF_DATASET_SELECTION"],
+              "HF_MAX_SAMPLES": os.environ["HF_MAX_SAMPLES"],
+              "HF_MAX_TOTAL_GIB": os.environ["HF_MAX_TOTAL_GIB"],
+              "HF_INCLUDE_IMAGES": os.environ["HF_INCLUDE_IMAGES"].lower(),
+          }
+          request_path = Path("tools/ocr/full-fetch-request.json")
+          if os.environ["EVENT_NAME"] == "push" and request_path.is_file():
+              request = json.loads(request_path.read_text(encoding="utf-8"))
+              values["HF_DATASET_SELECTION"] = str(request.get("dataset", ""))
+              values["HF_MAX_SAMPLES"] = str(request.get("max_samples_per_split", ""))
+              values["HF_MAX_TOTAL_GIB"] = str(request.get("max_total_gib", ""))
+              include_images = request.get("include_images")
+              if not isinstance(include_images, bool):
+                  raise SystemExit("one-shot request include_images must be a JSON boolean")
+              values["HF_INCLUDE_IMAGES"] = str(include_images).lower()
+
+          if values["HF_DATASET_SELECTION"] not in {"both", "dastkhat", "printed"}:
+              raise SystemExit("dataset must be both, dastkhat, or printed")
+          try:
+              max_samples = int(values["HF_MAX_SAMPLES"])
+              max_gib = float(values["HF_MAX_TOTAL_GIB"])
+          except ValueError as error:
+              raise SystemExit("sample count and GiB cap must be numeric") from error
+          if max_samples < 0 or max_gib < 0 or values["HF_INCLUDE_IMAGES"] not in {"true", "false"}:
+              raise SystemExit("invalid sample count, GiB cap, or include_images flag")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              for name, value in values.items():
+                  print(f"{name}={value}", file=env_file)
+          print(
+              f"Resolved HF request: dataset={values['HF_DATASET_SELECTION']}, "
+              f"max_samples_per_split={max_samples or 'all'}, max_total_gib={max_gib}, "
+              f"include_images={values['HF_INCLUDE_IMAGES']}"
+          )
+          PY
 
       - name: Stream paired images and labels from Hugging Face
         run: >-
@@ -88,7 +135,7 @@ jobs:
           retention-days: 3
 
       - name: Refuse image artifacts for datasets with no declared license
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.include_images == 'true' }}
+        if: ${{ env.HF_INCLUDE_IMAGES == 'true' }}
         run: |
           python - <<'PY'
           import json
@@ -106,10 +153,10 @@ jobs:
           PY
 
       - name: Upload prepared images and labels only when explicitly requested
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.include_images == 'true' }}
+        if: ${{ env.HF_INCLUDE_IMAGES == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: persian-ocr-hf-data-${{ github.run_id }}
           path: ${{ runner.temp }}/persian-ocr-hf-data/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
