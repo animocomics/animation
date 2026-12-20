@@ -1,0 +1,180 @@
+{
+  "model": "PersianCRNN-CNN-BiLSTM-CTC-v1",
+  "dataset": "MrFarahmand/DastKhat",
+  "license": "cc-by-4.0",
+  "attribution": "DastKhat by AmirReza Farahmand, https://github.com/AmirRezaFarahmand/DastKhat; Hugging Face dataset card declares CC BY 4.0.",
+  "source_revision": "89b2442aa63a1fc1d71fddde6f5ee82719703a05",
+  "training": {
+    "seed": 42,
+    "requested_epochs": 20,
+    "completed_epochs": 20,
+    "best_epoch": 19,
+    "batch_size": 8,
+    "target_height": 48,
+    "elapsed_seconds": 714.44,
+    "split_method": "deterministic participant_id-disjoint 80/20 holdout from the upstream train split",
+    "train_rows": 2212,
+    "validation_rows": 574,
+    "train_writers": 116,
+    "validation_writers": 29,
+    "all_writers": 145,
+    "validation_unseen_characters": 0,
+    "character_vocabulary_size": 61
+  },
+  "validation": {
+    "character_error_rate": 0.394445,
+    "word_error_rate": 0.884507,
+    "metric_note": "Greedy CTC decode; held-out writers only. Lower is better; these are baseline metrics, not a production accuracy claim."
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 2.942834,
+      "validation_loss": 2.809287,
+      "validation_cer": 0.87338,
+      "validation_wer": 1.0
+    },
+    {
+      "epoch": 2,
+      "train_loss": 2.793237,
+      "validation_loss": 2.761507,
+      "validation_cer": 0.862511,
+      "validation_wer": 1.0
+    },
+    {
+      "epoch": 3,
+      "train_loss": 2.752921,
+      "validation_loss": 2.707109,
+      "validation_cer": 0.799944,
+      "validation_wer": 0.993342
+    },
+    {
+      "epoch": 4,
+      "train_loss": 2.703799,
+      "validation_loss": 2.653347,
+      "validation_cer": 0.736309,
+      "validation_wer": 0.984891
+    },
+    {
+      "epoch": 5,
+      "train_loss": 2.61828,
+      "validation_loss": 2.587013,
+      "validation_cer": 0.620187,
+      "validation_wer": 1.115237
+    },
+    {
+      "epoch": 6,
+      "train_loss": 2.492393,
+      "validation_loss": 2.4291,
+      "validation_cer": 0.619676,
+      "validation_wer": 1.035595
+    },
+    {
+      "epoch": 7,
+      "train_loss": 2.363661,
+      "validation_loss": 2.253375,
+      "validation_cer": 0.561475,
+      "validation_wer": 0.987964
+    },
+    {
+      "epoch": 8,
+      "train_loss": 2.244449,
+      "validation_loss": 2.202346,
+      "validation_cer": 0.548377,
+      "validation_wer": 1.035083
+    },
+    {
+      "epoch": 9,
+      "train_loss": 2.133655,
+      "validation_loss": 2.15338,
+      "validation_cer": 0.516373,
+      "validation_wer": 1.006146
+    },
+    {
+      "epoch": 10,
+      "train_loss": 2.033101,
+      "validation_loss": 1.97725,
+      "validation_cer": 0.501324,
+      "validation_wer": 0.993086
+    },
+    {
+      "epoch": 11,
+      "train_loss": 1.931896,
+      "validation_loss": 1.904422,
+      "validation_cer": 0.478842,
+      "validation_wer": 0.961332
+    },
+    {
+      "epoch": 12,
+      "train_loss": 1.848069,
+      "validation_loss": 1.845812,
+      "validation_cer": 0.46723,
+      "validation_wer": 0.968758
+    },
+    {
+      "epoch": 13,
+      "train_loss": 1.767413,
+      "validation_loss": 1.793345,
+      "validation_cer": 0.446746,
+      "validation_wer": 0.951601
+    },
+    {
+      "epoch": 14,
+      "train_loss": 1.679145,
+      "validation_loss": 1.770521,
+      "validation_cer": 0.446468,
+      "validation_wer": 0.947247
+    },
+    {
+      "epoch": 15,
+      "train_loss": 1.59643,
+      "validation_loss": 1.754014,
+      "validation_cer": 0.418319,
+      "validation_wer": 0.939309
+    },
+    {
+      "epoch": 16,
+      "train_loss": 1.528409,
+      "validation_loss": 1.734296,
+      "validation_cer": 0.432394,
+      "validation_wer": 0.918054
+    },
+    {
+      "epoch": 17,
+      "train_loss": 1.454383,
+      "validation_loss": 1.699439,
+      "validation_cer": 0.414743,
+      "validation_wer": 0.916773
+    },
+    {
+      "epoch": 18,
+      "train_loss": 1.396644,
+      "validation_loss": 1.653524,
+      "validation_cer": 0.419248,
+      "validation_wer": 0.914981
+    },
+    {
+      "epoch": 19,
+      "train_loss": 1.331575,
+      "validation_loss": 1.664205,
+      "validation_cer": 0.394445,
+      "validation_wer": 0.884507
+    },
+    {
+      "epoch": 20,
+      "train_loss": 1.28193,
+      "validation_loss": 1.609338,
+      "validation_cer": 0.396628,
+      "validation_wer": 0.885531
+    }
+  ],
+  "external_evaluation": {
+    "dataset": "Reza2kn/persian-ocr-double-benchmark",
+    "status": "unavailable",
+    "fetch_step": "failure",
+    "evaluation_step": "skipped",
+    "training_used": false,
+    "images_uploaded_or_committed": false,
+    "note": "The model was still trained and saved on DastKhat. Benchmark evaluation did not complete; see the GitHub Actions log for the failing step."
+  }
+}
