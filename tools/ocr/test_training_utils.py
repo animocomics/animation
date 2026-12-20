@@ -1,5 +1,9 @@
 import unittest
 
+import torch
+from torch import nn
+
+from train_crnn import run_epoch
 from training_utils import character_error_rate, edit_distance, rtl_visual_order, split_by_writer, word_error_rate, writer_count
 
 
@@ -47,6 +51,40 @@ class TrainingUtilityTests(unittest.TestCase):
         self.assertEqual(edit_distance("kitten", "sitting"), 3)
         self.assertAlmostEqual(character_error_rate(["abc", "x"], ["abc", "y"]), 0.25)
         self.assertAlmostEqual(word_error_rate(["one two", "three"], ["one two", "four"]), 1 / 3)
+
+    def test_training_epoch_reports_batch_progress_with_counts_only(self):
+        class TinyDataset:
+            widths = [8, 8]
+
+            def __len__(self):
+                return len(self.widths)
+
+            def __getitem__(self, index):
+                return torch.zeros((1, 48, 8)), 8, torch.tensor([1]), "private label"
+
+        class TinyModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.logits = nn.Parameter(torch.randn(1, 2, 3))
+
+            def forward(self, images):
+                return self.logits.expand(images.shape[0], images.shape[-1] // 4, 3)
+
+        model = TinyModel()
+        progress = []
+        run_epoch(
+            model,
+            TinyDataset(),
+            batch_size=1,
+            height=48,
+            device=torch.device("cpu"),
+            loss_function=nn.CTCLoss(blank=0, zero_infinity=True),
+            optimizer=torch.optim.SGD(model.parameters(), lr=0.01),
+            seed=42,
+            progress_callback=lambda batch, total, rows, loss: progress.append((batch, total, rows, loss)),
+        )
+        self.assertEqual([item[:3] for item in progress], [(1, 2, 1), (2, 2, 2)])
+        self.assertTrue(all(torch.isfinite(torch.tensor(item[3])) for item in progress))
 
 
 if __name__ == "__main__":

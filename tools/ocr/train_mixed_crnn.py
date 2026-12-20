@@ -72,12 +72,25 @@ def main() -> int:
     history: list[dict[str, float | int]] = []
 
     print(
-        f"Training mixed Persian OCR: rows={len(rows)}, classes={len(characters)}, "
-        f"sources={source_metadata['source_split_rows']}, device={device.type}"
+        f"TRAIN state=ready rows={len(rows)} classes={len(characters)} "
+        f"sources={source_metadata['source_split_rows']} device={device.type}",
+        flush=True,
     )
-    print("Every fetched row is used for training; no holdout, validation CER/WER, or benchmark-based checkpoint selection is performed.")
+    print("TRAIN policy=all_rows_no_holdout_no_independent_metrics", flush=True)
 
     for epoch in range(1, args.epochs + 1):
+        epoch_started = time.monotonic()
+        print(f"TRAIN state=epoch_started epoch={epoch}/{args.epochs}", flush=True)
+
+        def report_batch(batch_number: int, batch_total: int, rows_seen: int, average_loss: float) -> None:
+            elapsed = max(time.monotonic() - epoch_started, 0.001)
+            print(
+                f"TRAIN state=batch_progress epoch={epoch}/{args.epochs} "
+                f"batches={batch_number}/{batch_total} rows={rows_seen}/{len(dataset)} "
+                f"in_sample_loss={average_loss:.4f} elapsed_s={elapsed:.0f}",
+                flush=True,
+            )
+
         training_loss, _, _ = run_epoch(
             model,
             dataset,
@@ -87,11 +100,16 @@ def main() -> int:
             loss_function=loss_function,
             optimizer=optimizer,
             seed=args.seed + epoch,
+            progress_callback=report_batch,
         )
         if not math.isfinite(training_loss):
             raise ValueError(f"training loss became non-finite at epoch {epoch}")
         history.append({"epoch": epoch, "training_loss": round(training_loss, 6)})
-        print(f"epoch {epoch:02d}/{args.epochs}: in-sample training_loss={training_loss:.4f}")
+        print(
+            f"TRAIN state=epoch_complete epoch={epoch}/{args.epochs} "
+            f"in_sample_loss={training_loss:.4f} elapsed_s={time.monotonic() - epoch_started:.0f}",
+            flush=True,
+        )
 
     elapsed_seconds = round(time.monotonic() - start_time, 2)
     metadata_by_repo = source_metadata["datasets"]

@@ -35,7 +35,7 @@ permissions:
 
 concurrency:
   group: train-mixed-persian-ocr-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   request:
@@ -47,7 +47,7 @@ jobs:
       seed: ${{ steps.resolve.outputs.seed }}
       max_total_gib: ${{ steps.resolve.outputs.max_total_gib }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Resolve dispatch values or the one-shot request
@@ -116,19 +116,26 @@ jobs:
     permissions:
       contents: write
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      HF_HUB_VERBOSITY: error
+      HF_HUB_ETAG_TIMEOUT: "30"
+      HF_HUB_DOWNLOAD_TIMEOUT: "60"
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
       TRAIN_EPOCHS: ${{ needs.request.outputs.epochs }}
       TRAIN_BATCH_SIZE: ${{ needs.request.outputs.batch_size }}
       TRAIN_SEED: ${{ needs.request.outputs.seed }}
       HF_MAX_TOTAL_GIB: ${{ needs.request.outputs.max_total_gib }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: true
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -137,42 +144,46 @@ jobs:
             tools/ocr/requirements-train.txt
 
       - name: Install streaming, image, ONNX, and CPU training dependencies
+        timeout-minutes: 45
         run: |
-          python -m pip install --disable-pip-version-check --no-cache-dir -r tools/ocr/requirements-hf.txt -r tools/ocr/requirements-train.txt
-          python -m pip install --disable-pip-version-check --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --retries 5 --timeout 60 -r tools/ocr/requirements-hf.txt -r tools/ocr/requirements-train.txt
+          python -m pip install --disable-pip-version-check --retries 5 --timeout 60 --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu
+          python - <<'PY'
+          import datasets
+          import huggingface_hub
+          import numpy
+          import onnx
+          import onnxruntime
+          import pyarrow
+          import torch
+
+          if torch.version.cuda is not None:
+              raise SystemExit("the OCR workflow requires CPU-only PyTorch")
+          print(
+              "Dependency smoke test passed: "
+              f"datasets={datasets.__version__}, huggingface_hub={huggingface_hub.__version__}, "
+              f"numpy={numpy.__version__}, pyarrow={pyarrow.__version__}, "
+              f"torch={torch.__version__}, onnx={onnx.__version__}, onnxruntime={onnxruntime.__version__}"
+          )
+          PY
 
       - name: Fetch every row from DastKhat and both Reza2kn groups
+        timeout-minutes: 240
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          set +e
-          python tools/ocr/fetch_hf_datasets.py \
+          set -euo pipefail
+          export HF_HOME="$RUNNER_TEMP/huggingface"
+          export HF_DATASETS_CACHE="$HF_HOME/datasets"
+          mkdir -p "$HF_HOME"
+          python -u tools/ocr/fetch_hf_datasets.py \
             --dataset both \
             --max-samples-per-split 0 \
             --max-total-gib "$HF_MAX_TOTAL_GIB" \
             --image-target-height 48 \
-            --output "$RUNNER_TEMP/persian-ocr-mixed-data" > "$RUNNER_TEMP/mixed-fetch.log" 2>&1
-          fetch_status=$?
-          set -e
-          if [ "$fetch_status" -ne 0 ]; then
-            python - "$RUNNER_TEMP/mixed-fetch.log" <<'PY'
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
-          detail = next((line.strip() for line in reversed(lines) if line.strip()), "no diagnostic line was produced")
-          token = os.environ.get("HF_TOKEN", "")
-          if token:
-              detail = detail.replace(token, "[redacted]")
-          detail = re.sub(r"\bhf_[A-Za-z0-9]{20,}\b", "[redacted-token]", detail)
-          detail = re.sub(r"(?i)(authorization|token|password|secret)(\s*[:=]\s*)\S+", r"\1\2[redacted]", detail)
-          detail = re.sub(r"(https?://[^\s?]+)\?[^\s]+", r"\1?[redacted]", detail)
-          detail = re.sub(r"(https?://)([^/@\s]+(?::[^/@\s]*)?@)", r"\1[redacted]@", detail)
-          detail = detail[:800].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          print(f"::error title=Mixed OCR dataset fetch failed::{detail}")
-          PY
-            exit "$fetch_status"
-          fi
+            --output "$RUNNER_TEMP/persian-ocr-mixed-data" \
+            2>&1 | tee "$RUNNER_TEMP/mixed-fetch.log"
           python - "$RUNNER_TEMP/persian-ocr-mixed-data/summary.json" <<'PY'
           import json
           import sys
@@ -187,6 +198,7 @@ jobs:
           PY
 
       - name: Validate complete mixed provenance and every prepared row
+        timeout-minutes: 45
         run: |
           python - <<'PY'
           import os
@@ -210,6 +222,7 @@ jobs:
             test_training_utils
 
       - name: Train the mixed CRNN on every row, without reserving a holdout
+        timeout-minutes: 300
         run: >-
           python tools/ocr/train_mixed_crnn.py
           --data-dir "$RUNNER_TEMP/persian-ocr-mixed-data"
@@ -219,6 +232,7 @@ jobs:
           --seed "$TRAIN_SEED"
 
       - name: Verify checkpoint and export a dynamic-width ONNX artifact
+        timeout-minutes: 45
         run: |
           python tools/ocr/verify_checkpoint.py "$RUNNER_TEMP/persian-mixed-crnn/persian_mixed_crnn.pt"
           python tools/ocr/export_onnx.py \
@@ -278,7 +292,7 @@ jobs:
           PY
 
       - name: Publish model, vocabulary, and aggregate-only training report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mixed-persian-ocr-${{ github.run_id }}
           path: models/ocr/mixed/
@@ -295,5 +309,11 @@ jobs:
           git add models/ocr/mixed/persian_mixed_crnn.pt models/ocr/mixed/persian_mixed_crnn.onnx models/ocr/mixed/vocab.json models/ocr/mixed/training-metrics.json models/ocr/mixed/summary.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then
+            echo "No new model/request changes to publish; the run artifact remains available."
+            exit 0
+          fi
           git commit -m "Train experimental mixed Persian OCR model [skip actions]"
+          git fetch --no-tags origin "$GITHUB_REF_NAME"
+          git rebase "origin/$GITHUB_REF_NAME"
           git push origin "HEAD:${GITHUB_REF_NAME}"

@@ -2,6 +2,8 @@
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +12,7 @@ from PIL import Image
 from fetch_hf_datasets import (
     _load_metadata_streams,
     _model_input_dimensions,
+    _safe_error_detail,
     choose_column,
     fetch_dataset,
     safe_component,
@@ -147,6 +150,55 @@ class FetchHelpersTest(unittest.TestCase):
             self.assertEqual(report["status"], "complete")
             self.assertEqual(report["splits"][0]["rows_written"], 1)
             self.assertEqual(written_bytes, 123)
+
+    def test_fetch_progress_is_visible_without_logging_transcription_rows(self):
+        class Stream:
+            column_names = ["image", "text"]
+
+            def __iter__(self):
+                return iter([
+                    {"image": None, "text": "private transcription one"},
+                    {"image": None, "text": "private transcription two"},
+                ])
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output = StringIO()
+            with patch("fetch_hf_datasets.PROGRESS_EVERY_ROWS", 2), patch(
+                "fetch_hf_datasets._read_license", return_value=("cc-by-4.0", "a" * 40)
+            ), patch("datasets.load_dataset", return_value={"train": Stream()}), patch(
+                "fetch_hf_datasets.save_image", return_value=(640, 48, 100, "b" * 64)
+            ), redirect_stdout(output):
+                report, written = fetch_dataset(
+                    key="dastkhat",
+                    repo_id="MrFarahmand/DastKhat",
+                    output_dir=Path(temporary_directory),
+                    token=None,
+                    max_samples_per_split=0,
+                    max_total_bytes=0,
+                    already_written_bytes=0,
+                    image_target_height=48,
+                )
+
+        progress = output.getvalue()
+        self.assertIn("state=rows_written rows=2", progress)
+        self.assertIn("state=complete", progress)
+        self.assertNotIn("private transcription", progress)
+        self.assertEqual(report["splits"][0]["rows_written"], 2)
+        self.assertEqual(written, 200)
+
+    def test_fetch_error_details_redact_tokens_credentials_and_newlines(self):
+        token = "hf_sensitive_test_token_value"
+        with patch.dict("os.environ", {"HF_TOKEN": token}):
+            detail = _safe_error_detail(
+                f"failed with {token}; authorization: Bearer bearer-secret; "
+                "https://alice:password@example.test/file?token=query-secret\nsecond line"
+            )
+        self.assertNotIn(token, detail)
+        self.assertNotIn("bearer-secret", detail)
+        self.assertNotIn("password@example", detail)
+        self.assertNotIn("query-secret", detail)
+        self.assertNotIn("\n", detail)
+        self.assertIn("[redacted]", detail)
 
     def test_failed_fetch_summary_records_status_without_sample_content(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

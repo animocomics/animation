@@ -10,7 +10,7 @@ import re
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -175,6 +175,7 @@ def run_epoch(
     loss_function: nn.CTCLoss,
     optimizer: torch.optim.Optimizer | None,
     seed: int,
+    progress_callback: Callable[[int, int, int, float], None] | None = None,
 ) -> tuple[float, float, float]:
     training = optimizer is not None
     model.train(training)
@@ -183,8 +184,9 @@ def run_epoch(
     references: list[str] = []
     hypotheses: list[str] = []
     context = torch.enable_grad() if training else torch.no_grad()
+    batches = bucketed_batches(dataset.widths, batch_size, seed)
     with context:
-        for indices in bucketed_batches(dataset.widths, batch_size, seed):
+        for batch_number, indices in enumerate(batches, start=1):
             batch = collate_lines([dataset[index] for index in indices], height)
             images, input_lengths, targets, target_lengths, batch_references = batch
             images = images.to(device)
@@ -209,6 +211,10 @@ def run_epoch(
                 predictions = greedy_decode(logits.detach().cpu(), input_lengths, dataset.characters)
                 references.extend(batch_references)
                 hypotheses.extend(predictions)
+            if progress_callback is not None and (
+                batch_number == 1 or batch_number % 100 == 0 or batch_number == len(batches)
+            ):
+                progress_callback(batch_number, len(batches), seen, total_loss / max(1, seen))
     if training:
         return total_loss / max(1, seen), math.nan, math.nan
     return (

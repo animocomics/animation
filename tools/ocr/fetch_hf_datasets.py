@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import re
-import sys
+import time
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable
@@ -32,6 +32,7 @@ TEXT_COLUMNS = ("text", "label", "transcription", "transcript", "ground_truth", 
 ID_COLUMNS = ("sample_id", "example_id", "id", "uid")
 WRITER_COLUMNS = ("participant_id", "writer_id", "writer", "author_id")
 METADATA_FILENAMES = {"metadata.csv", "metadata.jsonl", "metadata.parquet"}
+PROGRESS_EVERY_ROWS = 50
 MAX_IMAGE_PIXELS = 100_000_000
 
 
@@ -178,11 +179,30 @@ def save_image(
     return width, height, destination.stat().st_size, digest
 
 
+def _progress(message: str) -> None:
+    """Emit a controlled, row-free progress line and flush it for CI visibility."""
+    print(message, flush=True)
+
+
+def _safe_error_detail(message: str) -> str:
+    """Make a concise CI diagnostic without printing tokens, URL credentials, or multiline data."""
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if token:
+        message = message.replace(token, "[redacted]")
+    message = re.sub(r"\bhf_[A-Za-z0-9]{20,}\b", "[redacted-token]", message)
+    message = re.sub(r"(?i)(authorization|token|password|secret)(\s*[:=]\s*)(?:bearer\s+)?\S+", r"\1\2[redacted]", message)
+    message = re.sub(r"(https?://[^\s?]+)\?[^\s]+", r"\1?[redacted]", message)
+    message = re.sub(r"(https?://)([^/@\s]+(?::[^/@\s]*)?@)", r"\1[redacted]@", message)
+    message = " ".join(part.strip() for part in message.splitlines() if part.strip())
+    message = "".join(character if character.isprintable() else " " for character in message)
+    return message[:600]
+
+
 def _workflow_notice(message: str) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     safe = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print(f"::notice title=Hugging Face OCR data::{safe}")
+    print(f"::notice title=Hugging Face OCR data::{safe}", flush=True)
 
 
 def _feature_summary(features: Any) -> dict[str, str]:
@@ -207,7 +227,7 @@ def _read_license(repo_id: str, token: str | None) -> tuple[str | None, str | No
             return None, getattr(info, "sha", None)
         return card.get("license") or card.get("license_name"), getattr(info, "sha", None)
     except Exception as error:  # noqa: BLE001 - card metadata is advisory, dataset loading is authoritative.
-        print(f"warning: could not read dataset card metadata for {repo_id}: {type(error).__name__}", file=sys.stderr)
+        _progress(f"FETCH dataset={safe_component(repo_id.rsplit('/', 1)[-1])} state=license_unavailable error_type={type(error).__name__}")
         return None, None
 
 
@@ -397,7 +417,16 @@ def fetch_dataset(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], int]:
     from datasets import load_dataset
+    from datasets.utils import logging as datasets_logging
+    from huggingface_hub.utils import logging as hub_logging
 
+    # Keep third-party network/log output out of Actions; the explicit progress lines below
+    # contain only a fixed dataset key, split slug, counters, and state.
+    datasets_logging.set_verbosity_error()
+    datasets_logging.disable_progress_bar()
+    hub_logging.set_verbosity_error()
+
+    _progress(f"FETCH dataset={safe_component(key)} state=license_lookup")
     license_name, revision = _read_license(repo_id, token)
     dataset_report: dict[str, Any] = {
         "key": key,
@@ -412,7 +441,7 @@ def fetch_dataset(
     }
     if on_progress is not None:
         on_progress(dataset_report)
-    print(f"\n[{key}] loading {repo_id} (streaming; license={license_name or 'unspecified'})")
+    _progress(f"FETCH dataset={safe_component(key)} state=load_dataset")
     total_written = already_written_bytes
     try:
         load_options = {"streaming": True, "token": token or None}
@@ -432,7 +461,7 @@ def fetch_dataset(
                     f"the explicit image/text metadata fallback failed: {type(metadata_error).__name__}: {metadata_error}"
                 ) from metadata_error
             dataset_report["loader"] = "explicit_metadata_fallback"
-            print(f"[{key}] using explicit image/text metadata after the default folder loader rejected its schema")
+            _progress(f"FETCH dataset={safe_component(key)} state=metadata_fallback")
     except Exception as error:  # noqa: BLE001 - retain a metadata-only partial report on fetch failures.
         dataset_report["status"] = "failed"
         dataset_report["error_type"] = type(error).__name__
@@ -470,9 +499,10 @@ def fetch_dataset(
             "status": "in_progress",
         }
         reports.append(report)
-        print(f"[{key}/{split_name}] columns={columns}; image={image_column}; text={text_column}")
+        _progress(f"FETCH dataset={safe_component(key)} split={split_slug} state=stream_open")
         row_count = 0
         split_bytes = 0
+        split_started = time.monotonic()
         try:
             if image_column is None or text_column is None:
                 raise RuntimeError(
@@ -484,6 +514,7 @@ def fetch_dataset(
             writer_column = choose_column(columns, WRITER_COLUMNS)
             split_root.mkdir(parents=True, exist_ok=True)
             with manifest_path.open("w", encoding="utf-8", newline="\n") as manifest:
+                _progress(f"FETCH dataset={safe_component(key)} split={split_slug} state=iterating")
                 for row_index, row in enumerate(stream):
                     if max_samples_per_split and row_count >= max_samples_per_split:
                         break
@@ -527,10 +558,23 @@ def fetch_dataset(
                     split_bytes += byte_size
                     report["rows_written"] = row_count
                     report["images_bytes"] = split_bytes
+                    if row_count % PROGRESS_EVERY_ROWS == 0:
+                        elapsed = max(time.monotonic() - split_started, 0.001)
+                        rate = row_count / elapsed
+                        _progress(
+                            f"FETCH dataset={safe_component(key)} split={split_slug} state=rows_written "
+                            f"rows={row_count} image_mib={split_bytes / (1024**2):.1f} "
+                            f"elapsed_s={elapsed:.0f} rows_per_s={rate:.2f}"
+                        )
                     if on_progress is not None and row_count % 250 == 0:
                         on_progress(dataset_report)
             report["status"] = "complete"
-            print(f"[{key}/{split_name}] prepared {row_count} rows ({split_bytes / (1024**2):.1f} MiB)")
+            elapsed = max(time.monotonic() - split_started, 0.001)
+            _progress(
+                f"FETCH dataset={safe_component(key)} split={split_slug} state=complete "
+                f"rows={row_count} image_mib={split_bytes / (1024**2):.1f} "
+                f"elapsed_s={elapsed:.0f} rows_per_s={row_count / elapsed:.2f}"
+            )
             _workflow_notice(
                 f"{repo_id}/{split_name}: rows={row_count}, columns={','.join(columns)}, "
                 f"image={image_column}, text={text_column}, writer={writer_column or 'none'}, "
@@ -550,6 +594,7 @@ def fetch_dataset(
             raise
 
     dataset_report["status"] = "complete"
+    _progress(f"FETCH dataset={safe_component(key)} state=complete")
     if on_progress is not None:
         on_progress(dataset_report)
     return dataset_report, total_written - already_written_bytes
@@ -674,7 +719,7 @@ def main() -> int:
                 image_target_height=args.image_target_height,
                 on_progress=record_progress,
             )
-        except Exception as error:  # noqa: BLE001 - save metadata-only failure details before propagating.
+        except Exception as error:  # noqa: BLE001 - save metadata-only failure details without exposing row content.
             write_fetch_summary(
                 output_dir,
                 selection=args.dataset,
@@ -684,7 +729,12 @@ def main() -> int:
                 status="failed",
                 failure_type=type(error).__name__,
             )
-            raise
+            detail = _safe_error_detail(str(error))
+            _progress(
+                f"FETCH dataset={safe_component(key)} state=failed "
+                f"error_type={type(error).__name__} detail={detail}"
+            )
+            return 1
         total_written += written
         if not any(existing is report for existing in dataset_reports):
             dataset_reports.append(report)
@@ -697,9 +747,22 @@ def main() -> int:
         dataset_reports=dataset_reports,
         status="complete",
     )
-    print(f"\nPrepared output: {output_dir} ({total_written / (1024**2):.1f} MiB of PNGs)")
+    total_rows = sum(
+        int(split.get("rows_written", 0))
+        for report in dataset_reports
+        for split in report.get("splits", [])
+    )
+    _progress(
+        f"FETCH state=all_datasets_complete datasets={len(dataset_reports)} "
+        f"rows={total_rows} image_mib={total_written / (1024**2):.1f}"
+    )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as error:  # noqa: BLE001 - keep CI output concise and avoid raw third-party tracebacks.
+        detail = _safe_error_detail(str(error))
+        _progress(f"FETCH state=failed error_type={type(error).__name__} detail={detail}")
+        raise SystemExit(1) from None
