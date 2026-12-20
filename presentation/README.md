@@ -108,3 +108,23 @@ node presentation/build-infographic.cjs
    از فوتر بگذرد، اسکریپت هشدار می‌دهد. برای دیدن ارتفاع هر بلوک: `DEBUG_LAYOUT=1 node presentation/build-infographic.cjs`
 4. **لحن: توصیفی، نه تبلیغاتی.** هر جمله باید یا کارکردی را توضیح دهد یا محدودیتی را اعلام کند. صفت‌هایی
    مثل «هوشمند»، «بی‌نظیر» و «انقلابی» و هر عدد بی‌اندازه‌گیری جایی در این سند ندارند.
+
+## پروپوزال پلتفرم نمره
+
+پروپوزال اختصاصیِ مدرسه‌ها و مجموعه‌های آموزشی (نه listing فروشگاهی):
+
+| فایل | چیست |
+|---|---|
+| `nomreh-platform-proposal-fa.pdf` | پروپوزال ۹ صفحه‌ای فارسی، ۱۶:۹، همراه پیوست ETA پژوهشی OCR |
+| `nomreh-platform-proposal-fa.pptx` | نسخهٔ قابل‌ویرایش؛ متن، تیترها، کارت‌ها، نمودار جریان و شکل‌ها native هستند. captureهای محصول و نشان برند تصویرند. |
+| `build-platform-proposal.cjs` | منبع تولید PDF و PPTX از captureهای واقعی و دارایی‌های موجود |
+| `nomreh-platform-proposal-notes-fa.md` | مبنای ادعاها، صحت تصویرها، محاسبهٔ ETA و caveatهای پیش از ارائه |
+
+برای بازسازی، بستهٔ `pptxgenjs@4.0.1` موقتاً نصب می‌شود (به `package.json` یا lockfile اضافه نشده است):
+
+```bash
+npm install --no-save --no-package-lock --ignore-scripts pptxgenjs@4.0.1
+node presentation/build-platform-proposal.cjs
+```
+
+در هر capture برچسب «دادهٔ نمونه» دیده می‌شود. برآورد OCR از log کاربر و snapshot `0082` محاسبه شده و در یادداشت همراه، تخمینی بودن شمار batch و محدودیت ۳۰۰ دقیقه‌ای گام train، سقف ۳۶۰ دقیقه‌ای job و resume دستی توضیح داده شده‌اند. جزئیات و caveatها را در `nomreh-platform-proposal-notes-fa.md` بخوانید.
