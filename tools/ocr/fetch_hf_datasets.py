@@ -257,7 +257,8 @@ def fetch_dataset(
         reports.append(report)
         print(f"[{key}/{split_name}] prepared {row_count} rows ({report['images_bytes'] / (1024**2):.1f} MiB)")
         _workflow_notice(
-            f"{repo_id}/{split_name}: rows={row_count}, image={image_column}, text={text_column}, "
+            f"{repo_id}/{split_name}: rows={row_count}, columns={','.join(columns)}, "
+            f"image={image_column}, text={text_column}, writer={writer_column or 'none'}, "
             f"license={license_name or 'unspecified'}"
         )
 
