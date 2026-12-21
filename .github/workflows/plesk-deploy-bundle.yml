@@ -1,19 +1,21 @@
-name: Attach deploy bundle to release
+name: Build Plesk deployment bundle
 on:
   push:
     branches:
       - "**"
     paths:
-      - .github/workflows/plesk-deploy-bundle.yml
       - scripts/build-deploy-zip.cjs
       - scripts/build-release-bundle.cjs
       - scripts/standalone-assets.cjs
       - vendor/nomreh-app.tar.gz
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: "Publish the bundle to a public GitHub Release"
+        type: boolean
+        required: true
+        default: false
       tag: { description: "release tag", required: true, default: "nomreh-deploy" }
-env:
-  TAG: nomreh-deploy
 permissions:
   contents: write
 jobs:
@@ -28,14 +30,30 @@ jobs:
       # The zip carries vendor/nomreh-app.tar.gz, the tree Plesk unpacks on restart. Regenerate it
       # from this build so the zip and its payload cannot describe two different builds.
       - run: npm run build:bundle
-      - run: node scripts/build-deploy-zip.cjs
-      - name: Publish
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Build deployment archive
+        env:
+          NOMREH_DEPLOY_ZIP: nomreh-deploy-${{ github.run_number }}.zip
+        run: node scripts/build-deploy-zip.cjs
+      - name: Create SHA-256 checksum
+        env:
+          ZIP: nomreh-deploy-${{ github.run_number }}.zip
+        run: sha256sum "$ZIP" > "$ZIP.sha256"
+      - name: Keep bundle as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nomreh-deploy-bundle-${{ github.run_number }}
+          path: |
+            nomreh-deploy-${{ github.run_number }}.zip
+            nomreh-deploy-${{ github.run_number }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish to a public Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ZIP: nomreh-deploy-${{ github.run_number }}.zip
         run: |
           set -euo pipefail
-          ZIP=$(ls -1 ../nomreh-deploy-*.zip 2>/dev/null | head -1 || ls -1 nomreh-deploy-*.zip | head -1)
-          echo "bundle: $ZIP"
-          sha256sum "$ZIP" | tee "$ZIP.sha256"
-          TAG="${{ inputs.tag }}"; TAG="${TAG:-nomreh-deploy}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "نمره — بستهٔ آمادهٔ نصب روی Plesk" --notes "Bundle prepared by CI: extract, npm run prepare:plesk, npm run start:plesk."
           gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
