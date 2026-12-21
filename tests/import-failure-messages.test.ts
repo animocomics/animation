@@ -55,6 +55,14 @@ test("combined PDF imports read full pages once for questions, answers and marks
   assert.match(importRoute, /task: "question-import"/, "the one question-import schema already carries answers, maxScore and rubric");
 });
 
+test("Gemma's scanned-PDF rubric audit is opt-in to that path and does not replace the first read on failure", () => {
+  assert.match(importRoute, /enabled: config\.provider === "openrouter"\s*&&\s*\/gemma\/i\.test\(config\.model\)\s*&&\s*files\.length === 1\s*&&\s*files\[0\]\.type === "application\/pdf"/);
+  assert.match(importRoute, /\(!textPlan \|\| textPlan\.scanned \|\| textPlan\.formulaPages\.length > 0\)/, "the focused reread includes scans and mixed PDFs with formula-heavy score pages, not prose-only PDFs");
+  assert.match(importRoute, /every planning\/model failure leaves the successful first import untouched/);
+  assert.match(importRoute, /if \(!responses\.length\) return \{ \.\.\.empty, warnings: failureWarning \};/);
+  assert.match(importRoute, /callsAlreadyUsed: providerCallsStarted/);
+});
+
 test("the live provider smoke runs only by explicit manual dispatch, never on every code push", () => {
   const workflow = readFileSync(new URL("../.github/workflows/gapgpt-gemini-flash-import-smoke.yml", import.meta.url), "utf8");
   assert.match(workflow, /workflow_dispatch:/);

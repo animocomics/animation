@@ -1,5 +1,6 @@
 import { gradingJsonSchema, modelResultSchema, questionResultSchema, type ModelResult } from "./grading-schema";
 import { ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS, answerKeyImportJsonSchema, salvageAnswerKeyImport, type AnswerKeyImportResult } from "./answer-key-import-schema";
+import { RUBRIC_IMPORT_SYSTEM_INSTRUCTIONS, rubricImportJsonSchema, salvageRubricImport, type RubricImportResult } from "./rubric-import-schema";
 import { QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, questionImportJsonSchema, questionImportResultSchema, salvageQuestionImport, type QuestionImportResult } from "./question-import-schema";
 import type { GradeApiRequest, ProviderId } from "../types";
 import { openRouterFallbacksFor, RECOMMENDED_MODELS } from "../provider-catalog";
@@ -30,7 +31,7 @@ export type ReadingReviewResult = {
   fixes: Array<{ from: string; to: string; confidence: "sure" | "unsure" | "it_is_a_word"; why?: string }>;
 };
 
-export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "kb-research" | "reading-review" | "vision-test" | "admin-chat";
+export type ProviderTask = "grading" | "question-import" | "answer-key-import" | "rubric-import" | "kb-research" | "reading-review" | "vision-test" | "admin-chat";
 
 export type VisionTestResult = { digit: string };
 export type AdminChatResult = { text: string };
@@ -52,7 +53,7 @@ interface ProviderCallInput {
   egress?: KayaEgressConfig;
 }
 
-interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult | AdminChatResult> {
+interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult | RubricImportResult | VisionTestResult | AdminChatResult> {
   result: T;
   usage: { inputTokens: number; outputTokens: number };
   /**
@@ -209,7 +210,7 @@ const SYSTEM_INSTRUCTIONS = `تو «موتور تصحیح نمره» هستی؛ 
 - خروجی فقط مطابق JSON Schema خواسته‌شده باشد.`;
 
 function isImportTask(task?: ProviderTask): boolean {
-  return task === "question-import" || task === "answer-key-import";
+  return task === "question-import" || task === "answer-key-import" || task === "rubric-import";
 }
 
 /**
@@ -287,6 +288,7 @@ function schemaForTask(task?: ProviderTask) {
   if (task === "kb-research") return kbResearchJsonSchema;
   if (task === "question-import") return questionImportJsonSchema;
   if (task === "answer-key-import") return answerKeyImportJsonSchema;
+  if (task === "rubric-import") return rubricImportJsonSchema;
   return gradingJsonSchema;
 }
 
@@ -296,6 +298,7 @@ function outputNameForTask(task?: ProviderTask): string {
   if (task === "kb-research") return "nomreh_kb_research";
   if (task === "question-import") return "nomreh_question_import";
   if (task === "answer-key-import") return "nomreh_answer_key_import";
+  if (task === "rubric-import") return "nomreh_rubric_import";
   return "nomreh_grading_result";
 }
 
@@ -729,6 +732,7 @@ function completeJsonObjects(text: string): string[] {
 function expectedProviderJsonRoot(task?: ProviderTask): string | undefined {
   if (task === "question-import" || task === "grading" || task === undefined) return "questions";
   if (task === "answer-key-import") return "answers";
+  if (task === "rubric-import") return "rubrics";
   if (task === "kb-research") return "labels";
   if (task === "reading-review") return "fixes";
   if (task === "vision-test") return "digit";
@@ -966,6 +970,18 @@ function recoverMalformedAnswerKeyImport(
   };
 }
 
+function recoverMalformedRubricImport(text: string): RubricImportResult {
+  const arrayStart = topLevelArrayStart(text, "rubrics");
+  const scan = arrayStart === null ? { items: [], malformedItems: 0 } : completeJsonArrayItems(text, arrayStart);
+  return salvageRubricImport({
+    rubrics: scan.items,
+    warnings: [
+      "پاسخ JSON بازخوانی ریزبارم کامل نبود؛ خوانش اولیه حفظ می‌شود و فقط ردیف‌های کامل و قابل‌اعتبارسنجی از این بازخوانی استفاده می‌شوند.",
+      ...(scan.malformedItems ? [`${scan.malformedItems} ردیف ناقص ریزبارم کنار گذاشته شد.`] : []),
+    ],
+  });
+}
+
 function normalizeVisionTestDigit(value: string): string {
   return value.replace(/[۰-۹٠-٩]/g, (digit) => {
     const code = digit.charCodeAt(0);
@@ -978,7 +994,7 @@ function parseProviderResult(
   input: ProviderCallInput,
   value: string,
   options: { finishReason?: string } = {},
-): ModelResult | QuestionImportResult | AnswerKeyImportResult | VisionTestResult | AdminChatResult {
+): ModelResult | QuestionImportResult | AnswerKeyImportResult | RubricImportResult | VisionTestResult | AdminChatResult {
   if (input.task === "admin-chat") {
     const text = value.trim();
     if (!text) throw new ProviderError("مدل پاسخ متنی خالی برگرداند.", 502, "empty-chat-response");
@@ -1015,6 +1031,10 @@ function parseProviderResult(
     }
     if (!parsedJson && input.task === "answer-key-import") {
       const recovered = recoverMalformedAnswerKeyImport(cleaned, input, options.finishReason);
+      if (recovered) return recovered;
+    }
+    if (!parsedJson && input.task === "rubric-import") {
+      const recovered = recoverMalformedRubricImport(cleaned);
       if (recovered) return recovered;
     }
     if (!parsedJson && (input.task === undefined || input.task === "grading")) {
@@ -1066,6 +1086,8 @@ function parseProviderResult(
     return salvaged.result;
   }
 
+  if (input.task === "rubric-import") return salvageRubricImport(parsed);
+
   try {
     return modelResultSchema.parse(parsed);
   } catch {
@@ -1088,7 +1110,13 @@ function systemInstructionsWithSchema(input: ProviderCallInput): string {
   if (input.task === "vision-test") {
     return `این یک آزمون کوتاه قابلیت تصویر است. فقط چیزی را که واقعاً در تصویر می‌بینی گزارش کن؛ اگر تصویر قابل دیدن نیست، حدس نزن و digit را خالی بگذار.\n- ساختار خروجی باید از این JSON Schema پیروی کند:\n${JSON.stringify(schemaForTask(input.task))}`;
   }
-  const instructions = input.task === "question-import" ? QUESTION_IMPORT_SYSTEM_INSTRUCTIONS : input.task === "answer-key-import" ? ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS : SYSTEM_INSTRUCTIONS;
+  const instructions = input.task === "question-import"
+    ? QUESTION_IMPORT_SYSTEM_INSTRUCTIONS
+    : input.task === "answer-key-import"
+      ? ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS
+      : input.task === "rubric-import"
+        ? RUBRIC_IMPORT_SYSTEM_INSTRUCTIONS
+        : SYSTEM_INSTRUCTIONS;
   const schema = schemaForTask(input.task);
   return `${instructions}\n- ساختار خروجی باید از این JSON Schema پیروی کند:\n${JSON.stringify(schema)}`;
 }
@@ -1457,7 +1485,7 @@ async function callOpenRouter(input: ProviderCallInput): Promise<ProviderCallRes
     // Two failures deserve another free model, not another manual attempt: the host being
     // busy (429 upstream) and the model thinking its whole budget away (empty-answer). Both
     // are properties of that one model, and a free alternative costs nothing.
-    const retryable = input.task !== "vision-test" && input.task !== "admin-chat" && (reason === "upstream-busy" || reason === "empty-answer");
+    const retryable = input.task !== "vision-test" && input.task !== "admin-chat" && input.task !== "rubric-import" && (reason === "upstream-busy" || reason === "empty-answer");
     if (!retryable || !isFreeModel(input.model)) throw error;
     const tried: string[] = [];
     for (const fallback of openRouterFallbacksFor(input.model)) {
@@ -1745,14 +1773,17 @@ async function callKayaModel(
   }
   const usage = payload.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
   const result = parseProviderResult(input, outputText, { finishReason: choices?.[0]?.finish_reason });
-  // ModelResult has no free-text operational field, so a substitution is marked
-  // inside the summary with an explicit system prefix. It must never look like
-  // the model's own wording, and it must never alter a score or rubric.
-  if (usedFallback && result && typeof result === "object" && "summary" in result) {
-    const target = result as { summary?: unknown };
+  // A substitution must never be invisible. Grading can mark the model in its summary;
+  // import results have warnings instead, so record the same system note there.
+  if (usedFallback && result && typeof result === "object") {
     const note = `«یادداشت سامانه: مدل جایگزین ${model} پاسخ داد چون مدل انتخاب‌شده در دسترس نبود.»`;
-    const existing = typeof target.summary === "string" ? target.summary.trim() : "";
-    target.summary = existing ? `${note} ${existing}` : note;
+    if ("summary" in result) {
+      const target = result as { summary?: unknown };
+      const existing = typeof target.summary === "string" ? target.summary.trim() : "";
+      target.summary = existing ? `${note} ${existing}` : note;
+    } else if ("warnings" in result && Array.isArray((result as { warnings?: unknown }).warnings)) {
+      (result as { warnings: string[] }).warnings.unshift(note);
+    }
   }
   return {
     result,
@@ -1925,10 +1956,11 @@ export function callProvider(input: ProviderCallInput & { task: "reading-review"
 export function callProvider(input: ProviderCallInput & { task: "kb-research" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "question-import" }): Promise<ProviderCallResult<QuestionImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "answer-key-import" }): Promise<ProviderCallResult<AnswerKeyImportResult>>;
+export function callProvider(input: ProviderCallInput & { task: "rubric-import" }): Promise<ProviderCallResult<RubricImportResult>>;
 export function callProvider(input: ProviderCallInput & { task: "vision-test" }): Promise<ProviderCallResult<VisionTestResult>>;
 export function callProvider(input: ProviderCallInput & { task: "admin-chat" }): Promise<ProviderCallResult<AdminChatResult>>;
 export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult>>;
-export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult | ReadingReviewResult | VisionTestResult | AdminChatResult>> {
+export function callProvider(input: ProviderCallInput): Promise<ProviderCallResult<ModelResult | QuestionImportResult | AnswerKeyImportResult | RubricImportResult | ReadingReviewResult | VisionTestResult | AdminChatResult>> {
   // Stop before the wire when the selected model provably cannot see.
   // A text-only model given page images either refuses or ignores them and invents a
   // draft; both look like a broken importer and both are billed. Naming the model

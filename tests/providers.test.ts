@@ -142,6 +142,111 @@ test("separate answer-key import uses its strict schema and filled-mark instruct
   assert.equal(body?.text.format.schema.properties.answers.items.properties.rubric.type, "array");
 });
 
+test("focused rubric import uses Gemma's image-aware OpenRouter chat path and parenthetical schema", async () => {
+  const extracted = {
+    rubrics: [{
+      questionNumber: 4,
+      maxScore: 1.5,
+      rubric: [
+        { label: "روش حل", description: "", points: 1 },
+        { label: "پاسخ نهایی", description: "عدد داخل پرانتز", points: 0.5 },
+      ],
+      complete: true,
+      issues: [],
+    }],
+    warnings: [],
+  };
+  let capturedUrl = "";
+  let capturedBody: Record<string, any> | undefined;
+  await mockFetch((url, init) => {
+    capturedUrl = url;
+    capturedBody = JSON.parse(String(init.body));
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify(extracted) }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 240, completion_tokens: 60 },
+    });
+  }, async () => {
+    const response = await callProvider({
+      provider: "openrouter",
+      model: "google/gemma-3-27b-it:free",
+      apiKey: "secret-openrouter",
+      prompt: "بازخوانی score criterion",
+      files: files.slice(0, 1),
+      task: "rubric-import",
+    });
+    assert.equal(response.result.rubrics[0].rubric[1].points, 0.5);
+    assert.deepEqual(response.usage, { inputTokens: 240, outputTokens: 60 });
+  });
+  assert.equal(capturedUrl, "https://openrouter.ai/api/v1/chat/completions");
+  assert.equal(capturedBody?.model, "google/gemma-3-27b-it:free");
+  assert.deepEqual(capturedBody?.reasoning, { enabled: false });
+  assert.deepEqual(capturedBody?.response_format, { type: "json_object" });
+  assert.equal(capturedBody?.messages[1].content.find((part: { type: string }) => part.type === "image_url").image_url.detail, "high");
+  assert.match(capturedBody?.messages[0].content, /خوانندهٔ دقیق ریزبارم/);
+  assert.match(capturedBody?.messages[0].content, /عدد داخل پرانتز/);
+  assert.match(capturedBody?.messages[0].content, /پاسخ دانش‌آموز را تصحیح نکن/);
+});
+
+test("Gemma rubric audits do not silently switch to another free model on an upstream 429", async () => {
+  let calls = 0;
+  await mockFetch(() => {
+    calls += 1;
+    return new Response(JSON.stringify({
+      error: {
+        message: "Provider returned error",
+        code: 429,
+        metadata: { raw: "google/gemma-3-27b-it:free is temporarily rate-limited upstream" },
+      },
+    }), { status: 429, headers: { "Content-Type": "application/json" } });
+  }, async () => {
+    await assert.rejects(
+      callProvider({
+        provider: "openrouter",
+        model: "google/gemma-3-27b-it:free",
+        apiKey: "secret-openrouter",
+        prompt: "score-only re-read",
+        files: files.slice(0, 1),
+        task: "rubric-import",
+      }),
+      (error) => error instanceof ProviderError && error.reason === "upstream-busy",
+    );
+  });
+  assert.equal(calls, 1, "the scored re-read must either use Gemma or fail and preserve the first read");
+});
+
+test("a free OpenRouter fallback on initial import is disclosed in its warnings", async () => {
+  let calls = 0;
+  const imported = {
+    expectedQuestionCount: 1,
+    questions: [{ number: 1, type: "short_answer", prompt: "سؤال", maxScore: 1, answer: "پاسخ", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] }],
+    warnings: [],
+  };
+  await mockFetch(() => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response(JSON.stringify({
+        error: {
+          message: "Provider returned error",
+          code: 429,
+          metadata: { raw: "google/gemma-3-27b-it:free is temporarily rate-limited upstream" },
+        },
+      }), { status: 429, headers: { "Content-Type": "application/json" } });
+    }
+    return Response.json({ choices: [{ message: { content: JSON.stringify(imported) }, finish_reason: "stop" }] });
+  }, async () => {
+    const result = await callProvider({
+      provider: "openrouter",
+      model: "google/gemma-3-27b-it:free",
+      apiKey: "secret-openrouter",
+      prompt: "question read",
+      files: files.slice(0, 1),
+      task: "question-import",
+    });
+    assert.ok(result.result.warnings.some((warning) => warning.includes("مدل جایگزین")));
+  });
+  assert.equal(calls, 2, "the first available free fallback is enough");
+});
+
 test("answer-key import salvages complete rows from truncated JSON and carries an empty batch", async () => {
   const bodies = [
     { output_text: '{"answers":[{"questionNumber":1,"answer":"پاسخ اول","selectedOptions":[],"complete":true,"issues":[]},{"questionNumber":2,"answer":"پاسخ ناقص"', usage: { input_tokens: 20, output_tokens: 10 } },

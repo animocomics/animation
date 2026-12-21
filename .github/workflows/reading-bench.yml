@@ -1,11 +1,12 @@
-name: Read the three photographs (live, TokenRouter)
+name: Read the three photographs and Physics 3 live smoke test
 
 # This workflow exists because the code sandbox cannot reach any AI vendor: only GitHub is
 # reachable from it. GitHub's own runners can reach the vendor, so the bench runs here, with the
 # operator's key taken from a secret and never printed.
 #
-# It is manual on purpose (workflow_dispatch): it spends the operator's quota, and the report is
-# something a person asks for, not something a push triggers overnight.
+# The reading job retains its existing push/schedule runs. Physics 3 is a separate synthetic-image
+# smoke test through the real Gemini provider and product route; it only runs on an explicit
+# workflow_dispatch with task=physics-grade because it spends provider quota.
 
 "on":
   # A push to the branch that carries the bench runs it too, with the defaults below. That way the
@@ -43,16 +44,27 @@ name: Read the three photographs (live, TokenRouter)
         description: "Comma-separated image paths in the repository"
         required: true
         default: "auto"
+      task:
+        description: "reading benchmark or Physics 3 live smoke test (synthetic typed fixtures)"
+        type: choice
+        options: [reading, physics-grade]
+        required: true
+        default: reading
+      physics_model:
+        description: "Gemini vision model for the Physics 3 grading sample"
+        required: true
+        default: gemini-2.5-flash
 
 permissions:
   contents: write
 
 concurrency:
-  group: reading-bench-${{ github.ref }}
+  group: reading-bench-${{ github.ref }}-${{ inputs.task || 'reading' }}
   cancel-in-progress: false
 
 jobs:
   read:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.task == 'reading' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -362,3 +374,68 @@ jobs:
             gemini-models.txt
             probe-image.txt
           if-no-files-found: warn
+
+  physics-grade:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.task == 'physics-grade' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check that the Gemini key is present (never print its value)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "::error::GEMINI_API_KEY is not available to this workflow. No provider request was made. Add it under Settings → Secrets and variables → Actions, then rerun."
+            exit 1
+          fi
+          echo "GEMINI_API_KEY is available; its value is hidden."
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build the production app for its real grading route
+        run: |
+          npm run build:source
+          npm run build:assets
+      - name: Fetch the pinned final exam PDF directly from main
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          pdf='14011017po67622866.pdf'
+          path="$RUNNER_TEMP/$pdf"
+          git cat-file -e "origin/main:$pdf"
+          git show "origin/main:$pdf" > "$path"
+          test -s "$path"
+          printf 'NOMREH_PHYSICS_PDF_PATH=%s\n' "$path" >> "$GITHUB_ENV"
+          sha=$(sha256sum "$path" | cut -d' ' -f1)
+          echo "Fetched main:$pdf; sha256=$sha"
+      - name: Create three synthetic answer sheets
+        run: node tools/physics-grading/create-fixtures.cjs --dir "$RUNNER_TEMP/physics-grade-fixtures"
+      - name: Run synthetic live smoke test through Gemini and /api/grade
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NOMREH_PHYSICS_MODEL: ${{ inputs.physics_model }}
+          NOMREH_LIVE_REPORT_PATH: ${{ runner.temp }}/physics-grading-report.md
+        run: |
+          node tools/physics-grading/acceptance.cjs \
+            --pdf "$NOMREH_PHYSICS_PDF_PATH" \
+            --fixtures "$RUNNER_TEMP/physics-grade-fixtures"
+      - name: Publish the redacted smoke-test summary
+        if: always()
+        env:
+          REPORT_PATH: ${{ runner.temp }}/physics-grading-report.md
+        run: |
+          set -euo pipefail
+          if [ -s "$REPORT_PATH" ]; then
+            cat "$REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The live smoke-test script did not write a report; inspect the preceding build/setup step." >> "$GITHUB_STEP_SUMMARY"
+          fi

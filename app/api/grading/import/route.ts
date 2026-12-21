@@ -11,13 +11,20 @@ import { claimPaidRequest, duplicateKey, releasePaidRequest } from "@/lib/server
 import { failImportJob, finishImportJob, findRunningImportJobByPrefix, setImportStep, startImportJob } from "@/lib/server/import-jobs";
 import { dataDirectoryPath } from "@/lib/server/db";
 import { readUserFile } from "@/lib/server/file-storage";
-import { preparePageImages } from "@/lib/server/pdf-vision";
+import { preparePageImages, splitLargeImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
 import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, recoverMissingQuestionImportResponses } from "@/lib/server/provider-import-batches";
 import { callBudget } from "@/lib/server/context-budget";
 import { planProviderFileBatchRun, runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "@/lib/server/providers";
+import {
+  buildRubricImportPrompt,
+  mergeRubricImportResponses,
+  mergeRubricReadIntoAnswerKey,
+  mergeRubricReadIntoQuestionImport,
+  type RubricImportResult,
+} from "@/lib/server/rubric-import-schema";
 import { PdfTextReadError, readPdfTextPages, textAsDocument } from "@/lib/server/pdf-text-reader";
 import {
   buildQuestionImportPrompt,
@@ -202,6 +209,113 @@ function importBatchScopeNote(mode: ImportInput["mode"], batchIndex: number, bat
   return `\n\nاین فقط ${label} از تصاویر فایل است؛ همهٔ تصویرهای PDF در این تماس حاضر نیستند. فقط از تصویرهای همین دسته و${hasTextLayer ? " متن دقیق استخراج‌شده‌ای که در همین پیام آمده" : " شواهدی که واقعاً در همین پیام دیده می‌شود"} استفاده کن. دربارهٔ تصویر یا صفحهٔ غایب حدس نزن؛ اگر سؤال ناقص است complete=false و علت را در issues بنویس. expectedQuestionCount را حذف کن، چون این دسته تعداد کل سؤال‌های کل فایل را نشان نمی‌دهد. خروجی دسته‌ها بعداً با هم ادغام می‌شود.`;
 }
 
+type RubricQuestionMap = Array<{ number: number; type: string; optionCount: number }>;
+type RubricAuditCallResponse = { result: RubricImportResult; usage: { inputTokens: number; outputTokens: number } };
+
+async function makeZoomedRubricImages(files: GradeApiRequest["files"]): Promise<GradeApiRequest["files"]> {
+  const zoomed: GradeApiRequest["files"] = [];
+  for (const file of files) zoomed.push(...await splitLargeImages([file], undefined, 2, 2));
+  return zoomed;
+}
+
+/**
+ * Gemma gets a separate, score-only second look at scans and formula-heavy PDF pages. It is deliberately optional:
+ * every planning/model failure leaves the successful first import untouched.
+ */
+async function runFocusedRubricRead(options: {
+  enabled: boolean;
+  mode: ImportInput["mode"];
+  provider: ProviderId;
+  preparedFiles: GradeApiRequest["files"];
+  role: string;
+  questionMap: RubricQuestionMap;
+  maxCalls: number;
+  callsAlreadyUsed: number;
+  onStep: (step: string) => void;
+  onCallStart: () => void;
+  onCallSuccess: () => void;
+  call: (input: { files: GradeApiRequest["files"]; prompt: string; batchCount: number }) => Promise<RubricAuditCallResponse>;
+}): Promise<{ result: RubricImportResult | null; usage: { inputTokens: number; outputTokens: number }; warnings: string[] }> {
+  const empty = { result: null, usage: { inputTokens: 0, outputTokens: 0 }, warnings: [] as string[] };
+  if (!options.enabled || !options.preparedFiles.length) return empty;
+
+  const remainingCalls = Math.max(0, options.maxCalls - options.callsAlreadyUsed);
+  if (!remainingCalls) {
+    return { ...empty, warnings: ["بازخوانی تکمیلی ریزبارم به سقف تماس‌های امن نرسید؛ نتیجهٔ خوانش اولیه بدون تغییر حفظ شد."] };
+  }
+
+  let auditFiles: GradeApiRequest["files"];
+  try {
+    // The combined import keeps full pages for context. For a manageable scan, use two
+    // line/band crops per page so parentheses are larger at the same `high` detail.
+    // Key-only imports already use close-up parts and do not need to be rasterized again.
+    auditFiles = options.mode === "answer-key-only" || options.preparedFiles.length > 20
+      ? options.preparedFiles
+      : await makeZoomedRubricImages(options.preparedFiles);
+  } catch {
+    auditFiles = options.preparedFiles;
+  }
+  const manifest: ProviderFileManifestEntry[] = auditFiles.map((file, index) => ({
+    file: index + 1,
+    sourceFile: 1,
+    name: file.name,
+    role: options.role,
+  }));
+
+  let planned: ReturnType<typeof planProviderFileBatchRun>;
+  try {
+    planned = planProviderFileBatchRun({
+      provider: options.provider,
+      files: auditFiles,
+      manifest,
+      maxCalls: options.maxCalls,
+    });
+  } catch (error) {
+    const detail = error instanceof ProviderError ? teacherSafeError(error).error : "برنامه‌ریزی تصویرهای بازخوانی کامل نشد.";
+    return { ...empty, warnings: [`بازخوانی تکمیلی ریزبارم انجام نشد؛ نتیجهٔ اولیه حفظ شد. ${detail}`] };
+  }
+  if (planned.batches.length > remainingCalls) {
+    return { ...empty, warnings: [`بازخوانی تکمیلی ریزبارم به ${planned.batches.length} درخواست نیاز داشت، اما ${remainingCalls} تماس امن باقی مانده بود؛ نتیجهٔ اولیه حفظ شد.`] };
+  }
+
+  const responses: RubricAuditCallResponse[] = [];
+  let failure: unknown;
+  for (const [batchIndex, batch] of planned.batches.entries()) {
+    if (batchIndex > 0 && planned.intervalMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, planned.intervalMs));
+    }
+    try {
+      options.onStep(`در حال بازخوانی بزرگ‌نمایی‌شدهٔ ریزبارم، دستهٔ ${batchIndex + 1} از ${planned.batches.length} (${batch.files.length} تصویر)`);
+    } catch {
+      /* A status-panel update is not allowed to invalidate the successful first read. */
+    }
+    const prompt = buildRubricImportPrompt(
+      JSON.stringify(batch.manifest),
+      options.questionMap,
+      { batchIndex, batchCount: planned.batches.length },
+    );
+    options.onCallStart();
+    try {
+      responses.push(await options.call({ files: batch.files, prompt, batchCount: planned.batches.length }));
+      options.onCallSuccess();
+    } catch (error) {
+      failure = error;
+      break;
+    }
+  }
+
+  const usage = responses.reduce((sum, response) => ({
+    inputTokens: sum.inputTokens + response.usage.inputTokens,
+    outputTokens: sum.outputTokens + response.usage.outputTokens,
+  }), { inputTokens: 0, outputTokens: 0 });
+  const failureWarning = failure === undefined
+    ? []
+    : [`بازخوانی تکمیلی ریزبارم ${responses.length ? `پس از ${responses.length} دسته` : ""} کامل نشد؛ دسته‌های معتبرِ خوانده‌شده نگه داشته شدند و خوانش اولیه حذف نشد.${failure instanceof ProviderError ? ` ${teacherSafeError(failure).error}` : " سرویس‌دهنده پاسخ نداد."}`];
+  if (!responses.length) return { ...empty, warnings: failureWarning };
+  const result = mergeRubricImportResponses(responses.map((response) => response.result));
+  return { result, usage, warnings: failureWarning };
+}
+
 /**
  * "Did my reading survive?"
  *
@@ -294,6 +408,7 @@ export async function POST(request: Request) {
     // requests are needed. This also keeps the separate-key path away from reverse-proxy timeouts.
     void (async () => {
       let providerCallStarted = false;
+      let providerCallsStarted = 0;
       let providerCallsSucceeded = 0;
       try {
         const { providerFiles, manifest, textPlan } = await prepareImportSources(
@@ -319,7 +434,7 @@ export async function POST(request: Request) {
               setImportStep(started.job.id, step);
               logImport(`answer-key batch ${batchIndex + 1}/${batchCount}: ${fileCount} image(s)`);
             },
-            onCallStart: () => { providerCallStarted = true; },
+            onCallStart: () => { providerCallStarted = true; providerCallsStarted += 1; },
             onCallSuccess: () => { providerCallsSucceeded += 1; },
             call: ({ files: batchFiles, prompt, batchCount }) => callProvider({
               ...config,
@@ -331,6 +446,49 @@ export async function POST(request: Request) {
           });
           setImportStep(started.job.id, "در حال ادغام کلیدهای خوانده‌شده");
           const merged = mergeAnswerKeyProviderResponses(batchRun.responses, providerFiles.length);
+          const rubricAudit = await runFocusedRubricRead({
+            enabled: config.provider === "openrouter"
+              && /gemma/i.test(config.model)
+              && files.length === 1
+              && files[0].type === "application/pdf"
+              && (!textPlan || textPlan.scanned || textPlan.formulaPages.length > 0)
+              && merged.result.answers.length > 0,
+            mode: input.mode,
+            provider: config.provider,
+            preparedFiles: providerFiles,
+            role: ROLE_LABELS[input.sources[0].kind],
+            questionMap: answerKeyQuestionMap.map((question) => ({
+              number: question.number,
+              type: question.type,
+              optionCount: question.options.length,
+            })),
+            maxCalls: callBudget(process.env, config.provider).maxCalls,
+            callsAlreadyUsed: providerCallsStarted,
+            onStep: (step) => { setImportStep(started.job.id, step); logImport(step); },
+            onCallStart: () => { providerCallStarted = true; providerCallsStarted += 1; },
+            onCallSuccess: () => { providerCallsSucceeded += 1; },
+            call: ({ files: auditFiles, prompt }) => callProvider({
+              ...config,
+              task: "rubric-import",
+              prompt,
+              files: auditFiles,
+            }),
+          });
+          if (rubricAudit.result) {
+            const reconciled = mergeRubricReadIntoAnswerKey(merged.result, rubricAudit.result);
+            merged.result = {
+              ...reconciled.result,
+              warnings: [...new Set([...reconciled.result.warnings, ...reconciled.warnings, ...rubricAudit.warnings])].slice(0, 100),
+            };
+            merged.usage = {
+              inputTokens: merged.usage.inputTokens + rubricAudit.usage.inputTokens,
+              outputTokens: merged.usage.outputTokens + rubricAudit.usage.outputTokens,
+            };
+            logImport(`Gemma rubric re-read: ${reconciled.improvedQuestionNumbers.length} answer-key row(s) updated`);
+          } else if (rubricAudit.warnings.length) {
+            merged.result = { ...merged.result, warnings: [...new Set([...merged.result.warnings, ...rubricAudit.warnings])].slice(0, 100) };
+            logImport("Gemma rubric re-read skipped or failed; original answer-key extraction retained");
+          }
           if (!merged.result.answers.length) {
             throw new ProviderError("از فایل کلید هیچ ردیف شماره‌دار و قابل‌خواندنی برنگشت؛ فایل اصلی را بررسی کنید. هیچ پاسخ حدسی ذخیره نشد.", 422);
           }
@@ -402,7 +560,7 @@ export async function POST(request: Request) {
             setImportStep(started.job.id, step);
             logImport(`question batch ${batchIndex + 1}/${batchCount}: ${fileCount} image(s)`);
           },
-          onCallStart: () => { providerCallStarted = true; },
+          onCallStart: () => { providerCallStarted = true; providerCallsStarted += 1; },
           onCallSuccess: () => { providerCallsSucceeded += 1; },
           call: ({ files: batchFiles, prompt, batchCount }) => callProvider({
             ...config,
@@ -421,6 +579,7 @@ export async function POST(request: Request) {
         const recoveryCallLimit = Math.max(0, Math.min(24, totalCallBudget - batchRun.batches.length));
         const targetedRecoveryCall = (expectedQuestionCount: number, questionNumbers: number[]) => {
           providerCallStarted = true;
+          providerCallsStarted += 1;
           return callProvider({
             ...config,
             task: "question-import",
@@ -588,6 +747,58 @@ export async function POST(request: Request) {
           );
           response = mergeQuestionResponses();
           draft = normalizeImportedQuestions(response.result);
+        }
+
+        const rubricAudit = await runFocusedRubricRead({
+          enabled: config.provider === "openrouter"
+            && /gemma/i.test(config.model)
+            && files.length === 1
+            && files[0].type === "application/pdf"
+            && (!textPlan || textPlan.scanned || textPlan.formulaPages.length > 0)
+            && response.result.questions.length > 0,
+          mode: input.mode,
+          provider: config.provider,
+          preparedFiles: providerFiles,
+          role: ROLE_LABELS[input.sources[0].kind],
+          questionMap: response.result.questions.map((question) => ({
+            number: question.number,
+            type: question.type,
+            optionCount: question.options.length,
+          })),
+          maxCalls: totalCallBudget,
+          callsAlreadyUsed: providerCallsStarted,
+          onStep: (step) => { setImportStep(started.job.id, step); logImport(step); },
+          onCallStart: () => { providerCallStarted = true; providerCallsStarted += 1; },
+          onCallSuccess: () => { providerCallsSucceeded += 1; },
+          call: ({ files: auditFiles, prompt }) => callProvider({
+            ...config,
+            task: "rubric-import",
+            prompt,
+            files: auditFiles,
+          }),
+        });
+        if (rubricAudit.result) {
+          const reconciled = mergeRubricReadIntoQuestionImport(response.result, rubricAudit.result);
+          response = {
+            ...response,
+            result: {
+              ...reconciled.result,
+              warnings: [...new Set([...reconciled.result.warnings, ...reconciled.warnings, ...rubricAudit.warnings])].slice(0, 100),
+            },
+            usage: {
+              inputTokens: response.usage.inputTokens + rubricAudit.usage.inputTokens,
+              outputTokens: response.usage.outputTokens + rubricAudit.usage.outputTokens,
+            },
+          };
+          draft = normalizeImportedQuestions(response.result);
+          logImport(`Gemma rubric re-read: ${reconciled.improvedQuestionNumbers.length} question row(s) updated`);
+        } else if (rubricAudit.warnings.length) {
+          response = {
+            ...response,
+            result: { ...response.result, warnings: [...new Set([...response.result.warnings, ...rubricAudit.warnings])].slice(0, 100) },
+          };
+          draft = normalizeImportedQuestions(response.result);
+          logImport("Gemma rubric re-read skipped or failed; original question extraction retained");
         }
 
         // A question that was read but needs a human eye carries its own note. It is shown

@@ -26,6 +26,7 @@ test("the refusal explains the fix and that it cost nothing", () => {
 
 test("only work that carries files needs vision", () => {
   assert.equal(taskNeedsVision("question-import", true), true);
+  assert.equal(taskNeedsVision("rubric-import", true), true);
   assert.equal(taskNeedsVision("grading", true), true);
   assert.equal(taskNeedsVision("vision-test", true), true, "the admin probe must be blocked for known text-only models too");
   assert.equal(taskNeedsVision("question-import", false), false, "a text-only task is still allowed");
