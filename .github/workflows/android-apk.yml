@@ -208,6 +208,8 @@ jobs:
           echo "NOMREH_ANDROID_CANVAS_PACKAGE=$RUNNER_TEMP/android-canvas" >> "$GITHUB_ENV"
 
       - name: Prove the built platform server before packaging it
+        env:
+          NOMREH_PDF_RENDER_ENGINE: pdfium
         run: node tools/android/prove-server.cjs
 
       - name: Package the complete on-device server into the APK assets

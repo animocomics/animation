@@ -24,6 +24,7 @@ test("the domain-local Node gate honors PDF.js 6's 22.13 floor", () => {
 test("Kaya does not default to a text-only or key-unsupported model", () => {
   assert.equal(RECOMMENDED_MODELS.kaya, "", "Kaya model access is key-specific; require the admin to choose from account discovery");
   assert.ok(FALLBACK_MODEL_OPTIONS.kaya.some((model) => visionVerdict(model) === "yes"), "the model picker must offer known vision-capable candidates");
+  assert.ok(FALLBACK_MODEL_OPTIONS.kaya.every((model) => visionVerdict(model) !== "no"), "known text-only models must not be suggested for reading attachments");
   assert.equal(SUPPORTS_ACCOUNT_MODEL_DISCOVERY.kaya, true);
 });
 

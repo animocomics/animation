@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { callBudget } from "../lib/server/context-budget";
 import { buildGradingPrompt, callProvider, ProviderError } from "../lib/server/providers";
 import { normalizeImportedQuestions } from "../lib/server/question-import-schema";
 import type { GradeApiRequest, ProviderId } from "../lib/types";
@@ -59,6 +60,8 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
     assert.equal((init.headers as Record<string, string>).Authorization, "Bearer secret-openai");
     const body = JSON.parse(String(init.body));
     assert.equal(body.store, false);
+    assert.equal(body.temperature, 0.1, "structured transcription uses low sampling temperature on the real Responses request");
+    assert.equal(body.max_output_tokens, 32_768, "the request uses the same model-specific ceiling as the planner");
     assert.equal(body.text.format.strict, true);
     assert.match(body.instructions, /سیاه\/پرشده/);
     assert.match(body.instructions, /برای هر criterionId دقیقاً یک عضو/);
@@ -71,6 +74,46 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
     assert.equal(response.result.detectedStudentName, "سارا محمدی");
     assert.deepEqual(response.usage, { inputTokens: 120, outputTokens: 30 });
   });
+});
+
+test("planner, OpenRouter request and parameter fallback share the global-capped per-call budget and low temperature", async () => {
+  const saved = {
+    global: process.env.NOMREH_MAX_OUTPUT_TOKENS,
+    perCall: process.env.NOMREH_CALL_OUTPUT_TOKENS,
+  };
+  process.env.NOMREH_MAX_OUTPUT_TOKENS = "4096";
+  process.env.NOMREH_CALL_OUTPUT_TOKENS = "8192";
+  let requests = 0;
+  try {
+    await mockFetch((url, init) => {
+      requests += 1;
+      assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.max_tokens, 4096, "a per-call setting above the global cap cannot raise the planner or outgoing request");
+      if (requests === 1) {
+        assert.equal(body.temperature, 0.1);
+        assert.ok(body.response_format);
+        return Response.json({ error: { message: "Unsupported parameter: response_format is not supported for this model." } }, { status: 400 });
+      }
+      assert.equal(body.temperature, 0.1, "a fallback for another field must keep the transcription temperature");
+      assert.equal(body.response_format, undefined);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(modelResult) }, finish_reason: "stop" }] });
+    }, async () => {
+      assert.equal(callBudget(process.env, "openrouter", "openai/gpt-4o").outputTokens, 4096);
+      const response = await callProvider({
+        provider: "openrouter",
+        model: "openai/gpt-4o",
+        apiKey: "secret-openrouter",
+        prompt: "prompt",
+        files: files.slice(0, 1),
+      });
+      assert.equal(response.result.detectedStudentName, "سارا محمدی");
+      assert.equal(requests, 2, "one parameter rejection permits exactly one bounded retry");
+    });
+  } finally {
+    if (saved.global === undefined) delete process.env.NOMREH_MAX_OUTPUT_TOKENS; else process.env.NOMREH_MAX_OUTPUT_TOKENS = saved.global;
+    if (saved.perCall === undefined) delete process.env.NOMREH_CALL_OUTPUT_TOKENS; else process.env.NOMREH_CALL_OUTPUT_TOKENS = saved.perCall;
+  }
 });
 
 test("question import uses a separate strict schema and no-guessing instructions", async () => {
@@ -295,6 +338,8 @@ test("Z.AI GLM adapter uses Chat Completions, native image parts, JSON mode and 
     const body = JSON.parse(String(init.body));
     assert.equal(body.model, "glm-5.3-flash");
     assert.equal(body.stream, false);
+    assert.equal(body.temperature, 0.1, "reading uses low sampling temperature instead of Z.AI's old temperature 1");
+    assert.equal(body.max_tokens, 32_768);
     assert.deepEqual(body.response_format, { type: "json_object" });
     assert.deepEqual(body.thinking, { type: "enabled", clear_thinking: false });
     assert.equal(body.reasoning_effort, "max");
@@ -325,6 +370,7 @@ test("MiniMax adapter uses M3.1 multimodal Chat Completions without unsupported 
     assert.equal(body.reasoning_effort, "max");
     assert.deepEqual(body.thinking, { type: "adaptive" });
     assert.equal(body.reasoning_split, true);
+    assert.equal(body.temperature, 0.1);
     assert.equal(body.max_completion_tokens, 32768);
     assert.ok(!("response_format" in body));
     const image = body.messages[1].content.find((part: { type: string }) => part.type === "image_url");
@@ -348,6 +394,7 @@ test("Mistral Large 4 adapter uses high reasoning, JSON mode, string image URLs 
     const body = JSON.parse(String(init.body));
     assert.equal(body.model, "mistral-large-4");
     assert.equal(body.reasoning_effort, "high");
+    assert.equal(body.temperature, 0.1);
     assert.deepEqual(body.response_format, { type: "json_object" });
     const image = body.messages[1].content.find((part: { type: string }) => part.type === "image_url");
     assert.equal(image.image_url, "data:image/png;base64,cG5nLXRlc3QtZGF0YQ==");
@@ -370,6 +417,7 @@ test("Inkling adapter uses official Tinker Messages image blocks, high effort an
     const body = JSON.parse(String(init.body));
     assert.equal(body.model, "thinkingmachines/Inkling-Small:peft:262144:sampling-nvfp4");
     assert.deepEqual(body.output_config, { effort: "high" });
+    assert.equal(body.temperature, 0.1);
     assert.match(body.system, /JSON Schema/);
     const image = body.messages[0].content.find((part: { type: string }) => part.type === "image");
     assert.deepEqual(image.source, { type: "base64", media_type: "image/png", data: "cG5nLXRlc3QtZGF0YQ==" });
@@ -391,6 +439,8 @@ test("Gemini adapter sends inline PDF/image data and parses fenced JSON", async 
     assert.equal((init.headers as Record<string, string>)["x-goog-api-key"], "secret-gemini");
     const body = JSON.parse(String(init.body));
     assert.equal(body.generationConfig.responseMimeType, "application/json");
+    assert.equal(body.generationConfig.maxOutputTokens, 65_536);
+    assert.equal(body.generationConfig.temperature, 0.1);
     assert.equal(body.generationConfig.responseSchema, undefined);
     assert.equal(body.generationConfig.responseJsonSchema.additionalProperties, false);
     assert.equal(body.generationConfig.responseJsonSchema.properties.questions.items.properties.evidence.properties.page.type[1], "null");
@@ -410,6 +460,8 @@ test("Gemini legacy model IDs keep a compatible config without Gemini 3 thinking
     // 2.5 uses thinkingBudget (tokens), not the 3.x thinkingLevel — and no media
     // resolution field, which older models reject outright.
     assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+    assert.equal(body.generationConfig.maxOutputTokens, 65_536);
+    assert.equal(body.generationConfig.temperature, 0.1);
     assert.equal(body.generationConfig.mediaResolution, undefined);
     assert.equal(body.generationConfig.responseJsonSchema.type, "object");
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(modelResult) }] } }] });
@@ -547,6 +599,31 @@ test("admin chat sends free-form text to the selected OpenAI model and parses pl
   });
 });
 
+test("admin chat task ceiling also respects the shared global and per-call output caps", async () => {
+  const saved = {
+    global: process.env.NOMREH_MAX_OUTPUT_TOKENS,
+    perCall: process.env.NOMREH_CALL_OUTPUT_TOKENS,
+  };
+  process.env.NOMREH_MAX_OUTPUT_TOKENS = "2048";
+  process.env.NOMREH_CALL_OUTPUT_TOKENS = "4096";
+  try {
+    await mockFetch((url, init) => {
+      assert.equal(url, "https://api.openai.com/v1/responses");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.max_output_tokens, 2048, "admin-chat's 4096 task cap must not overrun the lower shared global cap");
+      return Response.json({ output_text: "پاسخ آزمایشی", usage: { input_tokens: 1, output_tokens: 1 } });
+    }, async () => {
+      assert.equal(callBudget(process.env, "openai", "gpt-4.1").outputTokens, 2048);
+      await callProvider({
+        provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "سلام", files: [], task: "admin-chat",
+      });
+    });
+  } finally {
+    if (saved.global === undefined) delete process.env.NOMREH_MAX_OUTPUT_TOKENS; else process.env.NOMREH_MAX_OUTPUT_TOKENS = saved.global;
+    if (saved.perCall === undefined) delete process.env.NOMREH_CALL_OUTPUT_TOKENS; else process.env.NOMREH_CALL_OUTPUT_TOKENS = saved.perCall;
+  }
+});
+
 test("admin chat uses the selected OpenRouter model without JSON mode or silent fallback", async () => {
   let calls = 0;
   await mockFetch((url, init) => {
@@ -573,6 +650,39 @@ test("admin chat reports the provider's exact OpenAI refusal detail", async () =
       callProvider({ provider: "openai", model: "gpt-4.1", apiKey: "secret-openai", prompt: "سلام", files: [], task: "admin-chat" }),
       (error) => error instanceof ProviderError && error.status === 403 && error.message.includes("HTTP 403") && error.message.includes("model access denied"),
     );
+  });
+});
+
+test("Kaya's opaque 400 on an image says it was rejected before reading and is not retried", async () => {
+  let requests = 0;
+  await mockFetch((url, init) => {
+    requests += 1;
+    assert.equal(url, "https://kayaai.ir/api/chat/completions");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.model, "google/gemma-4-26b-a4b-it:tee", "the exact selected model is kept");
+    assert.ok(body.messages[1].content.some((part: { type?: string }) => part.type === "image_url"), "the uploaded file reaches Kaya as an image part");
+    return Response.json({ error: { message: "درخواست ناموفق بود" } }, { status: 400 });
+  }, async () => {
+    await assert.rejects(
+      callProvider({
+        provider: "kaya",
+        model: "google/gemma-4-26b-a4b-it:tee",
+        apiKey: "secret-kaya",
+        prompt: "این تصویر را دقیق بخوان.",
+        files: [{ name: "sheet.png", type: "image/png", data: "aGVsbG8=" }],
+        task: "admin-chat",
+      }),
+      (error) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.status, 400);
+        assert.equal(error.reason, "image-request-rejected");
+        assert.match(error.message, /فایل به خوانش نرسید/);
+        assert.match(error.message, /آزمون تصویرِ همین مدل/);
+        assert.match(error.message, /درخواست ناموفق بود/);
+        return true;
+      },
+    );
+    assert.equal(requests, 1, "an opaque 400 must not trigger a potentially billed resend");
   });
 });
 

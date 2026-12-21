@@ -49,7 +49,7 @@ jobs:
       - name: Check out the branch this was triggered from
         uses: actions/checkout@v4
 
-      - name: Use Node 22.22.3 (meets PDF.js 6.5.438's engine floor)
+      - name: Use Node 22.22.3 (meets PDF.js 6 and ClawPDF/PDFium engine floors)
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.3'

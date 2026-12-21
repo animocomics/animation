@@ -9,6 +9,7 @@ import { assertKayaHostAllowed, describeEgressFailure, kayaAgent, kayaBaseUrl, t
 import { clearRegionBlocked, markRegionBlocked } from "./region-block";
 import { taskNeedsVision, textOnlyMessage, textOnlyReason } from "./vision-capability";
 import { isJsonParserErrorMessage } from "../error-message";
+import { effectiveOutputTokenLimit } from "./model-output-limits";
 
 export const DEFAULT_MODELS: Record<ProviderId, string> = RECOMMENDED_MODELS;
 
@@ -37,6 +38,7 @@ export type VisionTestResult = { digit: string };
 export type AdminChatResult = { text: string };
 
 const VISION_TEST_OUTPUT_TOKENS = 128;
+const TRANSCRIPTION_TEMPERATURE = 0.1;
 
 interface ProviderCallInput {
   provider: ProviderId;
@@ -51,6 +53,23 @@ interface ProviderCallInput {
   allowEmptyAnswerKeyBatch?: boolean;
   /** Source address and host override for the Kaya request only. */
   egress?: KayaEgressConfig;
+}
+
+/** One task-aware answer cap shared by every API adapter and the planner's model-specific cap. */
+function outputTokensFor(input: Pick<ProviderCallInput, "provider" | "model" | "task">, model = input.model): number {
+  const limit = effectiveOutputTokenLimit(input.provider, model);
+  if (input.task === "vision-test") return Math.min(limit, VISION_TEST_OUTPUT_TOKENS);
+  if (input.task === "admin-chat") return Math.min(limit, 4096);
+  // Word review is intentionally a short structured correction, not a second full grading answer.
+  return input.task === "reading-review" ? Math.min(limit, 4096) : limit;
+}
+
+/** Responses API sampling is only sent for the known temperature-capable GPT families. */
+function responsesSampling(input: ProviderCallInput): { temperature?: number } {
+  if (input.provider !== "openai") return {};
+  return /^(?:gpt-4o|gpt-4\.1)(?:[-./:]|$)/i.test(input.model)
+    ? { temperature: TRANSCRIPTION_TEMPERATURE }
+    : {};
 }
 
 interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult | RubricImportResult | VisionTestResult | AdminChatResult> {
@@ -605,6 +624,34 @@ function providerTimeoutMs(): number {
 export function isVisionRejection(status: number, detail: string): boolean {
   if (status !== 400 && status !== 404 && status !== 422) return false;
   return /image_url|image input|input_image|images? (?:are |is )?not supported|does not support (?:image|vision|multimodal)|only support(?:s)? text|text-only|invalid.*(?:image|content).*type|unsupported content type/i.test(detail);
+}
+
+/**
+ * Some gateways collapse every image-payload failure into this unhelpful 400.
+ * It is not proof that a model is text-only, but when the same chat succeeds without
+ * files, it does prove that the file-bearing request was refused before a reading was
+ * returned. Keep this separate from `isVisionRejection`, which needs an explicit
+ * modality clue before claiming the model cannot see.
+ */
+export function isOpaqueImageRequestRejection(status: number, detail: string): boolean {
+  if (status !== 400) return false;
+  const candidates = [String(detail || "")];
+  try {
+    const payload = JSON.parse(detail) as { error?: string | { message?: string }; message?: string };
+    if (typeof payload.error === "string") candidates.push(payload.error);
+    else if (payload.error?.message) candidates.push(payload.error.message);
+    if (payload.message) candidates.push(payload.message);
+  } catch {
+    // The gateway may have returned its short message without a JSON wrapper.
+  }
+  return candidates.some((candidate) => {
+    const normalized = candidate
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/[.!،]+$/g, "")
+      .toLowerCase();
+    return /^(?:request failed|the request failed|درخواست ناموفق بود)$/.test(normalized);
+  });
 }
 
 const VISION_REJECTION_MESSAGE =
@@ -1193,7 +1240,8 @@ async function callOpenAI(input: ProviderCallInput): Promise<ProviderCallResult>
           },
         },
       }),
-      max_output_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : input.model.includes("gpt-4o") ? 16384 : 32768,
+      max_output_tokens: outputTokensFor(input),
+      ...responsesSampling(input),
       ...(input.provider === "openai" ? { store: false } : {}),
     }),
   });
@@ -1249,9 +1297,9 @@ async function callZai(input: ProviderCallInput): Promise<ProviderCallResult> {
       ...(input.task === "admin-chat" ? {} : { response_format: { type: "json_object" } }),
       thinking: input.task === "vision-test" || input.task === "admin-chat" ? { type: "enabled", clear_thinking: true } : { type: "enabled", clear_thinking: false },
       reasoning_effort: input.task === "vision-test" || input.task === "admin-chat" ? "low" : "max",
-      temperature: 1,
+      temperature: TRANSCRIPTION_TEMPERATURE,
       top_p: 0.95,
-      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : 32768,
+      max_tokens: outputTokensFor(input),
       stream: false,
     }),
   });
@@ -1298,8 +1346,9 @@ async function callMiniMax(input: ProviderCallInput): Promise<ProviderCallResult
         thinking: { type: "adaptive" },
         ...(input.model.startsWith("MiniMax-M3.1") ? { reasoning_effort: "max" } : {}),
         reasoning_split: true,
+        temperature: TRANSCRIPTION_TEMPERATURE,
       }),
-      max_completion_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : 32768,
+      max_completion_tokens: outputTokensFor(input),
       stream: false,
     }),
   });
@@ -1332,7 +1381,8 @@ async function callMistral(input: ProviderCallInput): Promise<ProviderCallResult
       ],
       ...(input.task === "admin-chat" ? {} : { response_format: { type: "json_object" } }),
       reasoning_effort: input.task === "vision-test" || input.task === "admin-chat" ? "low" : "high",
-      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : 32768,
+      ...(input.task === "admin-chat" ? {} : { temperature: TRANSCRIPTION_TEMPERATURE }),
+      max_tokens: outputTokensFor(input),
       stream: false,
     }),
   });
@@ -1511,15 +1561,12 @@ async function callOpenRouter(input: ProviderCallInput): Promise<ProviderCallRes
 /**
  * Builds the Chat Completions body for the providers that use that contract.
  *
- * `max_tokens` is the one number that matters here. It used to be a fixed 32768:
- * a gateway that caps completion tokens lower rejects the request before producing
- * anything, while the input side — the page images — may already be counted, so the
- * operator pays and gets no answer. NOMREH_MAX_OUTPUT_TOKENS lets the host match
- * whatever the gateway actually allows, and the default stays generous.
+ * `max_tokens` is the same effective limit used by the planner and the fallback: a 65,536-token
+ * global ceiling, optionally lowered by the operator and always capped by the selected model's
+ * published catalogue limit (or a conservative family fallback).
  */
-function maxOutputTokens(): number {
-  const configured = Number(process.env.NOMREH_MAX_OUTPUT_TOKENS || "");
-  return Number.isFinite(configured) && configured >= 1024 ? Math.min(configured, 65536) : 32768;
+function maxOutputTokens(input: ProviderCallInput, model = input.model): number {
+  return outputTokensFor(input, model);
 }
 
 function chatCompletionBody(input: ProviderCallInput, model: string) {
@@ -1530,8 +1577,8 @@ function chatCompletionBody(input: ProviderCallInput, model: string) {
       { role: "user", content: chatContent(input, "object", "high") },
     ],
     ...(input.task === "admin-chat" ? {} : { response_format: { type: "json_object" } }),
-    max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : maxOutputTokens(),
-    temperature: 0.2,
+    max_tokens: maxOutputTokens(input, model),
+    temperature: TRANSCRIPTION_TEMPERATURE,
     stream: false,
     // Free OpenRouter models are reasoning models, and their thinking is charged to the same
     // max_tokens as the answer. With thinking on, the budget can be spent before a single
@@ -1549,23 +1596,19 @@ function reasoningAllowedBody(input: ProviderCallInput, model: string) {
 }
 
 /**
- * The same body with every optional knob removed.
- *
- * Some gateways answer 400 to `response_format`, a large `max_tokens`, `temperature`
- * or per-image `detail` — the request is refused before inference, so the operator
- * gets nothing back and has no way to tell which field the gateway disliked. One
- * bounded retry with the plainest possible body turns that dead end into an answer.
- * It is deliberately limited to 400-with-a-parameter-name: a 401/402/429/5xx is a
- * different problem, and re-sending page images on those would only cost money.
+ * The same body without optional JSON/detail/reasoning fields. It keeps the exact output ceiling
+ * used by the planner and first request; temperature is preserved unless the refusal named it.
+ * This bounded retry is deliberately limited to a 400/422 parameter rejection, not a 401/402/429/5xx.
  */
-function plainChatCompletionBody(input: ProviderCallInput, model: string) {
+function plainChatCompletionBody(input: ProviderCallInput, model: string, keepTemperature = false) {
   return {
     model,
     messages: [
       { role: "system", content: systemInstructionsWithSchema(input) },
       { role: "user", content: chatContent(input) },
     ],
-    max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : Math.min(maxOutputTokens(), 8192),
+    max_tokens: maxOutputTokens(input, model),
+    ...(keepTemperature && input.task !== "admin-chat" ? { temperature: TRANSCRIPTION_TEMPERATURE } : {}),
     stream: false,
   };
 }
@@ -1653,7 +1696,11 @@ async function callKayaModel(
           "Content-Type": "application/json",
           ...(input.provider === "openrouter" ? OPENROUTER_HEADERS : {}),
         },
-        body: JSON.stringify(plainChatCompletionBody(input, model)),
+        body: JSON.stringify(plainChatCompletionBody(
+          input,
+          model,
+          !/temperature/i.test(detail) && /response_format|json_object|json schema|max_tokens|max_completion_tokens|detail|reasoning/i.test(detail),
+        )),
         ...(egressAgent ? { dispatcher: egressAgent } : {}),
       } as RequestInit, isLocalKayaHost(input.egress)).catch(() => null);
       if (retried) {
@@ -1687,12 +1734,17 @@ async function callKayaModel(
         .replace(/\s+/g, " ")
         .slice(0, 500);
       if (isRegionBlocked(status, detail)) markRegionBlocked(input.provider, detail.slice(0, 200));
+      const genericImageRejection = input.files.length > 0
+        && isOpaqueImageRequestRejection(status, detail || refusalText || rawDetail);
       const explanation = isRegionBlocked(status, detail)
         ? REGION_BLOCKED_MESSAGE
         : isVisionRejection(status, detail)
           ? VISION_REJECTION_MESSAGE
-          : `${serviceName} درخواست را رد کرد (HTTP ${status})`;
-      throw new ProviderError(`${explanation}${rawDetail ? `\nجزئیات مستقیم سرویس: ${rawDetail}` : ""}`, status, `http-${status}`);
+          : genericImageRejection
+            ? `${serviceName} درخواستِ حاوی تصویر را رد کرد و فقط خطای کلی «درخواست ناموفق بود» برگرداند. فایل به خوانش نرسید؛ از این پیام نمی‌شود فهمید مدل برای این حساب تصویر نمی‌پذیرد یا درگاه قالب تصویر را رد کرده است. فعلاً همان فایل را دوباره نفرستید. در «اتصال هوش مصنوعی» آزمون تصویرِ همین مدل را اجرا کنید؛ اگر آزمون موفق است، متن خطا، نام مدل و زمان رخداد را برای پشتیبانی ${serviceName} بفرستید؛ شناسهٔ request در این صفحه داخلی سامانه است.`
+            : `${serviceName} درخواست را رد کرد (HTTP ${status})`;
+      const code = genericImageRejection ? "image-request-rejected" : `http-${status}`;
+      throw new ProviderError(`${explanation}${rawDetail ? `\nجزئیات مستقیم سرویس: ${rawDetail}` : ""}`, status, code);
     }
     if (isVisionRejection(status, detail)) {
       throw new ProviderError(VISION_REJECTION_MESSAGE, 400, "vision-required");
@@ -1755,7 +1807,7 @@ async function callKayaModel(
       const spent = (payload.usage as { completion_tokens_details?: { reasoning_tokens?: number } } | undefined)
         ?.completion_tokens_details?.reasoning_tokens;
       const reasonNote = firstReason === "length" || firstReason === undefined
-        ? `این مدل پیش از پاسخ‌دادن «فکر» می‌کند و کل سهمیهٔ پاسخش (${maxOutputTokens()} توکن) صرف فکر کردن شد${spent ? ` (${spent} توکن فکر)` : ""}؛ پس چیزی برای نوشتن نماند.`
+        ? `این مدل پیش از پاسخ‌دادن «فکر» می‌کند و کل سهمیهٔ پاسخش (${maxOutputTokens(input, model)} توکن) صرف فکر کردن شد${spent ? ` (${spent} توکن فکر)` : ""}؛ پس چیزی برای نوشتن نماند.`
         : `پاسخ خالی برگشت (finish_reason=${firstReason}).`;
       throw new ProviderError(
         `مدل «${model}» پاسخ خالی برگرداند. ${reasonNote} این مشکل مدل است، نه کلید یا برگهٔ شما؛ یک مدل تصویری دیگر انتخاب کنید — مثلاً openrouter/free که خودش مدل مناسب را برمی‌دارد.`,
@@ -1818,7 +1870,8 @@ async function callInkling(input: ProviderCallInput): Promise<ProviderCallResult
       system: systemInstructionsWithSchema(input),
       messages: [{ role: "user", content }],
       output_config: { effort: input.task === "vision-test" || input.task === "admin-chat" ? "low" : "high" },
-      max_tokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : 32768,
+      ...(input.task === "admin-chat" ? {} : { temperature: TRANSCRIPTION_TEMPERATURE }),
+      max_tokens: outputTokensFor(input),
     }),
   });
   const payload = await responseJson(response, PROVIDER_LABELS.inkling, input.task === "admin-chat");
@@ -1911,8 +1964,8 @@ async function callGemini(input: ProviderCallInput): Promise<ProviderCallResult>
           // as "slow" without any gain in accuracy.
           ...(geminiThinkingConfig(input.model) ? { thinkingConfig: geminiThinkingConfig(input.model) } : {}),
           ...(geminiMediaResolution(input.model) ? { mediaResolution: { level: geminiMediaResolution(input.model) } } : {}),
-          maxOutputTokens: input.task === "vision-test" ? VISION_TEST_OUTPUT_TOKENS : input.task === "admin-chat" ? 4096 : 32768,
-          temperature: 0.1,
+          maxOutputTokens: outputTokensFor(input),
+          temperature: TRANSCRIPTION_TEMPERATURE,
         },
       }),
     },

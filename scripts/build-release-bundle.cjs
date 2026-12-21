@@ -100,16 +100,23 @@ function verifyBuild() {
     path.join(STANDALONE, "server.js"),
     path.join(STANDALONE, "node_modules", "@napi-rs", "canvas-linux-x64-gnu", "skia.linux-x64-gnu.node"),
     /*
-     * PDF.js resolves these assets at runtime by paths its module computes, so Next's file tracer
-     * cannot see them. The worker, Unicode CMaps, standard fonts, and PDF.js 6's JBIG2/JPEG 2000 WASM
-     * codecs all travel with the standalone tree; `standalone-assets.cjs` checks the set and runs a
-     * text-decode + render proof before packaging. These paths are a second lock on the same door.
+     * PDF.js resolves its worker, Unicode CMaps, standard fonts, and image-codec WASM by computed
+     * paths for the PDF text reader. ClawPDF is externalized too, and its PDFium WASM must sit next
+     * to its ESM loader. `standalone-assets.cjs` copies both sets and proves text decoding plus a
+     * nonblank PDFium render; these paths are a second lock on the same door.
      */
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"),
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "cmaps", "Adobe-GB1-UCS2.bcmap"),
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "standard_fonts", "LiberationSans-Regular.ttf"),
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "wasm", "jbig2.wasm"),
     path.join(STANDALONE, "node_modules", "pdfjs-dist", "wasm", "openjpeg.wasm"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "package.json"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "dist", "index.js"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "dist", "engine.js"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "dist", "vendor", "pdfium.esm.js"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "dist", "vendor", "pdfium.esm.wasm"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "LICENSE"),
+    path.join(STANDALONE, "node_modules", "clawpdf", "THIRD_PARTY_NOTICES.md"),
     // sharp is optional at runtime (Next's image optimiser only), and this machine installed with
     // --omit=optional, so it is not a reliable requirement. Its absence is reported, not fatal.
 

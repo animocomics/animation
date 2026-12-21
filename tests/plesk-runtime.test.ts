@@ -48,12 +48,28 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
   assert.match(launcher, /"--include=dev",\s*"--omit=optional/);
   assert.match(launcher, /XDG_CACHE_HOME: path\.join\(APP_ROOT, "\.next", "cache"\)/);
   assert.equal(packageJson.dependencies["@napi-rs/canvas-linux-x64-gnu"], "1.2.1");
+  assert.equal(packageJson.dependencies.clawpdf, "0.3.2");
+  const standaloneAssets = fs.readFileSync(path.join(root, "scripts", "standalone-assets.cjs"), "utf8");
+  assert.match(standaloneAssets, /copyClawPdfRuntime/);
+  assert.match(standaloneAssets, /assertClawPdfRuntimeAssets/);
+  assert.match(standaloneAssets, /proveClawPdfWorks/);
+  const releaseBundle = fs.readFileSync(path.join(root, "scripts", "build-release-bundle.cjs"), "utf8");
+  const deployZip = fs.readFileSync(path.join(root, "scripts", "build-deploy-zip.cjs"), "utf8");
+  const exeProof = fs.readFileSync(path.join(root, "tools", "platform-exe", "prove.cjs"), "utf8");
+  assert.match(deployZip, /"\.arena"/, "workspace-local Arena attachments must never ship in a Plesk ZIP");
+  for (const source of [releaseBundle, deployZip, exeProof]) {
+    assert.match(source, /clawpdf/);
+    assert.match(source, /pdfium\.esm\.wasm/);
+    assert.match(source, /THIRD_PARTY_NOTICES\.md/);
+  }
+  assert.match(exeProof, /NOMREH_PDF_RENDER_ENGINE: "pdfium"/);
   assert.equal(packageJson.dependencies.typescript, undefined);
   assert.equal(packageJson.devDependencies["@typescript/typescript-linux-x64"], "7.0.2");
   assert.equal(packageJson.devDependencies["@esbuild/linux-x64"], "0.28.2");
   const compaction = fs.readFileSync(path.join(root, "scripts", "compact-production.cjs"), "utf8");
   assert.match(compaction, /prune", "--omit=dev", "--omit=optional/);
   const nextConfig = fs.readFileSync(path.join(root, "next.config.mjs"), "utf8");
+  assert.match(nextConfig, /serverExternalPackages: \[[^\]]*"clawpdf"/);
   assert.match(nextConfig, /webpackBuildWorker: false/);
   assert.equal(fs.existsSync(path.join(root, "next.config.ts")), false);
   assert.match(packageJson.engines.node, />=22\.13\.0/);
@@ -75,8 +91,8 @@ test("Plesk bootstrap pins Node 22 and delegates both build and production start
    *
    *   - `.npmrc` sets `ignore-scripts=true`, so npm's `prebuild`/`postbuild` hooks never run on a
    *     Plesk host. `scripts/standalone-assets.cjs` (and the stash that must precede it) therefore
-   *     never executed, so the shipped server had no PDF.js worker, CMaps, standard fonts or PDF.js 6
-   *     WASM codecs; a PDF upload ended in "Setting up fake worker failed". The build must call it itself.
+   *     never executed, so the shipped server had no PDF.js text assets or ClawPDF's PDFium WASM;
+   *     PDF uploads failed only after deployment. The build must call the asset step itself.
    *   - the build heap was whatever Node guessed, and a small host was killed with exit code 1 and no
    *     message at all. It is now measured from /proc/meminfo.
    *   - dependencies are installed with `npm ci` when a lockfile exists, so the host builds the tree
@@ -298,6 +314,8 @@ test("the glibc report scans shared libraries, not only .node modules", () => {
 
   const zipBuilder = fs.readFileSync(path.join(root, "scripts", "build-deploy-zip.cjs"), "utf8");
   assert.match(zipBuilder, /PLESK_GLIBC_FLOOR/);
+  assert.match(zipBuilder, /rel\.includes\("\/node_modules\/"\)/);
+  assert.match(zipBuilder, /rel\.startsWith\("\.next\/standalone\/node_modules\/"\)/);
 
   /* If this checkout has a build, the claim is checked against the files themselves. */
   const standalone = path.join(root, ".next", "standalone");

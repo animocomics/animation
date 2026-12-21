@@ -21,9 +21,14 @@ const fs = require("node:fs");
 
 // Mirrors lib/server/pdf-vision.ts, which is where these numbers are set.
 const MAX_PAGE_PIXELS = 20_000_000;
-const MAX_PAGE_DIMENSION = 3000;
-const RENDER_SCALE = 2;
-const JPEG_QUALITY = 88;
+const setting = (name, fallback, min, max) => {
+  const text = String(process.env[name] ?? "").trim();
+  const value = Number(text);
+  return !text || !Number.isFinite(value) ? fallback : Math.min(max, Math.max(min, Math.round(value)));
+};
+const MAX_PAGE_DIMENSION = setting("NOMREH_PAGE_MAX_PX", 3600, 1200, 4000);
+const RENDER_SCALE = setting("NOMREH_PAGE_RENDER_DPI", 300, 72, 450) / 72;
+const JPEG_QUALITY = setting("NOMREH_PAGE_JPEG_QUALITY", 94, 60, 95);
 const MB = 1024 * 1024;
 // Match the page-image batching limits in lib/server/provider-traits.ts.
 const LIMITS = [
@@ -132,7 +137,18 @@ async function renderPdf(file) {
     const base = page.getViewport({ scale: 1 });
     const scale = Math.min(RENDER_SCALE, MAX_PAGE_DIMENSION / base.width, MAX_PAGE_DIMENSION / base.height, Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height)));
     const viewport = page.getViewport({ scale });
-    const canvas = NapiCanvas.createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    let width = Math.max(1, Math.min(MAX_PAGE_DIMENSION, Math.ceil(viewport.width)));
+    let height = Math.max(1, Math.min(MAX_PAGE_DIMENSION, Math.ceil(viewport.height)));
+    if (width * height > MAX_PAGE_PIXELS) {
+      const correction = Math.sqrt(MAX_PAGE_PIXELS / (width * height));
+      width = Math.max(1, Math.floor(width * correction));
+      height = Math.max(1, Math.floor(height * correction));
+      while (width * height > MAX_PAGE_PIXELS) {
+        if (width >= height) width -= 1;
+        else height -= 1;
+      }
+    }
+    const canvas = NapiCanvas.createCanvas(width, height);
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     const size = canvas.toBuffer("image/jpeg", JPEG_QUALITY).length;
     pageBytes.push(size);

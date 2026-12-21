@@ -237,6 +237,24 @@ function main() {
       if (payload.files.has(name)) pass("server payload component", name);
       else fail("server payload component", `${name} is missing from the embedded server`);
     }
+    const requiredPdfRuntime = [
+      "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+      "node_modules/pdfjs-dist/cmaps/Adobe-GB1-UCS2.bcmap",
+      "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf",
+      "node_modules/pdfjs-dist/wasm/jbig2.wasm",
+      "node_modules/pdfjs-dist/wasm/openjpeg.wasm",
+      "node_modules/clawpdf/package.json",
+      "node_modules/clawpdf/LICENSE",
+      "node_modules/clawpdf/THIRD_PARTY_NOTICES.md",
+      "node_modules/clawpdf/dist/index.js",
+      "node_modules/clawpdf/dist/engine.js",
+      "node_modules/clawpdf/dist/vendor/pdfium.esm.js",
+      "node_modules/clawpdf/dist/vendor/pdfium.esm.wasm",
+    ];
+    for (const name of requiredPdfRuntime) {
+      if (payload.files.has(name)) pass("PDF runtime asset", name);
+      else fail("PDF runtime asset", `${name} is missing from the APK's embedded server`);
+    }
     const expectedApiRoutes = sourceApiRoutes().map((name) => `.next/server/${name}`);
     const missingApiRoutes = expectedApiRoutes.filter((name) => !payload.files.has(name));
     if (expectedApiRoutes.length >= 10 && missingApiRoutes.length === 0) {

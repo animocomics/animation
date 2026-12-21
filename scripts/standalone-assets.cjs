@@ -1,22 +1,16 @@
 #!/usr/bin/env node
 /**
- * Complete the standalone build so the server that ships can actually open a PDF.
+ * Complete the standalone build so the server that ships can really read and render PDFs.
  *
- * `next build` with `output: "standalone"` copies only the modules its tracer saw a route import.
- * For a package listed in `serverExternalPackages` that means the entry file and nothing else:
- * `pdfjs-dist/legacy/build/pdf.mjs` arrived, while `pdf.worker.mjs` — which pdf.js imports at
- * runtime, by a path the tracer cannot follow — did not. Neither did `cmaps/` (Unicode glyph maps),
- * `standard_fonts/` (the faces a PDF may reference without embedding), or `wasm/` (PDF.js 6's
- * JBIG2/JPEG 2000/image codecs, which scanned PDFs can require). A PDF can open and report pages
- * while these assets are absent, then render blank or fail only when it reaches an encoded image.
+ * `next build` with `output: "standalone"` copies only modules its tracer can see. PDF.js's worker,
+ * Unicode CMaps, standard fonts and optional image codecs are resolved at runtime, so they need
+ * explicit copying for the PDF text reader. The new ClawPDF renderer is also externalized; its
+ * PDFium WebAssembly binary must remain beside the ESM loader inside the package directory.
  *
- * The consequence was not a small one and it was invisible in a source checkout: `npm run dev` has
- * the whole `node_modules`, so a PDF upload works there, while the prebuilt tree — the one the
- * installer ships and the .exe carries — threw "Setting up fake worker failed" for *every* PDF,
- * digital text layer or not, and the teacher was told their file was corrupt.
- *
- * So the build finishes by copying PDF.js's complete runtime asset set and then opens and renders a
- * real PDF through the same code path to prove it. A build that cannot open a PDF is not a build.
+ * `npm run dev` has the entire `node_modules`, which can hide missing runtime assets. The installer,
+ * Plesk package and Windows executable use the smaller standalone tree instead, so this step copies
+ * both engines' runtime files and exercises the text reader and PDFium renderer before packaging.
+ * A build that cannot actually process a PDF is not a build.
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -26,6 +20,8 @@ const root = path.resolve(__dirname, "..");
 const standalone = path.join(root, ".next", "standalone");
 const source = path.join(root, "node_modules", "pdfjs-dist");
 const target = path.join(standalone, "node_modules", "pdfjs-dist");
+const clawpdfSource = path.join(root, "node_modules", "clawpdf");
+const clawpdfTarget = path.join(standalone, "node_modules", "clawpdf");
 
 /** Files pdf.js resolves at runtime relative to its own module, not through `import`. */
 const RUNTIME_ASSETS = [
@@ -62,7 +58,41 @@ function assertPdfRuntimeAssets() {
     path.join("wasm", "openjpeg.wasm"),
   ];
   const missing = required.filter((relative) => !fs.existsSync(path.join(target, relative)));
-  if (missing.length) throw new Error(`standalone PDF runtime is incomplete: ${missing.join(", ")}`);
+  if (missing.length) throw new Error(`standalone PDF text-reader assets are incomplete: ${missing.join(", ")}`);
+}
+
+/**
+ * Next's trace is not a contract for an ESM package that loads a binary by a path relative to
+ * import.meta.url. Copy the pinned package intact so the PDFium loader, its WASM and its notices stay
+ * together, even when the tracer happened to include only the JavaScript entry points.
+ */
+function copyClawPdfRuntime() {
+  if (!fs.existsSync(path.join(clawpdfSource, "package.json"))) {
+    throw new Error("clawpdf is missing from node_modules; run npm ci");
+  }
+  fs.rmSync(clawpdfTarget, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(clawpdfTarget), { recursive: true });
+  fs.cpSync(clawpdfSource, clawpdfTarget, { recursive: true });
+}
+
+function assertClawPdfRuntimeAssets() {
+  const required = [
+    "package.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    path.join("dist", "index.js"),
+    path.join("dist", "engine.js"),
+    path.join("dist", "vendor", "pdfium.esm.js"),
+    path.join("dist", "vendor", "pdfium.esm.wasm"),
+  ];
+  const missing = required.filter((relative) => !fs.existsSync(path.join(clawpdfTarget, relative)));
+  if (missing.length) throw new Error(`standalone ClawPDF/PDFium assets are incomplete: ${missing.join(", ")}`);
+  const manifest = JSON.parse(fs.readFileSync(path.join(clawpdfTarget, "package.json"), "utf8"));
+  if (manifest.name !== "clawpdf" || manifest.version !== "0.3.2" || manifest.license !== "MIT") {
+    throw new Error(`unexpected ClawPDF package in standalone tree: ${manifest.name}@${manifest.version} (${manifest.license})`);
+  }
+  const wasm = fs.statSync(path.join(clawpdfTarget, "dist", "vendor", "pdfium.esm.wasm"));
+  if (wasm.size < 1_000_000) throw new Error(`standalone PDFium WASM is unexpectedly small (${wasm.size} bytes)`);
 }
 
 function copyStatic() {
@@ -102,11 +132,9 @@ function sanitizeStandaloneData(targetRoot, sourceLexicon = path.join(root, "dat
 }
 
 /**
- * The proof. Not "the files are there" — the files being there was already true for `pdf.mjs`
- * while every conversion failed. This runs pdf.js from inside the standalone tree, decodes a
- * generated page's text, and renders it through `@napi-rs/canvas`, which is the pair of operations
- * a real upload performs. It is fast (well under a second) and it is the only check that would
- * have caught the bug.
+ * Probe the PDF.js text-layer half of the pipeline inside the standalone tree. It decodes a real
+ * text object with the packaged worker, CMaps and fonts. The canvas render is an extra smoke check;
+ * ClawPDF/PDFium's production renderer has a separate proof below.
  */
 function provePdfWorks() {
   const probe = path.join(standalone, ".pdf-probe.mjs");
@@ -140,7 +168,7 @@ pdf += "trailer<</Size " + (objects.length + 1) + "/Root 1 0 R>>\\nstartxref\\n"
 
 const loadingTask = pdfjs.getDocument({
   data: new Uint8Array(Buffer.from(pdf, "latin1")),
-  // Must match lib/server/pdf-vision.ts: system-font substitution can silently drop PDF glyphs.
+  // Match lib/server/pdf-text-reader.ts: system-font substitution can silently drop PDF glyphs.
   useSystemFonts: false,
   cMapUrl: assetDirectory("cmaps"),
   cMapPacked: true,
@@ -178,7 +206,7 @@ canvas.height = 1;
 await loadingTask.destroy();
 if (jpeg.length < 500) throw new Error("the rendered page came back empty (" + jpeg.length + " bytes)");
 if (ink < 50) throw new Error("the rendered page has no text on it (" + ink + " dark pixels); glyphs are being dropped");
-console.log("    pdf.js in the standalone tree: text decoded, page rendered with " + ink + " ink pixels (" + decoded + ", " + jpeg.length + " bytes)");
+console.log("    PDF.js text reader in the standalone tree: text decoded, auxiliary raster smoke passed with " + ink + " ink pixels (" + decoded + ", " + jpeg.length + " bytes)");
 `,
   );
   try {
@@ -188,6 +216,65 @@ console.log("    pdf.js in the standalone tree: text decoded, page rendered with
   }
 }
 
+/**
+ * The renderer probe intentionally runs from the standalone tree, not the source checkout. It proves
+ * that Node resolves ClawPDF's ESM entry, the relative PDFium WASM file, document loading, text
+ * extraction, and a nonblank RGBA render before any deployable archive is made.
+ */
+function proveClawPdfWorks() {
+  const probe = path.join(standalone, ".pdfium-probe.mjs");
+  fs.writeFileSync(
+    probe,
+    `import { createEngine } from "clawpdf";
+
+const text = "BT /F1 24 Tf 72 700 Td (standalone PDFium probe) Tj ET";
+const objects = [
+  "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj",
+  "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj",
+  "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>endobj",
+  "4 0 obj<</Length " + text.length + ">>stream\\n" + text + "\\nendstream endobj",
+  "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj",
+];
+let pdf = "%PDF-1.4\\n";
+const offsets = [];
+for (const object of objects) {
+  offsets.push(Buffer.byteLength(pdf, "latin1"));
+  pdf += object + "\\n";
+}
+const xref = Buffer.byteLength(pdf, "latin1");
+pdf += "xref\\n0 " + (objects.length + 1) + "\\n0000000000 65535 f \\n";
+for (const offset of offsets) pdf += String(offset).padStart(10, "0") + " 00000 n \\n";
+pdf += "trailer<</Size " + (objects.length + 1) + "/Root 1 0 R>>\\nstartxref\\n" + xref + "\\n%%EOF\\n";
+
+let engine;
+let document;
+try {
+  engine = await createEngine({ maxRenderPixels: 2_000_000 });
+  document = await engine.open(new Uint8Array(Buffer.from(pdf, "latin1")));
+  if (document.pageCount !== 1) throw new Error("PDFium opened the wrong page count: " + document.pageCount);
+  const page = document.page(1);
+  const decoded = page.text();
+  if (!decoded.includes("standalone PDFium probe")) throw new Error("PDFium text extraction failed: " + JSON.stringify(decoded));
+  const rendered = page.render({ dpi: 72, forms: true });
+  if (rendered.width !== 612 || rendered.height !== 792 || rendered.rgba.byteLength !== rendered.width * rendered.height * 4) {
+    throw new Error("PDFium returned an invalid RGBA page: " + rendered.width + "x" + rendered.height);
+  }
+  let ink = 0;
+  for (let index = 0; index < rendered.rgba.length; index += 4) if (rendered.rgba[index] < 100) ink += 1;
+  if (ink < 50) throw new Error("PDFium rendered a blank page (" + ink + " dark pixels)");
+  console.log("    ClawPDF 0.3.2 / PDFium in the standalone tree: text decoded, " + rendered.width + "x" + rendered.height + " RGBA render with " + ink + " ink pixels");
+} finally {
+  document?.destroy();
+  await engine?.destroy();
+}
+`,
+  );
+  try {
+    execFileSync(process.execPath, [probe], { cwd: standalone, stdio: "inherit" });
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
+}
 
 /**
  * Drop optional native packages this server can never load.
@@ -310,11 +397,14 @@ function main() {
   }
   for (const asset of RUNTIME_ASSETS) copyAsset(asset);
   assertPdfRuntimeAssets();
+  copyClawPdfRuntime();
+  assertClawPdfRuntimeAssets();
   copyStatic();
   dropImageOptimiser();
   trimForeignBinaries();
   provePdfWorks();
-  console.log("    standalone tree: static assets copied, pdf.js complete");
+  proveClawPdfWorks();
+  console.log("    standalone tree: static assets copied, PDF.js text reader and ClawPDF/PDFium renderer complete");
 }
 
 if (require.main === module) {

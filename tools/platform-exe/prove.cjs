@@ -16,7 +16,7 @@ const path = require("path");
 const http = require("http");
 const { spawn } = require("child_process");
 const { PDFDocument, StandardFonts } = require("pdf-lib");
-const { createCanvas } = require("@napi-rs/canvas");
+const { createCanvas, loadImage } = require("@napi-rs/canvas");
 
 const exe = process.argv[2] || path.join(__dirname, "dist", "nomreh-platform.exe");
 const port = Number(process.env.PROVE_PORT || 4873);
@@ -132,7 +132,7 @@ async function main() {
   fs.writeFileSync(path.join(staleApp, ".complete"), new Date(0).toISOString());
   fs.writeFileSync(path.join(staleApp, "server.js"), 'throw new Error("stale same-version app was reused");\n');
   const child = spawn(exe, [], {
-    env: { ...process.env, NOMREH_HOME: home, NOMREH_PORT: String(port), NOMREH_NO_BROWSER: "1" },
+    env: { ...process.env, NOMREH_HOME: home, NOMREH_PORT: String(port), NOMREH_NO_BROWSER: "1", NOMREH_PDF_RENDER_ENGINE: "pdfium" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -166,9 +166,26 @@ async function main() {
     ];
     const missingPdfAssets = pdfRuntimeFiles.filter((file) => !fs.existsSync(file)).map((file) => path.relative(pdfjs, file));
     check(
-      "PDF.js worker, Unicode CMaps, standard fonts and scanned-image WASM codecs are embedded",
+      "PDF.js worker, Unicode CMaps, standard fonts and text-reader WASM codecs are embedded",
       extracted.length === 1 && missingPdfAssets.length === 0,
       missingPdfAssets.length ? `missing ${missingPdfAssets.join(", ")}` : `${pdfRuntimeFiles.length} runtime assets present`,
+    );
+    const clawpdf = path.join(freshAppPath, "node_modules", "clawpdf");
+    const pdfiumWasm = path.join(clawpdf, "dist", "vendor", "pdfium.esm.wasm");
+    const pdfiumPackageFiles = [
+      path.join(clawpdf, "package.json"),
+      path.join(clawpdf, "dist", "index.js"),
+      path.join(clawpdf, "dist", "engine.js"),
+      path.join(clawpdf, "dist", "vendor", "pdfium.esm.js"),
+      pdfiumWasm,
+      path.join(clawpdf, "LICENSE"),
+      path.join(clawpdf, "THIRD_PARTY_NOTICES.md"),
+    ];
+    const missingPdfiumFiles = pdfiumPackageFiles.filter((file) => !fs.existsSync(file));
+    check(
+      "ClawPDF's PDFium renderer, WASM binary and upstream license notices are embedded",
+      extracted.length === 1 && missingPdfiumFiles.length === 0 && fs.statSync(pdfiumWasm).size > 1_000_000,
+      missingPdfiumFiles.length ? `missing ${missingPdfiumFiles.map((file) => path.relative(clawpdf, file)).join(", ")}` : `${pdfiumPackageFiles.length} package files present`,
     );
 
     const teacher = await login("teacher", "123456789");
@@ -214,10 +231,13 @@ async function main() {
       for (const [page, label] of [[1, "typed"], [2, "image-only scan"]]) {
         const preview = await request(`${base}/api/files/${encodeURIComponent(pdfId)}/preview?page=${page}`, { headers: { cookie: teacher.cookie } });
         const jpeg = preview.buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]));
+        const renderedImage = jpeg ? await loadImage(preview.buffer).catch(() => null) : null;
+        const highResolution = Boolean(renderedImage && renderedImage.width >= 2500 && renderedImage.height >= 3200);
+        const withinSafetyCaps = Boolean(renderedImage && renderedImage.width <= 4000 && renderedImage.height <= 4000 && renderedImage.width * renderedImage.height <= 20_000_000);
         check(
-          `the packaged PDF route renders a ${label} page to a real JPEG`,
-          preview.status === 200 && preview.headers["content-type"] === "image/jpeg" && jpeg && preview.buffer.length > 2_000,
-          `HTTP ${preview.status}, ${preview.headers["content-type"]}, ${preview.buffer.length} bytes`,
+          `the packaged PDF route renders a ${label} page to a high-resolution JPEG inside the safety caps`,
+          preview.status === 200 && preview.headers["content-type"] === "image/jpeg" && jpeg && preview.buffer.length > 2_000 && highResolution && withinSafetyCaps,
+          `HTTP ${preview.status}, ${preview.headers["content-type"]}, ${renderedImage?.width ?? 0}x${renderedImage?.height ?? 0}, ${preview.buffer.length} bytes`,
         );
       }
       const removedPdf = await request(`${base}/api/files/${encodeURIComponent(pdfId)}`, { method: "DELETE", headers: { cookie: teacher.cookie } });

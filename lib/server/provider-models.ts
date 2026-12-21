@@ -5,6 +5,8 @@ import { kayaBaseUrl, type KayaEgressConfig } from "./kaya-egress";
 import { gapgptBaseUrl, geminiBaseUrl, openRouterErrorDetail, openrouterBaseUrl, providerHttpRefusal, tokenrouterBaseUrl } from "./providers";
 import { ProviderError } from "./providers";
 import { isJsonParserErrorMessage } from "../error-message";
+import { rememberProviderModelOutputLimit } from "./model-output-limits";
+import { textOnlyReason } from "./vision-capability";
 
 interface ProviderModelRequest {
   provider: ProviderId;
@@ -20,6 +22,13 @@ interface ProviderModelRecord {
   supportedGenerationMethods?: string[];
   input_modalities?: string[];
   output_modalities?: string[];
+  /** Published output ceilings (Gemini, OpenAI-compatible catalogues, and their gateways). */
+  outputTokenLimit?: number;
+  output_token_limit?: number;
+  max_output_tokens?: number;
+  max_completion_tokens?: number;
+  maxOutputTokens?: number;
+  top_provider?: { max_completion_tokens?: number };
   capabilities?: { vision?: boolean; completion_chat?: boolean };
   /**
    * OpenRouter publishes modalities here rather than at the top level:
@@ -156,8 +165,13 @@ function isGradingCandidate(provider: ProviderId, record: ProviderModelRecord): 
     return id.startsWith("deepseek-");
   }
   if (provider === "kaya") {
-    // Kaya catalogue ids are "<owner>/<model>" or a short Claude alias.
+    // Kaya catalogue ids are "<owner>/<model>" or a short Claude alias. If the
+    // account catalogue declares modality, do not offer a text-only model for page
+    // reading; some accounts still omit these fields, so those IDs remain selectable
+    // but must pass the image probe in the connection test before being saved.
     if (record.output_modalities?.length && !record.output_modalities.includes("text")) return false;
+    if (record.input_modalities?.length && !record.input_modalities.includes("image")) return false;
+    if (record.capabilities?.vision === false || record.capabilities?.completion_chat === false || textOnlyReason(id)) return false;
     return /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id) || /^claude-/.test(id);
   }
   if (provider === "openrouter") {
@@ -270,19 +284,41 @@ export async function discoverProviderModels(input: ProviderModelRequest): Promi
     if (Array.isArray(payload.data)) records.push(...payload.data as ProviderModelRecord[]);
   }
 
+  // Keep a short-lived, bounded copy of output ceilings that the provider actually publishes.
+  // The planner and provider adapters read the same cache, so a discovered 8K model is never
+  // planned as though it could return 65K, and a 65K model can use the larger shared ceiling.
+  for (const record of records) {
+    const model = modelId(record, input.provider);
+    const candidates = [
+      record.outputTokenLimit,
+      record.output_token_limit,
+      record.max_output_tokens,
+      record.max_completion_tokens,
+      record.maxOutputTokens,
+      record.top_provider?.max_completion_tokens,
+    ];
+    const outputLimit = candidates.find((value) => {
+      const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+      return Number.isSafeInteger(parsed) && parsed > 0;
+    });
+    if (model && outputLimit !== undefined) rememberProviderModelOutputLimit(input.provider, model, outputLimit);
+  }
+
   if (input.provider === "kaya") {
-    // The operator asked for the whole catalogue. Return every interactive chat
-    // model, keeping the raw gateway order and dropping only the entries that are
-    // not usable for interactive grading:
-    //   "~"    floating aliases that can change under the same name
-    //   ":batch" batch-only variants that are not served on the chat path
+    // The operator asked for the account catalogue. Keep its raw order, but exclude
+    // text-only models when the gateway publishes modalities; models with no modality
+    // metadata remain available and are verified by the connection page's image probe.
+    // Floating aliases and batch-only variants are not interactive chat models.
     const catalogue = records
+      .map(flattenArchitecture)
+      .filter((record) => isGradingCandidate("kaya", record))
       .map((record) => modelId(record, "kaya"))
       .filter((id) => id && !id.startsWith("~") && !id.endsWith(":batch"));
     const unique = [...new Set(catalogue)];
-    if (!unique.length) throw new ProviderError("Kaya AI فهرست مدل‌ها را برنگرداند؛ نام مدل را دستی وارد کنید.", 400);
+    if (!unique.length) throw new ProviderError("Kaya هیچ مدل چتِ دارای پشتیبانی تصویر در فهرست برنگرداند؛ یک مدل را دستی وارد و با آزمون تصویر بررسی کنید.", 400);
     const discovered = mergeModelOptions("kaya", unique);
-    const verified = FALLBACK_MODEL_OPTIONS.kaya.filter((id) => !discovered.includes(id));
+    const knownTextOnly = FALLBACK_MODEL_OPTIONS.kaya.filter((id) => textOnlyReason(id));
+    const verified = FALLBACK_MODEL_OPTIONS.kaya.filter((id) => !discovered.includes(id) && !knownTextOnly.includes(id));
     return [...verified, ...discovered];
   }
   const models = filterGradingCandidates(input.provider, records);

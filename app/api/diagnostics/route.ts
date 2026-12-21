@@ -37,9 +37,8 @@ export async function GET() {
 
     const configuredTimeout = Number(process.env.NOMREH_PROVIDER_TIMEOUT_MS || "");
     const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 15_000 ? Math.min(configuredTimeout, 600_000) : 600_000;
-    // One page's real cost, from the same function that renders it: the operator
-    // asked for 3000 px, and the advice about how many pages fit in one request has
-    // to follow that number instead of a constant captured at an older resolution.
+    // One page's real render target, from the same function that renders it; the
+    // advice about how many pages fit in one request follows the active DPI and size cap.
     const render = pageRenderSettings();
     const singlePageBudget = render.estimatedPageBytes;
 
@@ -61,7 +60,7 @@ export async function GET() {
         // Reading detail: how big each page image is now, and how much of it the
         // model actually gets to see. Lower this if requests time out; raise it if
         // handwriting or fractions are still being misread.
-        render: { pageMaxPx: render.maxPx, jpegQuality: render.jpegQuality, estimatedPageBytes: render.estimatedPageBytes },
+        render: { targetDpi: render.targetDpi, pageMaxPx: render.maxPx, jpegQuality: render.jpegQuality, estimatedPageBytes: render.estimatedPageBytes },
       },
       // Two warnings that cost nothing and explain most "it does not work" reports:
       // a country block, and a model that cannot see the pages at all.

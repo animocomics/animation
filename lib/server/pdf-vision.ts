@@ -1,4 +1,5 @@
 import path from "path";
+import type { PdfDocument as ClawPdfDocument, PdfEngine as ClawPdfEngine, PdfPage as ClawPdfPage } from "clawpdf";
 import type { GradeApiRequest, ProviderId } from "../types";
 import { planImageParts } from "./image-parts";
 import { detectLineBoxes, planLineParts } from "./line-parts";
@@ -13,32 +14,28 @@ import { providerNeedsPdfRaster } from "./provider-traits";
  */
 
 /**
- * How large a page is rendered before it is sent to the model.
+ * Render vector pages at a print-like 300 DPI, then preserve them up to a 3600 px edge and
+ * 20 MP. The old fixed 2x PDF-point scale produced only about 144 DPI on an A4 page, so a thin
+ * fraction bar or a small Persian dot could be lost before the image reached the model. The
+ * dimension and pixel ceilings remain in place because resolution above them costs memory without
+ * increasing detail the provider can safely receive.
  *
- * This is the single biggest lever on whether a model reads the sheet or guesses at
- * it. The operator reported answers containing fractions coming back wrong — a
- * stacked numerator over a bar over a denominator is only a few pixels of ink, and at
- * the old 2400 px ceiling a `۳/۴` collapsed into something that looked like `۲۵۴۱`.
- * Raising the default to 3000 px makes the bar and the digits separable, at roughly
- * 1.6x the image bytes of the old default.
- *
- * The pixel ceiling scales with the square of that, otherwise the dimension cap is
- * quietly undone by the pixel cap and the setting appears to do nothing.
+ * The default JPEG quality is raised as well: 94 keeps fine strokes crisp without the large payload
+ * jump of lossless PNG for full-page scans. The original PDF remains untouched in storage.
  */
-const DEFAULT_PAGE_MAX_PX = 3000;
+const DEFAULT_PAGE_MAX_PX = 3600;
 const PAGE_MAX_PX_FLOOR = 1200;
 const PAGE_MAX_PX_CEILING = 4000;
 const MAX_PAGE_PIXELS = 20_000_000;
-const RENDER_SCALE = 2;
-const DEFAULT_JPEG_QUALITY = 88;
+const DEFAULT_RENDER_DPI = 300;
+const DEFAULT_JPEG_QUALITY = 94;
 
 /**
  * Reads a numeric setting, treating "not set" and "set to nothing" as the same thing.
  *
  * `Number("")` is 0, not NaN, so `Number(process.env.X || "")` quietly turned an
- * empty variable into the minimum value instead of the default. That is how a page
- * defaulting to 3000 px rendered at 1200 — the exact opposite of the detail the
- * operator asked for — and it would have shipped looking like the setting was ignored.
+ * empty variable into the minimum value instead of the default. Keep empty settings
+ * equivalent to "use the high-detail default" for both the target DPI and page edge.
  */
 function numberSetting(raw: string | undefined, fallback: number, min: number, max: number): number {
   const text = String(raw ?? "").trim();
@@ -52,21 +49,23 @@ function pageMaxPx(): number {
   return numberSetting(process.env.NOMREH_PAGE_MAX_PX, DEFAULT_PAGE_MAX_PX, PAGE_MAX_PX_FLOOR, PAGE_MAX_PX_CEILING);
 }
 
+function pageRenderDpi(): number {
+  return numberSetting(process.env.NOMREH_PAGE_RENDER_DPI, DEFAULT_RENDER_DPI, 72, 450);
+}
+
 /**
- * The render settings in one place, so the diagnostics panel can report the exact
- * numbers the request path will use instead of a second copy that drifts.
- * `estimatedPageBytes` is measured, not guessed. A dense A4 page of text at quality
- * 88 comes out at about 106 KB at 2400 px, 147 KB at 3000 px and 158 KB at 3600 px;
- * the curve flattens because anti-aliasing, not detail, dominates the extra pixels.
- * The linear-in-area estimate here is deliberately conservative (it over-states at the
- * top end) so the page-count advice errs on the side of fewer pages per request.
+ * The render settings in one place, so the diagnostics panel reports the actual target DPI,
+ * dimension ceiling and JPEG quality used by the request path. The byte estimate scales from the
+ * measured 3000 px / quality-88 baseline and intentionally errs high for dense pages.
  */
-export function pageRenderSettings(): { maxPx: number; jpegQuality: number; estimatedPageBytes: number } {
+export function pageRenderSettings(): { targetDpi: number; maxPx: number; jpegQuality: number; estimatedPageBytes: number } {
   const maxPx = pageMaxPx();
   const quality = jpegQuality();
+  const targetDpi = pageRenderDpi();
   const baselineKb = 147;
   const qualityFactor = Math.max(0.7, Math.min(1.3, quality / 88));
   return {
+    targetDpi,
     maxPx,
     jpegQuality: quality,
     estimatedPageBytes: Math.round(baselineKb * 1024 * (maxPx / 3000) ** 2 * qualityFactor),
@@ -79,56 +78,143 @@ function jpegQuality(): number {
 
 type VisionFile = GradeApiRequest["files"][number];
 
-/** Convert PDF pages locally; no OCR or external conversion service is involved. */
-export async function renderPdfToVisionFiles(
-  file: VisionFile,
-  /** Kept for source compatibility; PDF page counts are no longer capped. */
-  _availableSlots = Number.POSITIVE_INFINITY,
-  onlyPage?: number | number[],
-  options: { onPdfPageCount?: (pageCount: number) => void } = {},
-): Promise<VisionFile[]> {
-  if (file.type !== "application/pdf") return [file];
-  const data = Buffer.from(file.data, "base64");
-  if (data.length < 10 || !data.subarray(0, 5).toString("ascii").startsWith("%PDF-")) {
-    throw new ProviderError(`فایل «${file.name}» با وجود پسوند PDF، ساختار معتبر PDF ندارد.`, 400);
-  }
-  let loadingTask: { promise: Promise<{
-    numPages: number;
-    getPage: (pageNumber: number) => Promise<{
-      getViewport: (options: { scale: number }) => { width: number; height: number };
-      render: (options: { canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void> };
-      cleanup: () => void;
-    }>;
-  }>; destroy: () => Promise<void> } | undefined;
+/*
+ * Keep one PDFium WebAssembly runtime for the server process and reuse it across PDFs. ClawPDF's
+ * upstream API explicitly supports this server pattern; reinitializing PDFium for every upload
+ * needlessly recompiles/reloads the same WASM module. Documents are still closed after every file.
+ */
+let sharedPdfiumEngine: Promise<ClawPdfEngine> | undefined;
 
+function getPdfiumEngine(): Promise<ClawPdfEngine> {
+  if (!sharedPdfiumEngine) {
+    let nextEngine: Promise<ClawPdfEngine>;
+    nextEngine = import("clawpdf")
+      .then(({ createEngine }) => createEngine({ maxRenderPixels: MAX_PAGE_PIXELS }))
+      .catch((error: unknown) => {
+        if (sharedPdfiumEngine === nextEngine) sharedPdfiumEngine = undefined;
+        throw error;
+      });
+    sharedPdfiumEngine = nextEngine;
+  }
+  return sharedPdfiumEngine;
+}
+
+/**
+ * Fit PDFium's ceil-rounded output to the same hard limits as the existing image path before it
+ * allocates a bitmap. A binary search handles the occasional floating-point edge that would
+ * otherwise produce a 3601px side or one pixel above the 20MP budget.
+ */
+function boundedPdfiumScale(pageWidth: number, pageHeight: number): number {
+  if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth <= 0 || pageHeight <= 0) return 0;
+  const maxPx = pageMaxPx();
+  const maxScale = Math.min(
+    pageRenderDpi() / 72,
+    maxPx / pageWidth,
+    maxPx / pageHeight,
+    Math.sqrt(MAX_PAGE_PIXELS / (pageWidth * pageHeight)),
+  );
+  if (!Number.isFinite(maxScale) || maxScale <= 0) return 0;
+
+  let best = 0;
+  let low = 0;
+  let high = maxScale;
+  for (let i = 0; i < 32; i += 1) {
+    const scale = (low + high) / 2;
+    const width = Math.max(1, Math.ceil(pageWidth * scale));
+    const height = Math.max(1, Math.ceil(pageHeight * scale));
+    if (width <= maxPx && height <= maxPx && width * height <= MAX_PAGE_PIXELS) {
+      best = scale;
+      low = scale;
+    } else {
+      high = scale;
+    }
+  }
+  return best;
+}
+
+/**
+ * PDFium returns an RGBA bitmap; this keeps the established JPEG transport and quality settings.
+ * Wrap the existing buffer rather than copying it into a second ImageData allocation.
+ */
+function encodePdfiumPage(
+  canvasModule: typeof import("@napi-rs/canvas"),
+  page: ClawPdfPage,
+  scale: number,
+): Buffer {
+  const rendered = page.render({ scale, forms: true });
+  const pixels = rendered.width * rendered.height;
+  if (
+    !Number.isSafeInteger(pixels)
+    || pixels <= 0
+    || pixels > MAX_PAGE_PIXELS
+    || rendered.width > pageMaxPx()
+    || rendered.height > pageMaxPx()
+    || rendered.rgba.byteLength !== pixels * 4
+  ) {
+    throw new Error(`PDFium returned an invalid or over-budget ${rendered.width}x${rendered.height} RGBA page`);
+  }
+
+  const canvas = canvasModule.createCanvas(rendered.width, rendered.height);
   try {
-    // Load Canvas first and keep it deduped with PDF.js's optional dependency.
-    // Two native Canvas copies can crash while rendering image-based/scanned PDFs.
-    const canvasModule = await import("@napi-rs/canvas");
+    const context = canvas.getContext("2d");
+    const rgba = new Uint8ClampedArray(rendered.rgba.buffer, rendered.rgba.byteOffset, rendered.rgba.byteLength);
+    context.putImageData(new canvasModule.ImageData(rgba, rendered.width, rendered.height), 0, 0);
+    return canvas.toBuffer("image/jpeg", jpegQuality());
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
+type PdfJsPage = {
+  getViewport: (options: { scale: number }) => { width: number; height: number };
+  render: (options: { canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void> };
+  cleanup: () => void;
+};
+
+type PdfJsDocument = {
+  numPages: number;
+  getPage: (pageNumber: number) => Promise<PdfJsPage>;
+};
+
+type PageCountReporter = (pageCount: number) => void;
+
+function selectPdfPages(pageCount: number, fileName: string, onlyPage?: number | number[]): number[] | undefined {
+  const selected = Array.isArray(onlyPage) ? [...new Set(onlyPage)].sort((a, b) => a - b) : undefined;
+  if (selected && selected.some((page) => !Number.isInteger(page) || page < 1 || page > pageCount)) {
+    throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${fileName}» وجود ندارد.`, 400);
+  }
+  if (typeof onlyPage === "number" && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > pageCount)) {
+    throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${fileName}» وجود ندارد.`, 400);
+  }
+  return selected ?? (typeof onlyPage === "number" ? [onlyPage] : undefined);
+}
+
+async function renderPdfWithPdfJs(
+  file: VisionFile,
+  data: Buffer,
+  canvasModule: typeof import("@napi-rs/canvas"),
+  onlyPage: number | number[] | undefined,
+  reportPageCount: PageCountReporter,
+): Promise<VisionFile[]> {
+  let loadingTask: {
+    promise: Promise<PdfJsDocument>;
+    destroy: () => Promise<void>;
+  } | undefined;
+  try {
     for (const [name, value] of [["DOMMatrix", canvasModule.DOMMatrix], ["ImageData", canvasModule.ImageData], ["Path2D", canvasModule.Path2D]] as const) {
       if (!(name in globalThis)) Object.defineProperty(globalThis, name, { value, configurable: true });
     }
     const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const pdfjsRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist");
-    // PDF.js requires a forward-slash URL delimiter even on Windows; Node's fs accepts
-    // the normalized drive path, while a trailing backslash fails PDF.js's validation.
+    // PDF.js requires a forward-slash URL delimiter even on Windows.
     const assetDirectory = (name: string) => `${path.join(pdfjsRoot, name).split(path.sep).join("/")}/`;
     loadingTask = getDocument({
       data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
       /*
-       * `useSystemFonts` MUST stay false when rendering.
-       *
-       * With it true, pdf.js routes glyph drawing through the font-face path: it asks the canvas for
-       * each character's outline before the font object has resolved, gets "Requesting object that
-       * isn't resolved yet Helvetica_path_h", logs a warning and *silently skips the glyph*. The page
-       * still renders its rules, boxes and images, so the JPEG comes back non-empty and nothing
-       * looks wrong — but every letter of a typed or digitally produced PDF is missing.
-       *
-       * Measured on this repo's own test sheet: a page with 280 characters of text and 18 ruled lines
-       * rendered as 0 dark pixels with the flag true and 301 with it false. The build probe missed it
-       * because it checked the JPEG's byte size (3683 bytes of white) rather than its ink; it counts
-       * ink now. Handwriting on a *scanned* page is an embedded image and was never affected — which
-       * is exactly why this survived: the sheets that were tested were scans.
+       * Keep the parser's resources explicit. In the standalone server and the Windows SEA, a
+       * dependency's package-relative defaults are not guaranteed to be copied by the bundler.
+       * The text reader uses the same Unicode CMaps and standard-font assets.
        */
       useSystemFonts: false,
       cMapUrl: assetDirectory("cmaps"),
@@ -138,34 +224,37 @@ export async function renderPdfToVisionFiles(
       verbosity: 0,
     }) as unknown as NonNullable<typeof loadingTask>;
     const document = await loadingTask.promise;
-    // Count pages for observability, but never use the count to refuse or truncate a PDF.
-    options.onPdfPageCount?.(document.numPages);
-    /* One page, or a chosen list of pages. The list is what lets a file be read half as text and
-     * half as image: the pages whose characters survive extraction are read exactly, and only the
-     * formula pages are rendered, so a marking key costs three images instead of seven. */
-    const onlyPages = Array.isArray(onlyPage) ? [...new Set(onlyPage)].sort((a, b) => a - b) : undefined;
-    if (onlyPages && !onlyPages.length) return [];
-    if (typeof onlyPage === "number" && (!Number.isInteger(onlyPage) || onlyPage < 1 || onlyPage > document.numPages)) {
-      throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
-    }
-    if (onlyPages && onlyPages.some((page) => !Number.isInteger(page) || page < 1 || page > document.numPages)) {
-      throw new ProviderError(`صفحهٔ درخواست‌شده در PDF «${file.name}» وجود ندارد.`, 400);
-    }
+    reportPageCount(document.numPages);
+    const pageNumbers = selectPdfPages(document.numPages, file.name, onlyPage);
+    if (pageNumbers && !pageNumbers.length) return [];
     const baseName = file.name.replace(/\.pdf$/i, "").slice(0, 220) || "برگه";
     const output: VisionFile[] = [];
-    const pageNumbers = onlyPages ?? (typeof onlyPage === "number" ? [onlyPage] : undefined);
     const pageCount = pageNumbers?.length ?? document.numPages;
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-      const pageNumber = pageNumbers ? pageNumbers[pageIndex] : pageIndex + 1;
+      const pageNumber = pageNumbers ? pageNumbers[pageIndex]! : pageIndex + 1;
       const page = await document.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
       const maxPx = pageMaxPx();
       const dimensionScale = Math.min(maxPx / baseViewport.width, maxPx / baseViewport.height);
       const pixelScale = Math.sqrt(MAX_PAGE_PIXELS / (baseViewport.width * baseViewport.height));
-      const scale = Math.min(RENDER_SCALE, dimensionScale, pixelScale);
-      if (!Number.isFinite(scale) || scale < 0.25) throw new ProviderError(`ابعاد صفحهٔ ${pageNumber} PDF «${file.name}» برای پردازش امن نامعتبر است.`, 400);
+      const scale = Math.min(pageRenderDpi() / 72, dimensionScale, pixelScale);
+      if (!Number.isFinite(scale) || scale < 0.25) {
+        throw new ProviderError(`ابعاد صفحهٔ ${pageNumber} PDF «${file.name}» برای پردازش امن نامعتبر است.`, 400);
+      }
       const viewport = page.getViewport({ scale });
-      const canvas = canvasModule.createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+      // Ceil normally preserves the last antialiased edge; clamp floating-point edge cases before allocation.
+      let canvasWidth = Math.max(1, Math.min(maxPx, Math.ceil(viewport.width)));
+      let canvasHeight = Math.max(1, Math.min(maxPx, Math.ceil(viewport.height)));
+      if (canvasWidth * canvasHeight > MAX_PAGE_PIXELS) {
+        const correction = Math.sqrt(MAX_PAGE_PIXELS / (canvasWidth * canvasHeight));
+        canvasWidth = Math.max(1, Math.floor(canvasWidth * correction));
+        canvasHeight = Math.max(1, Math.floor(canvasHeight * correction));
+        while (canvasWidth * canvasHeight > MAX_PAGE_PIXELS) {
+          if (canvasWidth >= canvasHeight) canvasWidth -= 1;
+          else canvasHeight -= 1;
+        }
+      }
+      const canvas = canvasModule.createCanvas(canvasWidth, canvasHeight);
       const context = canvas.getContext("2d");
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, canvas.width, canvas.height);
@@ -180,37 +269,108 @@ export async function renderPdfToVisionFiles(
       }
     }
     return output;
-  } catch (error) {
-    if (error instanceof ProviderError) throw error;
-    /*
-     * Not every failure here is the teacher's file.
-     *
-     * A host that runs out of memory while rendering the page throws `RangeError: Array buffer
-     * allocation failed`, or the canvas allocation fails, or pdf.js reports a worker that could not
-     * start because the runtime is incomplete. All three landed on the same sentence — "the file is
-     * encrypted, corrupt or non-standard, upload a healthy copy" — which is false and sends the
-     * teacher to re-scan a file that was fine. Observed while proving a deploy archive: the same PDF
-     * that fails on a memory-starved host renders in 300 ms once the servers hogging RAM were
-     * stopped.
-     *
-     * So the message names the machine when the evidence is about the machine, and only blames the
-     * file when the evidence is about the file (an invalid PDF exception from pdf.js).
-     */
-    const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    const aboutMemory = /Array buffer allocation failed|out of memory|ENOMEM|Cannot allocate|allocation failed/i.test(detail);
-    const aboutRuntime = /Cannot find (module|package)|Setting up fake worker failed|ERR_MODULE_NOT_FOUND/i.test(detail);
-    if (aboutMemory) {
-      throw new ProviderError(`حافظهٔ سرور برای تبدیل PDF «${file.name}» به تصویر کافی نبود. فایل خراب نیست؛ چند لحظه بعد دوباره تلاش کنید یا فایل را به دسته‌های کوچک‌تر تقسیم کنید.`, 503);
-    }
-    if (aboutRuntime) {
-      throw new ProviderError(`تبدیل PDF روی این سرور کامل نصب نشده است (موتور تصویرسازی ناقص است). این مشکل فایل شما نیست؛ به مدیر سامانه اطلاع دهید.`, 500);
-    }
-    throw new ProviderError(`تبدیل PDF «${file.name}» به تصویر انجام نشد. فایل رمزدار، خراب یا غیراستاندارد است؛ نسخهٔ سالم و بدون رمز را دوباره بارگذاری کنید.`, 400);
   } finally {
     if (loadingTask) await loadingTask.destroy().catch(() => undefined);
   }
 }
 
+async function renderPdfWithPdfium(
+  file: VisionFile,
+  data: Buffer,
+  canvasModule: typeof import("@napi-rs/canvas"),
+  onlyPage: number | number[] | undefined,
+  reportPageCount: PageCountReporter,
+): Promise<VisionFile[]> {
+  let document: ClawPdfDocument | undefined;
+  try {
+    const engine = await getPdfiumEngine();
+    document = await engine.open(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    reportPageCount(document.pageCount);
+    const pageNumbers = selectPdfPages(document.pageCount, file.name, onlyPage);
+    if (pageNumbers && !pageNumbers.length) return [];
+    const baseName = file.name.replace(/\.pdf$/i, "").slice(0, 220) || "برگه";
+    const output: VisionFile[] = [];
+    const pageCount = pageNumbers?.length ?? document.pageCount;
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      const pageNumber = pageNumbers ? pageNumbers[pageIndex]! : pageIndex + 1;
+      const page = document.page(pageNumber);
+      const scale = boundedPdfiumScale(page.width, page.height);
+      if (!Number.isFinite(scale) || scale < 0.25) {
+        throw new ProviderError(`ابعاد صفحهٔ ${pageNumber} PDF «${file.name}» برای پردازش امن نامعتبر است.`, 400);
+      }
+      const jpeg = encodePdfiumPage(canvasModule, page, scale);
+      output.push({ name: `${baseName} — صفحه ${pageNumber}.jpg`, type: "image/jpeg", data: jpeg.toString("base64") });
+    }
+    return output;
+  } finally {
+    try { document?.destroy(); } catch { /* cleanup must not hide the original parse/render failure */ }
+  }
+}
+
+function pdfRenderFailure(error: unknown, fileName: string): ProviderError {
+  if (error instanceof ProviderError) return error;
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  if (/Array buffer allocation failed|out of memory|ENOMEM|Cannot allocate|allocation failed|memory access out of bounds/i.test(detail)) {
+    return new ProviderError(`حافظهٔ سرور برای تبدیل PDF «${fileName}» به تصویر کافی نبود. فایل خراب نیست؛ چند لحظه بعد دوباره تلاش کنید یا فایل را به دسته‌های کوچک‌تر تقسیم کنید.`, 503);
+  }
+  if (/Cannot find (module|package)|ERR_MODULE_NOT_FOUND|ENOENT|pdfium(?:\.esm)?\.wasm|WebAssembly\.CompileError/i.test(detail)) {
+    return new ProviderError(`تبدیل PDF روی این سرور کامل نصب نشده است (موتور PDFium/WASM یا دارایی‌های متن ناقص‌اند). این مشکل فایل شما نیست؛ به مدیر سامانه اطلاع دهید.`, 500);
+  }
+  return new ProviderError(`تبدیل PDF «${fileName}» به تصویر انجام نشد. فایل رمزدار، خراب یا غیراستاندارد است؛ نسخهٔ سالم و بدون رمز را دوباره بارگذاری کنید.`, 400);
+}
+
+/**
+ * Render every requested PDF page locally and preserve its original order. PDF.js remains the hot
+ * path because local benchmarks show it is faster for ordinary vectors and image-only scans; the
+ * pinned ClawPDF/PDFium engine is a real fallback for pages PDF.js cannot render and is exercised
+ * directly by regression tests. A WASM fallback must not turn a missing PDF.js asset into "corrupt PDF".
+ */
+export async function renderPdfToVisionFiles(
+  file: VisionFile,
+  /** Kept for source compatibility; PDF page counts are no longer capped. */
+  _availableSlots = Number.POSITIVE_INFINITY,
+  onlyPage?: number | number[],
+  options: { onPdfPageCount?: (pageCount: number) => void; renderEngine?: "auto" | "pdfium" } = {},
+): Promise<VisionFile[]> {
+  if (file.type !== "application/pdf") return [file];
+  const data = Buffer.from(file.data, "base64");
+  if (data.length < 10 || !data.subarray(0, 5).toString("ascii").startsWith("%PDF-")) {
+    throw new ProviderError(`فایل «${file.name}» با وجود پسوند PDF، ساختار معتبر PDF ندارد.`, 400);
+  }
+
+  let pageCountReported = false;
+  let pageCountCallbackFailed = false;
+  const reportPageCount: PageCountReporter = (pageCount) => {
+    if (pageCountReported) return;
+    pageCountReported = true;
+    try {
+      options.onPdfPageCount?.(pageCount);
+    } catch (error) {
+      pageCountCallbackFailed = true;
+      throw error;
+    }
+  };
+
+  try {
+    const canvasModule = await import("@napi-rs/canvas");
+    const forcePdfium = options.renderEngine === "pdfium" || process.env.NOMREH_PDF_RENDER_ENGINE?.trim().toLowerCase() === "pdfium";
+    if (!forcePdfium) {
+      try {
+        return await renderPdfWithPdfJs(file, data, canvasModule, onlyPage, reportPageCount);
+      } catch (error) {
+        if (error instanceof ProviderError || pageCountCallbackFailed) throw error;
+        if (/Array buffer allocation failed|out of memory|ENOMEM|Cannot allocate|allocation failed|memory access out of bounds/i.test(String(error))) {
+          throw pdfRenderFailure(error, file.name);
+        }
+        // PDFium receives a fresh decode: PDF.js may transfer its input buffer to the worker.
+        return await renderPdfWithPdfium(file, Buffer.from(file.data, "base64"), canvasModule, onlyPage, reportPageCount);
+      }
+    }
+    return await renderPdfWithPdfium(file, data, canvasModule, onlyPage, reportPageCount);
+  } catch (error) {
+    throw pdfRenderFailure(error, file.name);
+  }
+}
 /**
  * Cuts a large photo into overlapping bands before it is sent.
  *

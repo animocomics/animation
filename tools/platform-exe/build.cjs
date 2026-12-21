@@ -5,8 +5,8 @@
  * Order of work, and why:
  *   1. `next build` with `output: "standalone"`, which is the server plus only the packages it
  *      actually uses;
- *   2. run the shared standalone asset completer: it copies styles, public files, PDF.js worker,
- *      CMaps, standard fonts and WASM codecs, then proves a PDF both decodes and renders with ink;
+ *   2. run the shared standalone asset completer: it copies styles, public files, PDF.js text assets,
+ *      and ClawPDF's PDFium WASM; then proves PDF text extraction and a nonblank PDFium render;
  *   3. tar that folder and gzip it, then base64 it into the launcher because Node's SEA holds
  *      exactly one script;
  *   4. inject that script into a copy of `node.exe` with postject.
@@ -42,6 +42,9 @@ function copyTree(from, to) {
 }
 
 async function main() {
+  if (process.platform !== "win32") {
+    throw new Error("The platform executable must be built on Windows: a Linux Node binary renamed to .exe is not runnable. Use the Windows GitHub Actions workflow.");
+  }
   fs.mkdirSync(OUT, { recursive: true });
   console.log("  building the platform…");
   run(process.platform === "win32" ? "npx.cmd" : "npx", ["next", "build", "--webpack"], { shell: process.platform === "win32" });
@@ -49,8 +52,8 @@ async function main() {
   const standalone = path.join(ROOT, ".next", "standalone");
   if (!fs.existsSync(path.join(standalone, "server.js"))) throw new Error("next build produced no standalone server");
   // Reuse the same completion and executable PDF proof used for server deployments.
-  // In particular, the SEA payload must carry the PDF worker and modern WASM image codecs;
-  // just finding pdf.mjs in node_modules is not enough to open a scanned PDF.
+  // In particular, the SEA payload must carry the PDF.js text assets and PDFium's WASM binary;
+  // just finding the JavaScript package entry points is not enough to process a PDF.
   run(process.execPath, [path.join(ROOT, "scripts", "standalone-assets.cjs")]);
 
   // Staged outside the repository on purpose: a copy of the sources under `tools/` is inside

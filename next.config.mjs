@@ -1,7 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   allowedDevOrigins: ["*.e2b.app"],
-  serverExternalPackages: ["pdfjs-dist", "@napi-rs/canvas"],
+  serverExternalPackages: ["pdfjs-dist", "@napi-rs/canvas", "clawpdf"],
   // A single self-contained directory for the Windows build: the server, the static assets and
   // only the packages that are actually used. That directory is what the .exe carries.
   output: "standalone",

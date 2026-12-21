@@ -22,4 +22,12 @@ test("Android keeps the gzip server archive under a neutral AAPT2-safe asset nam
   assert.match(workflow, /assets\/nomreh-server\.payload/);
   assert.match(packer, /const LEGACY_ASSET = .*nomreh-server\.tar\.gz/);
   assert.doesNotMatch(runtime, /nomreh-server\.tar\.gz/);
+
+  assert.match(packer, /function assertPdfRuntime\(stage\)/);
+  assert.match(packer, /assertPdfRuntime\(STAGE\)/);
+  for (const asset of ["pdf.worker.mjs", "Adobe-GB1-UCS2.bcmap", "pdfium.esm.js", "pdfium.esm.wasm", "THIRD_PARTY_NOTICES.md"]) {
+    assert.ok(packer.includes(asset), `APK packaging must require ${asset}`);
+    assert.ok(proof.includes(asset), `APK proof must inspect ${asset} in the embedded server tar`);
+  }
+  assert.match(workflow, /NOMREH_PDF_RENDER_ENGINE: pdfium/);
 });

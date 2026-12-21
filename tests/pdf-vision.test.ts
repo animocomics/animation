@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import { degrees, PDFDocument, StandardFonts } from "pdf-lib";
 import { gradingAttachmentManifest, gradingAttachmentSource, prepareGradingAttachments } from "../lib/server/grading-attachments";
 import { preparePageImages, prepareProviderFiles, renderPdfToVisionFiles } from "../lib/server/pdf-vision";
 import { PdfTextReadError, readPdfTextPages } from "../lib/server/pdf-text-reader";
@@ -102,6 +104,85 @@ test("DeepSeek PDF preprocessing renders scanned/image and vector pages to reada
   }
 });
 
+test("the PDF render engine environment setting can force PDFium", async () => {
+  const saved = process.env.NOMREH_PDF_RENDER_ENGINE;
+  try {
+    process.env.NOMREH_PDF_RENDER_ENGINE = "pdfium";
+    const output = await renderPdfToVisionFiles(await makePdf(1), 30);
+    assert.equal(output.length, 1);
+    assert.ok(await inkOf(output[0]!.data) > 500);
+  } finally {
+    if (saved === undefined) delete process.env.NOMREH_PDF_RENDER_ENGINE; else process.env.NOMREH_PDF_RENDER_ENGINE = saved;
+  }
+});
+
+test("PDFium preserves embedded page rotation and the existing rendered orientation", async () => {
+  const saved = process.env.NOMREH_PAGE_RENDER_DPI;
+  try {
+    process.env.NOMREH_PAGE_RENDER_DPI = "72";
+    const document = await PDFDocument.create();
+    const font = await document.embedFont(StandardFonts.Helvetica);
+    const page = document.addPage([72, 36]);
+    page.drawText("rotated page", { x: 2, y: 16, size: 6, font });
+    page.setRotation(degrees(90));
+    const file = { name: "rotated.pdf", type: "application/pdf", data: Buffer.from(await document.save()).toString("base64") };
+    const [rendered] = await renderPdfToVisionFiles(file, 1, undefined, { renderEngine: "pdfium" });
+    assert.ok(rendered);
+    const image = await loadImage(Buffer.from(rendered.data, "base64"));
+    assert.equal(image.width, 36);
+    assert.equal(image.height, 72);
+    assert.ok(await inkOf(rendered.data) > 10, "rotated text must remain visible after PDFium rendering");
+  } finally {
+    if (saved === undefined) delete process.env.NOMREH_PAGE_RENDER_DPI; else process.env.NOMREH_PAGE_RENDER_DPI = saved;
+  }
+});
+
+test("PDFium renders every page of the checked-in real infographic PDF", async () => {
+  const savedDpi = process.env.NOMREH_PAGE_RENDER_DPI;
+  try {
+    process.env.NOMREH_PAGE_RENDER_DPI = "72";
+    const source = await readFile(path.join(process.cwd(), "presentation", "nomreh-infographic.pdf"));
+    const file = { name: "nomreh-infographic.pdf", type: "application/pdf", data: source.toString("base64") };
+    const rendered = await renderPdfToVisionFiles(file, 30, undefined, { renderEngine: "pdfium" });
+    assert.equal(rendered.length, 2);
+    assert.deepEqual(rendered.map((item) => Number(/صفحه (\d+)/.exec(item.name)?.[1])), [1, 2]);
+    for (const item of rendered) {
+      assert.equal(item.type, "image/jpeg");
+      const image = await loadImage(Buffer.from(item.data, "base64"));
+      assert.ok(image.width > 500 && image.height > 500, `${item.name}: ${image.width}x${image.height}`);
+      assert.ok(await inkOf(item.data) > 500, `${item.name} from the real PDF must not be blank`);
+    }
+  } finally {
+    if (savedDpi === undefined) delete process.env.NOMREH_PAGE_RENDER_DPI; else process.env.NOMREH_PAGE_RENDER_DPI = savedDpi;
+  }
+});
+
+test("PDFium and default PDF.js paths render every mixed vector-and-scan page in order", async () => {
+  const file = await makePdf(3, true);
+  const output = await renderPdfToVisionFiles(file, 30, undefined, { renderEngine: "pdfium" });
+  assert.equal(output.length, 3);
+  assert.deepEqual(output.map((item) => Number(/صفحه (\d+)/.exec(item.name)?.[1])), [1, 2, 3]);
+  assert.ok(output.every((item) => item.type === "image/jpeg"));
+  for (const item of output) assert.ok(await inkOf(item.data) > 500, `${item.name} must contain visible page content`);
+
+  const selected = await renderPdfToVisionFiles(file, 30, [3, 1, 3], { renderEngine: "pdfium" });
+  assert.deepEqual(selected.map((item) => Number(/صفحه (\d+)/.exec(item.name)?.[1])), [1, 3]);
+  const single = await renderPdfToVisionFiles(file, 30, 2, { renderEngine: "pdfium" });
+  assert.equal(single.length, 1);
+  assert.match(single[0]!.name, /صفحه 2/);
+
+  const previous = process.env.NOMREH_PDF_RENDER_ENGINE;
+  try {
+    process.env.NOMREH_PDF_RENDER_ENGINE = "pdfjs";
+    const recovered = await renderPdfToVisionFiles(file, 30);
+    assert.equal(recovered.length, 3);
+    assert.deepEqual(recovered.map((item) => Number(/صفحه (\d+)/.exec(item.name)?.[1])), [1, 2, 3]);
+    for (const item of recovered) assert.ok(await inkOf(item.data) > 500, `${item.name} must be complete after fallback`);
+  } finally {
+    if (previous === undefined) delete process.env.NOMREH_PDF_RENDER_ENGINE; else process.env.NOMREH_PDF_RENDER_ENGINE = previous;
+  }
+});
+
 test("an image-only PDF has no usable text, but its pages still render locally for vision", async () => {
   const source = await makeDenseScanPdf(2);
   const assessment = await readPdfTextPages(source);
@@ -126,7 +207,7 @@ test("only the chosen pages are rendered, so a file read as text costs no image"
   /* The hybrid import reads a page's characters where they are exact and renders only the formula
    * pages. That is worth nothing if the renderer quietly renders everything: on the operator's paper
    * it would send seven page-images instead of three. */
-  const output = await renderPdfToVisionFiles(await makePdf(5), 30, [2, 4]);
+  const output = await renderPdfToVisionFiles(await makePdf(5), 30, [2, 4], { renderEngine: "pdfium" });
   assert.deepEqual(output.map((file) => (/صفحه (\d+)/.exec(file.name) || [])[1]), ["2", "4"]);
   const prepared = await prepareProviderFiles([await makePdf(5)], "deepseek", { convertAllPdfs: true, onlyPages: [3] });
   assert.equal(prepared.length, 1);
@@ -409,30 +490,95 @@ test("malformed PDF parser failures are reported instead of disguised as empty s
 });
 
 /**
- * The render size is the operator's main lever on whether fractions and handwriting
- * are read or guessed at, so it must obey three rules: default to the detailed size,
- * let an explicit setting override it, and treat an empty setting as "use the default"
- * rather than as zero.
+ * The render target is the operator's main lever on whether fractions and handwriting
+ * are read or guessed at. Keep the default at print-like 300 DPI with high JPEG fidelity,
+ * allow a measured override, and treat empty settings as "use the default" rather than zero.
  */
-test("page render size defaults to 3000 px and honours an explicit or empty setting", async () => {
+test("PDF render settings default to 300 DPI, 3600 px and quality 94, with safe overrides", async () => {
   const { pageRenderSettings } = await import("../lib/server/pdf-vision");
-  const saved = { px: process.env.NOMREH_PAGE_MAX_PX, quality: process.env.NOMREH_PAGE_JPEG_QUALITY };
+  const saved = {
+    px: process.env.NOMREH_PAGE_MAX_PX,
+    dpi: process.env.NOMREH_PAGE_RENDER_DPI,
+    quality: process.env.NOMREH_PAGE_JPEG_QUALITY,
+  };
   try {
     delete process.env.NOMREH_PAGE_MAX_PX;
+    delete process.env.NOMREH_PAGE_RENDER_DPI;
     delete process.env.NOMREH_PAGE_JPEG_QUALITY;
-    assert.equal(pageRenderSettings().maxPx, 3000);
-    assert.equal(pageRenderSettings().jpegQuality, 88);
+    assert.equal(pageRenderSettings().targetDpi, 300);
+    assert.equal(pageRenderSettings().maxPx, 3600);
+    assert.equal(pageRenderSettings().jpegQuality, 94);
 
     process.env.NOMREH_PAGE_MAX_PX = "";
-    assert.equal(pageRenderSettings().maxPx, 3000, "an empty value must not collapse to the floor");
+    process.env.NOMREH_PAGE_RENDER_DPI = "";
+    assert.equal(pageRenderSettings().maxPx, 3600, "an empty edge setting must not collapse to the floor");
+    assert.equal(pageRenderSettings().targetDpi, 300, "an empty DPI setting must not collapse to 72 DPI");
 
-    process.env.NOMREH_PAGE_MAX_PX = "3600";
-    assert.equal(pageRenderSettings().maxPx, 3600);
+    process.env.NOMREH_PAGE_MAX_PX = "3200";
+    process.env.NOMREH_PAGE_RENDER_DPI = "150";
+    process.env.NOMREH_PAGE_JPEG_QUALITY = "90";
+    assert.deepEqual(
+      { targetDpi: pageRenderSettings().targetDpi, maxPx: pageRenderSettings().maxPx, jpegQuality: pageRenderSettings().jpegQuality },
+      { targetDpi: 150, maxPx: 3200, jpegQuality: 90 },
+    );
 
     process.env.NOMREH_PAGE_MAX_PX = "99999";
-    assert.equal(pageRenderSettings().maxPx, 4000, "the ceiling still protects memory");
+    process.env.NOMREH_PAGE_RENDER_DPI = "99999";
+    assert.equal(pageRenderSettings().maxPx, 4000, "the edge ceiling still protects memory");
+    assert.equal(pageRenderSettings().targetDpi, 450, "the DPI ceiling still protects memory");
   } finally {
     if (saved.px === undefined) delete process.env.NOMREH_PAGE_MAX_PX; else process.env.NOMREH_PAGE_MAX_PX = saved.px;
+    if (saved.dpi === undefined) delete process.env.NOMREH_PAGE_RENDER_DPI; else process.env.NOMREH_PAGE_RENDER_DPI = saved.dpi;
+    if (saved.quality === undefined) delete process.env.NOMREH_PAGE_JPEG_QUALITY; else process.env.NOMREH_PAGE_JPEG_QUALITY = saved.quality;
+  }
+});
+
+test("PDF raster dimensions stay inside the configured edge and pixel safety caps", async () => {
+  const saved = {
+    px: process.env.NOMREH_PAGE_MAX_PX,
+    dpi: process.env.NOMREH_PAGE_RENDER_DPI,
+    quality: process.env.NOMREH_PAGE_JPEG_QUALITY,
+  };
+  try {
+    process.env.NOMREH_PAGE_MAX_PX = "3600";
+    process.env.NOMREH_PAGE_RENDER_DPI = "300";
+    process.env.NOMREH_PAGE_JPEG_QUALITY = "94";
+    const document = await PDFDocument.create();
+    const font = await document.embedFont(StandardFonts.Helvetica);
+    document.addPage([1240, 1754]).drawText("PDF edge-cap proof", { x: 80, y: 1600, size: 24, font });
+    const file = { name: "edge-cap.pdf", type: "application/pdf", data: Buffer.from(await document.save()).toString("base64") };
+    for (const renderEngine of ["auto", "pdfium"] as const) {
+      const [rendered] = await renderPdfToVisionFiles(file, 1, undefined, { renderEngine });
+      assert.ok(rendered);
+      const image = await loadImage(Buffer.from(rendered.data, "base64"));
+      assert.ok(image.width <= 3600 && image.height <= 3600, `${renderEngine} rendered ${image.width}x${image.height} beyond the 3600-pixel edge cap`);
+      assert.ok(image.width * image.height <= 20_000_000, `${renderEngine} rendered ${image.width * image.height} pixels beyond the 20 MP cap`);
+    }
+  } finally {
+    if (saved.px === undefined) delete process.env.NOMREH_PAGE_MAX_PX; else process.env.NOMREH_PAGE_MAX_PX = saved.px;
+    if (saved.dpi === undefined) delete process.env.NOMREH_PAGE_RENDER_DPI; else process.env.NOMREH_PAGE_RENDER_DPI = saved.dpi;
+    if (saved.quality === undefined) delete process.env.NOMREH_PAGE_JPEG_QUALITY; else process.env.NOMREH_PAGE_JPEG_QUALITY = saved.quality;
+  }
+});
+
+test("the default PDF raster actually carries 300-DPI-class letter-page detail", async () => {
+  const saved = {
+    px: process.env.NOMREH_PAGE_MAX_PX,
+    dpi: process.env.NOMREH_PAGE_RENDER_DPI,
+    quality: process.env.NOMREH_PAGE_JPEG_QUALITY,
+  };
+  try {
+    delete process.env.NOMREH_PAGE_MAX_PX;
+    delete process.env.NOMREH_PAGE_RENDER_DPI;
+    delete process.env.NOMREH_PAGE_JPEG_QUALITY;
+    const [rendered] = await renderPdfToVisionFiles(await makePdf(1), 1);
+    assert.ok(rendered);
+    const image = await loadImage(Buffer.from(rendered.data, "base64"));
+    assert.ok(image.width >= 2500, `letter-width output was only ${image.width}px`);
+    assert.ok(image.height >= 3200, `letter-height output was only ${image.height}px`);
+  } finally {
+    if (saved.px === undefined) delete process.env.NOMREH_PAGE_MAX_PX; else process.env.NOMREH_PAGE_MAX_PX = saved.px;
+    if (saved.dpi === undefined) delete process.env.NOMREH_PAGE_RENDER_DPI; else process.env.NOMREH_PAGE_RENDER_DPI = saved.dpi;
     if (saved.quality === undefined) delete process.env.NOMREH_PAGE_JPEG_QUALITY; else process.env.NOMREH_PAGE_JPEG_QUALITY = saved.quality;
   }
 });

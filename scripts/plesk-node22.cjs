@@ -735,10 +735,9 @@ async function build() {
      *
      * `.npmrc` in this repository sets `ignore-scripts=true`, which is right for package lifecycle
      * scripts on a shared host — and it also switches off `prebuild` and `postbuild`. The result is
-     * a build that succeeds and a server that cannot open a single PDF: `postbuild` is what copies
-     * `pdf.worker.mjs`, CMaps, standard fonts and PDF.js 6's scanned-image WASM codecs into
-     * `.next/standalone`; without them uploads fail at runtime. That exact
-     * failure shipped once already.
+     * a build that succeeds and a server that cannot process a PDF: the explicit asset step copies
+     * PDF.js's worker/CMaps/fonts for text reading and ClawPDF's PDFium WASM binary for rendering
+     * into `.next/standalone`; without them uploads fail only at runtime.
      */
     runRuntimeNode(runtime, ["scripts/stash-public-next.cjs"], buildEnv.env);
     /*

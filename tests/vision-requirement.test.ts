@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isVisionRejection } from "../lib/server/providers";
+import { isOpaqueImageRequestRejection, isVisionRejection } from "../lib/server/providers";
 
 /**
  * The model that cannot see.
@@ -23,6 +23,14 @@ test("unrelated 400s are not read as a vision problem", () => {
   assert.equal(isVisionRejection(400, "API key not valid."), false);
   assert.equal(isVisionRejection(429, "image input is not supported"), false, "a quota error is not a capability error");
   assert.equal(isVisionRejection(500, "invalid image"), false);
+});
+
+test("Kaya's opaque image 400 is distinguished without claiming the model is text-only", () => {
+  assert.equal(isOpaqueImageRequestRejection(400, "درخواست ناموفق بود"), true);
+  assert.equal(isOpaqueImageRequestRejection(400, JSON.stringify({ error: { message: "request failed" } })), true);
+  assert.equal(isOpaqueImageRequestRejection(400, "image input is not supported"), false, "an explicit modality refusal has its own diagnosis");
+  assert.equal(isOpaqueImageRequestRejection(429, "درخواست ناموفق بود"), false, "quota errors are not image-format errors");
+  assert.equal(isOpaqueImageRequestRejection(400, "API key not valid"), false);
 });
 
 test("the catalogue no longer offers models that declare themselves text-only", async () => {

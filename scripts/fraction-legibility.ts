@@ -109,6 +109,10 @@ function fractionSeparable(gray: Uint8Array, width: number, scaleFactor: number,
 async function measure(pdf: Buffer, label: string) {
   const files = await renderPdfToVisionFiles({ name: "sheet.pdf", type: "application/pdf", data: pdf.toString("base64") }, 30);
   const image = await loadImage(Buffer.from(files[0].data, "base64"));
+  const maxPx = Number(process.env.NOMREH_PAGE_MAX_PX || "3600");
+  if (image.width > maxPx || image.height > maxPx || image.width * image.height > 20_000_000) {
+    throw new Error(`renderer exceeded its configured safety cap: ${image.width}x${image.height} (max edge ${maxPx}, max area 20 MP)`);
+  }
   const canvas = createCanvas(image.width, image.height);
   const context = canvas.getContext("2d");
   context.drawImage(image, 0, 0);
@@ -169,7 +173,8 @@ async function main() {
   const results = [];
   for (const maxPx of ["2400", "3000", "3600"]) {
     process.env.NOMREH_PAGE_MAX_PX = maxPx;
-    process.env.NOMREH_PAGE_JPEG_QUALITY = "88";
+    process.env.NOMREH_PAGE_RENDER_DPI = "300";
+    process.env.NOMREH_PAGE_JPEG_QUALITY = "94";
     results.push(await measure(out, `maxPx ${maxPx}`));
   }
   console.log(JSON.stringify(results, null, 2));

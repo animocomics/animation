@@ -358,7 +358,7 @@ export async function POST(request: Request) {
      * other questions, which is what makes the merge safe. With no limits configured this is exactly
      * one call, as before.
      */
-    const budget = callBudget(process.env, config.provider);
+    const budget = callBudget(process.env, config.provider, config.model);
     const basePrompt = buildGradingPrompt(input);
     const promptTokens = estimateTextTokens(basePrompt);
     const plan = planGradingCalls({
@@ -674,6 +674,7 @@ export async function POST(request: Request) {
         }
         const auditDraft = { ...firstResult, questions: [...auditDraftById.values()] };
         const auditQuestionList = [...auditQuestionIds];
+        const auditBudget = callBudget(process.env, verifierConfig.provider, verifierConfig.model);
         const auditBudgetPlan = planGradingCalls({
           promptTokens: estimateTextTokens(buildGradingPrompt(
             input,
@@ -681,11 +682,11 @@ export async function POST(request: Request) {
             auditQuestionList,
             "audit",
           )),
-          fileTokens: auditFiles.map(() => budget.imageTokens),
+          fileTokens: auditFiles.map(() => auditBudget.imageTokens),
           fileBytes: auditFiles.map((file) => Buffer.byteLength(file.data, "base64")),
           maxBytesPerCall: providerByteLimit,
           questions: input.exam.questions.filter((question) => auditQuestionIds.has(question.id)),
-          budget,
+          budget: auditBudget,
         });
         if (auditBudgetPlan.oversize) throw new ProviderError(auditBudgetPlan.notes.at(-1) || "طرح بازبینی از سقف تماس‌های مجاز بیشتر است.", 413);
         for (const note of auditBudgetPlan.notes) console.log(`grade audit plan: ${note}`);
@@ -696,7 +697,7 @@ export async function POST(request: Request) {
           if (auditBudgetPlan.groups.length > 1) {
             setImportStep(startedGrade.job.id, `بازبینی سؤال‌های نیازمند بررسی، بخش ${index + 1} از ${auditBudgetPlan.groups.length}`);
           }
-          if (index > 0 && budget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, budget.intervalMs));
+          if (index > 0 && auditBudget.intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, auditBudget.intervalMs));
           const draftOf = { ...firstResult, questions: [...auditDraftById.values()].filter((question) => scopedQuestionIds.includes(question.questionId)) };
           const auditGroup = { files: group.files, questionIds: scopedQuestionIds };
           const call = await ask(auditGroup, draftOf as Parameters<typeof normalizeGradingResult>[0], {

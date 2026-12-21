@@ -19,7 +19,7 @@
  * Everything is overridable, because the right numbers depend on the vendor:
  *
  *   NOMREH_CALL_INPUT_TOKENS    context window to plan against (0/unset = vendor window, else one call)
- *   NOMREH_CALL_OUTPUT_TOKENS   output budget per call     (0/unset = NOMREH_MAX_OUTPUT_TOKENS, else 32768)
+ *   NOMREH_CALL_OUTPUT_TOKENS   output budget per call     (0/unset = effective model ceiling)
  *   NOMREH_IMAGE_TOKENS         what one page image costs  (default 1200)
  *   NOMREH_QUESTION_TOKENS      what one graded question costs in the answer (default 260)
  *   NOMREH_MAX_CALLS            refuse instead of planning more calls than this (default/max 120, the host's outbound safety window)
@@ -36,6 +36,7 @@ export function vendorContextWindow(provider: string): number {
 }
 
 import { providerMaxFiles } from "./provider-traits";
+import { effectiveOutputTokenLimit } from "./model-output-limits";
 import type { ProviderId } from "../types";
 
 export interface CallBudget {
@@ -75,19 +76,19 @@ function numberSetting(raw: string | undefined, fallback: number, min: number, m
 /**
  * The budget the request path will use.
  *
- * `NOMREH_MAX_OUTPUT_TOKENS` is read here as well as in the provider call: the two numbers must
- * agree, or the plan promises room the request does not actually ask for.
+ * The planner and every provider request (including the parameter-rejection fallback) use the
+ * same effective output ceiling: the minimum of the global 65,536-token setting, an optional
+ * per-call setting, and the selected model's published or conservative limit.
  *
  * `NOMREH_CALL_INPUT_TOKENS` defaults to the vendor's window rather than to zero. Zero used to mean
  * "one call", which quietly made the default path the one shape a small model cannot serve — the
  * opposite of what the product claims. Now the default asks what the vendor can hold, and a vendor
  * whose window is not known is assumed small.
  */
-export function callBudget(env: NodeJS.ProcessEnv = process.env, provider = ""): CallBudget {
-  const maxOutput = numberSetting(env.NOMREH_MAX_OUTPUT_TOKENS, 32768, 1024, 65536);
+export function callBudget(env: NodeJS.ProcessEnv = process.env, provider = "", model = ""): CallBudget {
   return {
     inputTokens: numberSetting(env.NOMREH_CALL_INPUT_TOKENS, provider ? vendorContextWindow(provider) : 0, 0, 4_000_000),
-    outputTokens: numberSetting(env.NOMREH_CALL_OUTPUT_TOKENS, 0, 0, 65536) || maxOutput,
+    outputTokens: effectiveOutputTokenLimit(provider, model, env),
     imageTokens: numberSetting(env.NOMREH_IMAGE_TOKENS, 1200, 100, 20000),
     questionTokens: numberSetting(env.NOMREH_QUESTION_TOKENS, 260, 40, 4000),
     /*

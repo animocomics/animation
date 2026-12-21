@@ -399,19 +399,17 @@ patch کرده — به همین دلیل handshake کامل می‌شود و و
 - **بسته قدیمی‌تر از کد است** (`.next/BUILD_ID` داخل بسته قبل از آخرین کامیت) — بعد از هر تغییر کد
   باید یک‌بار `npm run build` و بعد `npm run build:bundle` اجرا شود، وگرنه هاست همان رفتار قبلی را نشان
   می‌دهد، حتی اگر در گیت تغییر دیده شود. این دقیقاً همان دامی است که یک بار «رفع شد» را «رفع نشده» نشان داد.
-- **بستهٔ این شاخه** شامل لایهٔ متنی PDF، مسیر ترکیبی متن/تصویر و `pdf.worker.mjs` + `cmaps/` +
-  `standard_fonts/` است. سه فایل آخر را Next در خروجی standalone کپی نمی‌کند و بدونشان **هر** PDF روی
-  هاست با «تبدیل انجام نشد» رد می‌شود؛ `npm run postbuild` (`scripts/standalone-assets.cjs`) آن‌ها را
-  کپی می‌کند و بعد با باز کردن یک PDF واقعی ثابت می‌کند که کار می‌کند.
+- **بستهٔ این شاخه** شامل لایهٔ متنی PDF، مسیر ترکیبی متن/تصویر، دارایی‌های PDF.js (`pdf.worker.mjs`، `cmaps/` و `standard_fonts/`) و fallback رندر `clawpdf@0.3.2` با `dist/vendor/pdfium.esm.wasm` و اعلان‌های مجوزش است. Next این دارایی‌های مسیر runtime را در خروجی standalone تضمین نمی‌کند؛ `scripts/standalone-assets.cjs` آن‌ها را کپی و با یک PDF واقعی، هم استخراج متن و هم رندر غیرخالی PDFium را در همان درخت standalone اثبات می‌کند.
 
 بررسی سریع روی هاست (بدون مسیر محرمانه):
 
 ```sh
 node -e "console.log(require('fs').readFileSync('.next/BUILD_ID','utf8'))"
 ls .next/standalone/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
+ls .next/standalone/node_modules/clawpdf/dist/vendor/pdfium.esm.wasm
 ```
 
-اگر خط دوم فایل را نشان نداد، بسته قدیمی است و باید `npm run build:bundle` اجرا شود.
+اگر یکی از دو خط `ls` فایل را نشان نداد، بسته قدیمی یا ناقص است و باید `npm run build:bundle` اجرا شود.
 
 ### ۵٫۰٫۲٫۱۱) یک خط برای هر خواندن: `import-log.txt`
 

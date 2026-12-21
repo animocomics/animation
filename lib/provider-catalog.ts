@@ -75,9 +75,6 @@ export const FALLBACK_MODEL_OPTIONS: Record<ProviderId, string[]> = {
     "openrouter/free",
   ],
   kaya: [
-    "deepseek/deepseek-v4.1-flash",
-    "deepseek/deepseek-v4-flash",
-    "deepseek/deepseek-v4-pro",
     "google/gemini-2.5-flash",
     "google/gemini-3.8-flash",
     "openai/gpt-4o-mini",

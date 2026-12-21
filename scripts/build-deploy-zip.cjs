@@ -48,6 +48,7 @@ const STAGE = path.join(APP_ROOT, "..", ".nomreh-deploy-stage");
 // Top-level entries never shipped.
 const EXCLUDE_TOP = new Set([
   ".git",
+  ".arena",
   "node_modules",
   "nomreh-vm",
   "data",
@@ -99,6 +100,9 @@ function walk(directory, relative, collected) {
     const absolute = path.join(directory, entry.name);
     const rel = relative ? `${relative}/${entry.name}` : entry.name;
     if (!relative && EXCLUDE_TOP.has(entry.name)) continue;
+    // Keep only the prebuilt standalone dependency tree; nested development/tool node_modules can
+    // contain tokens, private package data and large caches, and are never used on the Plesk host.
+    if (rel.includes("/node_modules/") && !rel.startsWith(".next/standalone/node_modules/")) continue;
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       walk(absolute, rel, collected);
@@ -147,14 +151,17 @@ function main() {
   }
 
   /*
-   * The archive carries a prebuilt server, so it must contain PDF.js's runtime files, including the
-   * codecs PDF.js 6 loads only when a scanned image uses JBIG2 or JPEG 2000. A bundle without them
-   * installs and starts, then fails only when it reaches that page. Refuse to package rather than
-   * leaving the discovery to the school.
+   * The archive carries a prebuilt server. It must retain PDF.js's worker, Unicode maps and fonts for
+   * the text reader, plus ClawPDF's PDFium WASM runtime for page rendering. A bundle missing either
+   * set can install and start, then fail only when a teacher opens a PDF; refuse to package it.
    */
-  const standalonePdfjs = path.join(APP_ROOT, ".next", "standalone", "node_modules", "pdfjs-dist");
-  if (fs.existsSync(path.join(APP_ROOT, ".next", "standalone"))) {
-    const required = [
+  const standalone = path.join(APP_ROOT, ".next", "standalone");
+  if (!fs.existsSync(standalone)) {
+    throw new Error("Refusing to package: .next/standalone is missing. Run npm run build:source and node scripts/standalone-assets.cjs first.");
+  }
+  {
+    const standalonePdfjs = path.join(standalone, "node_modules", "pdfjs-dist");
+    const requiredPdfjs = [
       "legacy/build/pdf.mjs",
       "legacy/build/pdf.worker.mjs",
       "cmaps/Adobe-GB1-UCS2.bcmap",
@@ -162,13 +169,30 @@ function main() {
       "wasm/jbig2.wasm",
       "wasm/openjpeg.wasm",
     ];
-    const missing = required.filter((entry) => !fs.existsSync(path.join(standalonePdfjs, entry)));
-    if (missing.length) {
+    const missingPdfjs = requiredPdfjs.filter((entry) => !fs.existsSync(path.join(standalonePdfjs, entry)));
+    if (missingPdfjs.length) {
       throw new Error(
-        `Refusing to package: the prebuilt server cannot open a PDF (missing ${missing.join(", ")} in .next/standalone/node_modules/pdfjs-dist). Run node scripts/standalone-assets.cjs — npm run build alone skips it when .npmrc sets ignore-scripts.`,
+        `Refusing to package: the PDF.js text reader is incomplete (missing ${missingPdfjs.join(", ")} in .next/standalone/node_modules/pdfjs-dist). Run node scripts/standalone-assets.cjs — npm run build alone skips it when .npmrc sets ignore-scripts.`,
       );
     }
-    console.log("prebuilt PDF runtime verified: worker, CMaps, standard fonts, JBIG2/JPEG 2000 WASM codecs");
+
+    const standaloneClawpdf = path.join(standalone, "node_modules", "clawpdf");
+    const requiredClawpdf = [
+      "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "dist/index.js",
+      "dist/engine.js",
+      "dist/vendor/pdfium.esm.js",
+      "dist/vendor/pdfium.esm.wasm",
+    ];
+    const missingClawpdf = requiredClawpdf.filter((entry) => !fs.existsSync(path.join(standaloneClawpdf, entry)));
+    if (missingClawpdf.length) {
+      throw new Error(
+        `Refusing to package: ClawPDF/PDFium is incomplete (missing ${missingClawpdf.join(", ")} in .next/standalone/node_modules/clawpdf). Run node scripts/standalone-assets.cjs — npm run build alone skips it when .npmrc sets ignore-scripts.`,
+      );
+    }
+    console.log("prebuilt PDF runtime verified: PDF.js text assets and ClawPDF/PDFium WASM renderer");
   }
 
   // Plesk's document root is <app>/public and nginx serves the built client

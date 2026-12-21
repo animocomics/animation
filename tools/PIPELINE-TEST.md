@@ -183,12 +183,15 @@ The grading path now plans its calls (`lib/server/context-budget.ts`). There is 
 | Setting | What it means | Default |
 | --- | --- | --- |
 | `NOMREH_CALL_INPUT_TOKENS` | context window to plan against; pages are grouped to fit it | the vendor's window |
-| `NOMREH_CALL_OUTPUT_TOKENS` | answer budget per call; questions are grouped to fit it | `NOMREH_MAX_OUTPUT_TOKENS`, else 32768 |
+| `NOMREH_MAX_OUTPUT_TOKENS` | global maximum answer budget; hard-clamped at 65,536 and then capped by the model | 65,536 |
+| `NOMREH_CALL_OUTPUT_TOKENS` | optional lower per-call answer budget; planner, primary request and fallback share it | effective model cap, never above the global setting |
 | `NOMREH_MAX_PAGES_PER_CALL` | images per request; overrides the vendor table | the vendor's limit |
 | `NOMREH_CALL_INTERVAL_MS` | pause between calls, for a rate-limited free tier | 0 |
 | `NOMREH_IMAGE_TOKENS` | what one page image costs | 1200 |
 | `NOMREH_QUESTION_TOKENS` | what one graded question costs in the answer | 260 |
 | `NOMREH_MAX_CALLS` | refuse before sending if the complete job exceeds the shared outbound safety window | 120 |
+
+The effective output number is `min(global setting, per-call setting when nonzero, published model limit, 65,536)`. Catalogues that expose a model-specific output ceiling are cached briefly; manually entered or undocumented models use a conservative family fallback. The same helper feeds both the question planner and every provider request, including the one bounded parameter fallback, so the plan cannot promise more output than the request asks for.
 
 `NOMREH_CALL_INPUT_TOKENS` defaults to a **vendor window table** (`vendorContextWindow`), not to zero:
 zero used to mean "one call", which quietly made the default the one shape a small model cannot

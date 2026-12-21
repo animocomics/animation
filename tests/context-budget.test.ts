@@ -187,6 +187,25 @@ test("the budget reads its numbers from the environment and clamps them", () => 
   assert.equal(clamped.inputTokens, 4_000_000);
 });
 
+test("the 65,536-token global ceiling is lowered to the selected model and per-call limit", () => {
+  assert.equal(callBudget({} as NodeJS.ProcessEnv, "gemini", "gemini-2.5-flash").outputTokens, 65_536);
+  assert.equal(callBudget({} as NodeJS.ProcessEnv, "gemini", "gemini-1.5-flash").outputTokens, 8_192);
+  assert.equal(callBudget({} as NodeJS.ProcessEnv, "openai", "gpt-4o-mini").outputTokens, 16_384);
+  assert.equal(callBudget({} as NodeJS.ProcessEnv, "openai", "gpt-4.1").outputTokens, 32_768);
+  assert.equal(callBudget({} as NodeJS.ProcessEnv, "openrouter", "openrouter/free").outputTokens, 8_192, "the free alias and its possible free-model fallbacks share a conservative cap");
+
+  const configured = callBudget({
+    NOMREH_MAX_OUTPUT_TOKENS: "64000",
+    NOMREH_CALL_OUTPUT_TOKENS: "16000",
+  } as unknown as NodeJS.ProcessEnv, "gemini", "gemini-2.5-flash");
+  assert.equal(configured.outputTokens, 16_000, "the explicit per-call budget lowers both planning and the request");
+  const cannotExceedGlobal = callBudget({
+    NOMREH_MAX_OUTPUT_TOKENS: "64000",
+    NOMREH_CALL_OUTPUT_TOKENS: "128000",
+  } as unknown as NodeJS.ProcessEnv, "gemini", "gemini-2.5-flash");
+  assert.equal(cannotExceedGlobal.outputTokens, 64_000, "a per-call override cannot exceed the 65,536 global setting");
+});
+
 test("PDF pages are not capped by count; planning follows only the real shared request budget", () => {
   const budget = callBudget({} as NodeJS.ProcessEnv, "kaya");
   assert.equal(budget.maxCalls, 120, "the call plan is aligned with the host's 120-request safety window");

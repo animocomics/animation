@@ -50,6 +50,33 @@ function copyTree(source, destination) {
   }
 }
 
+function assertPdfRuntime(stage) {
+  const required = [
+    "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+    "node_modules/pdfjs-dist/cmaps/Adobe-GB1-UCS2.bcmap",
+    "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf",
+    "node_modules/pdfjs-dist/wasm/jbig2.wasm",
+    "node_modules/pdfjs-dist/wasm/openjpeg.wasm",
+    "node_modules/clawpdf/package.json",
+    "node_modules/clawpdf/LICENSE",
+    "node_modules/clawpdf/THIRD_PARTY_NOTICES.md",
+    "node_modules/clawpdf/dist/index.js",
+    "node_modules/clawpdf/dist/engine.js",
+    "node_modules/clawpdf/dist/vendor/pdfium.esm.js",
+    "node_modules/clawpdf/dist/vendor/pdfium.esm.wasm",
+  ];
+  const missing = required.filter((relative) => !fs.existsSync(path.join(stage, relative)));
+  if (missing.length) throw new Error(`Android server payload is missing PDF.js/PDFium runtime files: ${missing.join(", ")}`);
+  const manifestPath = path.join(stage, "node_modules", "clawpdf", "package.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  if (manifest.name !== "clawpdf" || manifest.version !== "0.3.2" || manifest.license !== "MIT") {
+    throw new Error(`Unexpected ClawPDF/PDFium runtime in Android payload: ${manifest.name}@${manifest.version} (${manifest.license})`);
+  }
+  const wasmPath = path.join(stage, "node_modules", "clawpdf", "dist", "vendor", "pdfium.esm.wasm");
+  if (fs.statSync(wasmPath).size < 1_000_000) throw new Error("Android PDFium WASM binary is unexpectedly small.");
+  console.log("  Android PDF assets: PDF.js text assets + ClawPDF/PDFium WASM and licenses verified");
+}
+
 function pruneForeignCanvas(stage) {
   const napi = path.join(stage, "node_modules", "@napi-rs");
   if (!fs.existsSync(napi)) throw new Error("Next standalone output has no @napi-rs packages; the PDF/image pipeline would not run.");
@@ -180,6 +207,7 @@ async function main() {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
   copyTree(STANDALONE, STAGE);
+  assertPdfRuntime(STAGE);
   const publicDirectory = path.join(ROOT, "public");
   if (fs.existsSync(publicDirectory)) copyTree(publicDirectory, path.join(STAGE, "public"));
   // Plesk's nginx bundle may have a second public/_next/static mirror. The embedded Next server
