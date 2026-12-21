@@ -401,7 +401,7 @@ jobs:
       # file instead of trusting the sentence.
       # A push marked [artifact-only] still keeps the verified artifact but does not publish it publicly.
       - name: Publish it as a release download
-        if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[artifact-only]')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        if: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-platform-release]')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
