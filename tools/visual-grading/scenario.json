@@ -1,0 +1,73 @@
+{
+  "title": "آزمون تصویری ریاضی پایه",
+  "subject": "ریاضی",
+  "className": "کلاس آزمون تصویری",
+  "grade": "آزمایشی",
+  "academicYear": "۱۴۰۵–۱۴۰۶",
+  "examDate": "۱۴۰۵/۰۸/۱۴",
+  "passScore": 4,
+  "duration": 30,
+  "answerKeyFile": "answer-key.png",
+  "questions": [
+    {
+      "number": 1,
+      "type": "multiple_choice",
+      "prompt": "حاصل ۲ + ۳ کدام است؟",
+      "maxScore": 2,
+      "answer": "۵",
+      "options": ["۴", "۵", "۶", "۸"],
+      "acceptedAnswers": ["۵"],
+      "rubric": [{ "label": "گزینهٔ درست", "description": "انتخاب پاسخ ۵", "points": 2 }]
+    },
+    {
+      "number": 2,
+      "type": "multiple_choice",
+      "prompt": "ضرب ۸ در ۷ را حساب کنید؛ حاصل کدام گزینه است؟",
+      "maxScore": 2,
+      "answer": "۵۶",
+      "options": ["۴۸", "۵۴", "۵۶", "۶۴"],
+      "acceptedAnswers": ["۵۶"],
+      "rubric": [{ "label": "گزینهٔ درست", "description": "انتخاب پاسخ ۵۶", "points": 2 }]
+    },
+    {
+      "number": 3,
+      "type": "multiple_choice",
+      "prompt": "پایتخت ایران کدام شهر است؟",
+      "maxScore": 2,
+      "answer": "تهران",
+      "options": ["اصفهان", "تهران", "شیراز", "تبریز"],
+      "acceptedAnswers": ["تهران"],
+      "rubric": [{ "label": "گزینهٔ درست", "description": "انتخاب پاسخ تهران", "points": 2 }]
+    },
+    {
+      "number": 4,
+      "type": "multiple_choice",
+      "prompt": "حاصل ۱۵ − ۹ کدام است؟",
+      "maxScore": 2,
+      "answer": "۶",
+      "options": ["۴", "۵", "۶", "۷"],
+      "acceptedAnswers": ["۶"],
+      "rubric": [{ "label": "گزینهٔ درست", "description": "انتخاب پاسخ ۶", "points": 2 }]
+    }
+  ],
+  "students": [
+    {
+      "name": "سارا محمدی",
+      "code": "VG-001",
+      "file": "student-01-sara.png",
+      "answers": ["۵", "۵۶", "تهران", "۶"]
+    },
+    {
+      "name": "امیر کریمی",
+      "code": "VG-002",
+      "file": "student-02-amir.png",
+      "answers": ["۵", "۵۴", "تهران", "۷"]
+    },
+    {
+      "name": "نگار رستمی",
+      "code": "VG-003",
+      "file": "student-03-negar.png",
+      "answers": ["۴", "۴۸", "شیراز", "۷"]
+    }
+  ]
+}

@@ -15,6 +15,7 @@ export type ImportProviderResponse<T> = {
 export function planQuestionImportRepairBatches(
   result: QuestionImportResult,
   maxQuestionsPerCall = 4,
+  requestedQuestionNumbers?: number[],
 ): number[][] {
   const expected = result.expectedQuestionCount;
   const batchSize = Math.floor(maxQuestionsPerCall);
@@ -25,7 +26,10 @@ export function planQuestionImportRepairBatches(
   )) return [];
 
   const present = new Set(result.questions.map((question) => question.number));
-  const missing = Array.from({ length: expected }, (_, index) => index + 1).filter((number) => !present.has(number));
+  const candidates = requestedQuestionNumbers
+    ? [...new Set(requestedQuestionNumbers)].filter((number) => Number.isInteger(number) && number >= 1 && number <= expected)
+    : Array.from({ length: expected }, (_, index) => index + 1);
+  const missing = candidates.filter((number) => !present.has(number));
   const batches: number[][] = [];
   for (let at = 0; at < missing.length; at += batchSize) batches.push(missing.slice(at, at + batchSize));
   return batches;
@@ -48,11 +52,13 @@ export async function recoverMissingQuestionImportResponses(
     maxAdditionalCalls: number;
     intervalMs?: number;
     maxQuestionsPerCall?: number;
+    /** Optional explicit targets, used for rereading missing answer keys/scores on present rows. */
+    questionNumbers?: number[];
     call: (questionNumbers: number[]) => Promise<ImportProviderResponse<QuestionImportResult>>;
     onStep?: (input: { questionNumbers: number[]; callNumber: number }) => void;
   },
 ): Promise<QuestionImportRecoveryResult> {
-  const batches = planQuestionImportRepairBatches(initial.result, options.maxQuestionsPerCall);
+  const batches = planQuestionImportRepairBatches(initial.result, options.maxQuestionsPerCall, options.questionNumbers);
   const missingQuestionNumbers = [...new Set(batches.flat())];
   const responses: Array<ImportProviderResponse<QuestionImportResult>> = [initial];
   const finiteCallLimit = Number.isFinite(options.maxAdditionalCalls)
@@ -118,6 +124,102 @@ export async function recoverMissingQuestionImportResponses(
     recoveredQuestionNumbers,
     unresolvedQuestionNumbers,
     ...(failure === undefined ? {} : { failure }),
+  };
+}
+
+/**
+ * Apply a focused reread only to fields that were absent in the first pass. Conflicting
+ * non-empty answers, scores or rubrics remain untouched and become review warnings.
+ */
+export function mergeFocusedQuestionRecovery(
+  original: QuestionImportResult,
+  recovered: QuestionImportResult[],
+  targetNumbers: number[],
+): { result: QuestionImportResult; improvedQuestionNumbers: number[]; warnings: string[] } {
+  const targets = new Set(targetNumbers);
+  const rows = [...original.questions];
+  const counts = new Map<number, number>();
+  for (const row of rows) counts.set(row.number, (counts.get(row.number) ?? 0) + 1);
+  const improved = new Set<number>();
+  const warnings: string[] = [];
+
+  for (const candidate of recovered.flatMap((result) => result.questions)) {
+    const number = candidate.number;
+    if (!targets.has(number)) continue;
+    const matches = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.number === number);
+    if (matches.length > 1 || (matches.length === 1 && (counts.get(number) ?? 0) !== 1)) {
+      warnings.push(`بازخوانی هدفمند سؤال ${number} به ردیف تکراری وصل نشد؛ پاسخ و نمرهٔ اولیه تغییر نکردند.`);
+      continue;
+    }
+    if (!matches.length) {
+      if (candidate.prompt.trim() || candidate.answer.trim()) {
+        rows.push(candidate);
+        counts.set(number, 1);
+        improved.add(number);
+      }
+      continue;
+    }
+
+    const { row: previous, index } = matches[0];
+    const next = { ...previous };
+    let changed = false;
+    const filledAnswer = !previous.answer.trim() && Boolean(candidate.answer.trim());
+    const filledScore = !(previous.maxScore > 0) && candidate.maxScore > 0;
+    const filledPrompt = !previous.prompt.trim() && Boolean(candidate.prompt.trim());
+    const filledOptions = previous.options.filter(Boolean).length === 0 && candidate.options.filter(Boolean).length >= 2;
+    if (filledAnswer) next.answer = candidate.answer;
+    else if (previous.answer.trim() && candidate.answer.trim() && previous.answer.trim() !== candidate.answer.trim()) {
+      warnings.push(`سؤال ${number}: دو خوانش پاسخ مرجع متفاوت بود؛ پاسخ اولیه حفظ شد تا با کلید مقابله شود.`);
+    }
+    if (filledScore) next.maxScore = candidate.maxScore;
+    else if (previous.maxScore > 0 && candidate.maxScore > 0 && Math.abs(previous.maxScore - candidate.maxScore) > 0.001) {
+      warnings.push(`سؤال ${number}: دو خوانش نمرهٔ کل (${previous.maxScore} و ${candidate.maxScore}) متفاوت بود؛ نمرهٔ اولیه حدسی عوض نشد.`);
+    }
+    if (filledPrompt) next.prompt = candidate.prompt;
+    if (previous.type === "unknown" && candidate.type !== "unknown") next.type = candidate.type;
+    if (filledOptions) next.options = candidate.options;
+
+    const rubricSignature = (rubric: typeof previous.rubric) => JSON.stringify(rubric.map((criterion) => ({
+      label: criterion.label.trim().replace(/\s+/g, " "),
+      description: criterion.description.trim().replace(/\s+/g, " "),
+      points: criterion.points,
+    })));
+    if (!previous.rubric.length && candidate.rubric.length && candidate.complete && candidate.issues.length === 0) {
+      next.rubric = candidate.rubric;
+    } else if (previous.rubric.length && candidate.rubric.length && rubricSignature(previous.rubric) !== rubricSignature(candidate.rubric)) {
+      warnings.push(`سؤال ${number}: دو خوانش ریزبارم متفاوت بود؛ معیارهای اولیه حفظ شدند تا با برگه مقابله شوند.`);
+    }
+
+    const staleIssue = (issue: string) =>
+      (filledAnswer && /کلید|پاسخ مرجع|پاسخ درست/i.test(issue))
+      || (filledScore && /نمره|بارم کل/i.test(issue))
+      || (filledPrompt && /صورت سؤال|متن سؤال/i.test(issue));
+    next.issues = [...new Set([
+      ...previous.issues.filter((issue) => !staleIssue(issue)),
+      ...candidate.issues,
+    ])].slice(0, 20);
+    if (candidate.complete && !candidate.issues.length && next.prompt.trim() && next.answer.trim() && next.maxScore > 0 && next.type !== "unknown") {
+      next.complete = true;
+    }
+    changed = filledAnswer || filledScore || filledPrompt || filledOptions || next.type !== previous.type
+      || rubricSignature(next.rubric) !== rubricSignature(previous.rubric)
+      || JSON.stringify(next.issues) !== JSON.stringify(previous.issues)
+      || next.complete !== previous.complete;
+    if (changed) {
+      rows[index] = next;
+      improved.add(number);
+    }
+  }
+
+  const resultWarnings = [...new Set([...original.warnings, ...recovered.flatMap((result) => result.warnings)])].slice(0, 100);
+  return {
+    result: {
+      ...original,
+      questions: rows,
+      warnings: resultWarnings,
+    },
+    improvedQuestionNumbers: [...improved].sort((a, b) => a - b),
+    warnings: [...new Set(warnings)],
   };
 }
 

@@ -14,7 +14,7 @@ import { readUserFile } from "@/lib/server/file-storage";
 import { preparePageImages, splitLargeImages } from "@/lib/server/pdf-vision";
 import { geminiSheetTokenEstimate } from "@/lib/provider-catalog";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, recoverMissingQuestionImportResponses } from "@/lib/server/provider-import-batches";
+import { mergeAnswerKeyProviderResponses, mergeFocusedQuestionRecovery, mergeQuestionProviderResponses, recoverMissingQuestionImportResponses } from "@/lib/server/provider-import-batches";
 import { callBudget } from "@/lib/server/context-budget";
 import { planProviderFileBatchRun, runProviderFileBatches, type ProviderFileManifestEntry } from "@/lib/server/provider-file-batches";
 import { callProvider, ProviderError } from "@/lib/server/providers";
@@ -29,7 +29,9 @@ import { PdfTextReadError, readPdfTextPages, textAsDocument } from "@/lib/server
 import {
   buildQuestionImportPrompt,
   buildQuestionImportRepairPrompt,
+  compactQuestionImportWarnings,
   importNotesOf,
+  inferQuestionRecoveryPages,
   normalizeImportedQuestions,
   QuestionImportValidationError,
 } from "@/lib/server/question-import-schema";
@@ -127,6 +129,16 @@ type PreparedImport = { providerFiles: GradeApiRequest["files"]; manifest: Impor
 
 const ROLE_LABELS = { questions: "فقط سؤال", answers: "فقط کلید/پاسخ معلم", combined: "سؤال و کلید با هم" } as const;
 
+function manifestPageNumber(name: string): number | undefined {
+  const match = name.match(/(?:صفحه|page)\s*([0-9۰-۹٠-٩]+)/i);
+  if (!match) return undefined;
+  const normalized = match[1]
+    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
+  const page = Number(normalized);
+  return Number.isInteger(page) && page > 0 ? page : undefined;
+}
+
 /**
  * Reads/rasterises all source pages and builds the exact manifest the model receives.
  *
@@ -174,7 +186,14 @@ async function prepareImportSources(
     });
     for (const providerFile of converted) {
       providerFiles.push(providerFile);
-      manifest.push({ file: providerFiles.length, sourceFile: sourceIndex + 1, name: providerFile.name, role: ROLE_LABELS[input.sources[sourceIndex].kind] });
+      const page = manifestPageNumber(providerFile.name);
+      manifest.push({
+        file: providerFiles.length,
+        sourceFile: sourceIndex + 1,
+        name: providerFile.name,
+        role: ROLE_LABELS[input.sources[sourceIndex].kind],
+        ...(page === undefined ? {} : { page }),
+      });
     }
   }
 
@@ -749,6 +768,130 @@ export async function POST(request: Request) {
           draft = normalizeImportedQuestions(response.result);
         }
 
+        // A combined source may have readable questions but an answer key that the first
+        // pass did not join to them. Re-read only missing keys and rows with explicit rubric
+        // data, using the same configured provider/model and the same source pages. This is
+        // deliberately conditional and bounded; it is not a second unconditional key pass.
+        const expectsAnswerKey = input.sources.some((source) => source.kind === "combined" || source.kind === "answers");
+        const focusedRows = response.result.questions.filter((question) => question.prompt.trim() && (
+          (expectsAnswerKey && !question.answer.trim())
+          || question.maxScore <= 0
+          || question.rubric.length > 0
+          || question.issues.some((issue) => /نمره|بارم|کلید|پاسخ مرجع/.test(issue))
+        ));
+        const focusedQuestionNumbers = [...new Set(focusedRows.map((question) => question.number))]
+          .filter((number) => Number.isInteger(number) && number > 0)
+          .sort((left, right) => left - right);
+        if (focusedQuestionNumbers.length) {
+          const availablePages = manifest.flatMap((entry) => entry.page === undefined ? [] : [entry.page]);
+          const recoveryPages = files.length === 1 && files[0].type === "application/pdf"
+            ? inferQuestionRecoveryPages(response.result.questions, focusedQuestionNumbers, availablePages)
+            : [];
+          let focusedFiles = providerFiles;
+          let focusedManifest = manifest;
+          if (recoveryPages.length && availablePages.length) {
+            const pageSet = new Set(recoveryPages);
+            const selected = manifest.flatMap((entry, index) => pageSet.has(entry.page ?? -1) ? [{ index, entry }] : []);
+            if (selected.length) {
+              focusedFiles = selected.map(({ index }) => providerFiles[index]);
+              focusedManifest = selected.map(({ entry }, index) => ({ ...entry, file: index + 1 }));
+            }
+          }
+          const focusedPlanResult = (() => {
+            try {
+              return { plan: planProviderFileBatchRun({
+                provider: config.provider,
+                files: focusedFiles,
+                manifest: focusedManifest,
+                maxCalls: 1,
+              }) } as const;
+            } catch (error) {
+              return { error } as const;
+            }
+          })();
+          const focusedCallLimit = Math.max(0, Math.min(24, totalCallBudget - providerCallsStarted));
+          if ("error" in focusedPlanResult) {
+            const detail = focusedPlanResult.error instanceof ProviderError
+              ? teacherSafeError(focusedPlanResult.error).error
+              : "تصویرهای لازم برای بازخوانی هدفمند برنامه‌ریزی نشدند.";
+            recoveryWarnings.push(`بازخوانی هدفمند کلید/بارم انجام نشد؛ خوانش اولیه حفظ شد. ${detail}`);
+          } else if (focusedPlanResult.plan.batches.length !== 1) {
+            recoveryWarnings.push("بازخوانی هدفمند کلید/بارم به بیش از یک دسته نیاز داشت؛ برای جلوگیری از ارسال ناقص یا خارج از سقف، خوانش اولیه حفظ شد.");
+          } else if (focusedCallLimit > 0) {
+            const expectedForRepair = response.result.expectedQuestionCount
+              ?? Math.max(1, ...response.result.questions.map((question) => question.number), ...focusedQuestionNumbers);
+            const repairSeed = {
+              result: { ...response.result, questions: [], expectedQuestionCount: expectedForRepair },
+              usage: { inputTokens: 0, outputTokens: 0 },
+            };
+            const focusedRecovery = await recoverMissingQuestionImportResponses(repairSeed, {
+              maxAdditionalCalls: focusedCallLimit,
+              maxQuestionsPerCall: 4,
+              questionNumbers: focusedQuestionNumbers,
+              intervalMs: callBudget(process.env, config.provider).intervalMs,
+              onStep: ({ questionNumbers, callNumber }) => {
+                setImportStep(started.job.id, `در حال بازخوانی کلید/بارم سؤال‌های ${questionNumbers.join("، ")} (${callNumber}/${focusedCallLimit})`);
+                logImport(`focused answer/score reread ${callNumber}: targets ${questionNumbers.join(",")}; pages ${recoveryPages.join(",") || "all"}`);
+              },
+              call: (questionNumbers) => {
+                providerCallStarted = true;
+                providerCallsStarted += 1;
+                const allPagesPresent = focusedFiles.length === providerFiles.length;
+                const countKnown = response.result.expectedQuestionCount !== undefined;
+                const prompt = `${buildQuestionImportRepairPrompt(
+                  JSON.stringify(focusedManifest),
+                  expectedForRepair,
+                  questionNumbers,
+                  {
+                    hasWholeDocument: allPagesPresent,
+                    expectedQuestionCountKnown: countKnown,
+                    sourcePages: recoveryPages.length ? recoveryPages : undefined,
+                    focus: questionNumbers.some((number) => !response.result.questions.find((question) => question.number === number)?.answer.trim())
+                      ? "answer-key"
+                      : "score-rubric",
+                  },
+                )}${textSupplement}`;
+                return callProvider({
+                  ...config,
+                  task: "question-import",
+                  allowEmptyQuestionBatch: true,
+                  prompt,
+                  files: focusedFiles,
+                }).then((repairResponse) => {
+                  providerCallsSucceeded += 1;
+                  return repairResponse;
+                });
+              },
+            });
+            const rereadResults = focusedRecovery.responses.slice(1).map((item) => item.result);
+            const focusedMerge = mergeFocusedQuestionRecovery(response.result, rereadResults, focusedQuestionNumbers);
+            const failedOrUnresolved = focusedRecovery.unresolvedQuestionNumbers;
+            const rereadWarnings = [
+              ...focusedMerge.warnings,
+              ...(focusedRecovery.failure ? [`بازخوانی هدفمند کلید/بارم کامل نشد؛ خوانش اولیه حفظ شد.${focusedRecovery.failure instanceof ProviderError ? ` ${teacherSafeError(focusedRecovery.failure).error}` : " سرویس‌دهنده پاسخ نداد."}`] : []),
+              ...(failedOrUnresolved.length ? [`بازخوانی هدفمند برای سؤال‌های ${failedOrUnresolved.join("، ")} پاسخ معتبر نداد؛ دادهٔ اولیه حذف نشد.`] : []),
+            ];
+            const rereadUsage = rereadResults.length
+              ? focusedRecovery.responses.slice(1).reduce((sum, item) => ({
+                  inputTokens: sum.inputTokens + item.usage.inputTokens,
+                  outputTokens: sum.outputTokens + item.usage.outputTokens,
+                }), { inputTokens: 0, outputTokens: 0 })
+              : { inputTokens: 0, outputTokens: 0 };
+            response = {
+              ...response,
+              result: { ...focusedMerge.result, warnings: [...new Set([...focusedMerge.result.warnings, ...rereadWarnings])].slice(0, 100) },
+              usage: {
+                inputTokens: response.usage.inputTokens + rereadUsage.inputTokens,
+                outputTokens: response.usage.outputTokens + rereadUsage.outputTokens,
+              },
+            };
+            draft = normalizeImportedQuestions(response.result);
+            logImport(`focused answer/score reread: ${focusedMerge.improvedQuestionNumbers.length} row(s) improved out of ${focusedQuestionNumbers.length} target(s)`);
+          } else {
+            recoveryWarnings.push("بازخوانی هدفمند کلید/بارم به سقف امن تماس‌ها رسید؛ خوانش اولیه حفظ شد.");
+          }
+        }
+
         const rubricAudit = await runFocusedRubricRead({
           enabled: config.provider === "openrouter"
             && /gemma/i.test(config.model)
@@ -804,21 +947,21 @@ export async function POST(request: Request) {
         // A question that was read but needs a human eye carries its own note. It is shown
         // as a warning beside that question, and stripped from the payload so the saved
         // exam keeps exactly the shape the rest of the app validates.
-        const questionNotes = draft.questions.flatMap((question) =>
-          importNotesOf(question).map((note) => `سؤال ${question.number}: ${note}`),
-        );
+        const warnings = compactQuestionImportWarnings(draft.warnings, draft.questions, {
+          expectedQuestionCount: response.result.expectedQuestionCount,
+          expectsAnswerKey,
+        });
         const questions = draft.questions.map((question) => {
           if (!importNotesOf(question).length) return question;
           const { importNotes: _notes, ...rest } = question as typeof question & { importNotes?: string[] };
           return rest;
         });
-        const warnings = [...draft.warnings, ...questionNotes];
         const usage = response.usage;
 
         finishImportJob(started.job.id, {
           questions,
           expectedQuestionCount: response.result.expectedQuestionCount,
-          warnings: [...new Set(warnings)].slice(0, 100),
+          warnings: warnings.slice(0, 100),
           usage,
         });
       } catch (error) {

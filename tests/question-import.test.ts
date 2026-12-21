@@ -6,7 +6,9 @@ import { rubricScore } from "../lib/utils";
 import {
   buildQuestionImportPrompt,
   buildQuestionImportRepairPrompt,
+  compactQuestionImportWarnings,
   importNotesOf,
+  inferQuestionRecoveryPages,
   QUESTION_IMPORT_SYSTEM_INSTRUCTIONS,
   normalizeImportedQuestions,
   QuestionImportValidationError,
@@ -107,6 +109,50 @@ test("one combined-document result carries question text, printed answer, explic
   assert.match(QUESTION_IMPORT_SYSTEM_INSTRUCTIONS, /بارم تفصیلی/);
 });
 
+test("question and answer page locators are retained for recovery, while LaTeX is converted before the draft reaches the UI", () => {
+  const imported = questionImportResultSchema.parse({
+    questions: [{
+      number: "1", sourcePage: "۲", answerPage: "۳", type: "math", prompt: "$\\frac{M_e}{M_g} = R^2$",
+      maxScore: 1, answer: "\\(x_1^2 = \\sqrt{4}\\)", options: [], acceptedAnswers: [],
+      rubric: [{ label: "\\mathrm{روش}", description: "ثبت $x^2$", points: 1 }], complete: true, issues: [],
+    }],
+    warnings: [],
+  });
+  assert.equal(imported.questions[0].sourcePage, 2);
+  assert.equal(imported.questions[0].answerPage, 3);
+  assert.equal(imported.questions[0].prompt, "Mₑ/M₍g₎ = R²");
+  assert.equal(imported.questions[0].answer, "x₁² = √(4)");
+  assert.equal(imported.questions[0].rubric[0].label, "روش");
+  assert.ok(questionImportJsonSchema.properties.questions.items.required.includes("sourcePage"));
+  assert.ok(questionImportJsonSchema.properties.questions.items.required.includes("answerPage"));
+});
+
+test("recovery page inference follows observed answer-key pages and falls back to all pages when none are known", () => {
+  const questions = [
+    { number: 1, sourcePage: 1, answerPage: 4 },
+    { number: 2, sourcePage: 2, answerPage: 4 },
+    { number: 3, sourcePage: 3, answerPage: null },
+  ];
+  assert.deepEqual(inferQuestionRecoveryPages(questions, [3], [1, 2, 3, 4, 5]), [3, 4]);
+  assert.deepEqual(inferQuestionRecoveryPages(questions.map(({ number, sourcePage }) => ({ number, sourcePage })), [2], [1, 2, 3]), [1, 2, 3]);
+});
+
+test("draft warning compaction groups repeated missing-key notes without hiding distinct rubric conflicts", () => {
+  const parsed = questionImportResultSchema.parse({
+    questions: [
+      { number: 1, type: "short_answer", prompt: "سؤال یک", maxScore: 1, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [] },
+      { number: 2, type: "short_answer", prompt: "سؤال دو", maxScore: 0, answer: "", options: [], acceptedAnswers: [], rubric: [], complete: false, issues: ["نمره ناخواناست؛ بارم ریز با کلید تعارض دارد"] },
+    ],
+    warnings: ["کلید سؤال‌های 1، 2 در برگه خوانده نشد؛ دوباره کلید را وارد کنید.", "همهٔ 5 تصویر به‌ترتیب در 2 درخواست ارسال شدند."],
+  });
+  const draft = normalizeImportedQuestions(parsed);
+  const warnings = compactQuestionImportWarnings(draft.warnings, draft.questions, { expectedQuestionCount: 2, expectsAnswerKey: true });
+  assert.equal(warnings.filter((warning) => warning.includes("کلید/پاسخ سؤال‌های")).length, 1);
+  assert.match(warnings.find((warning) => warning.includes("کلید/پاسخ")) ?? "", /۱، ۲/);
+  assert.match(warnings.join("\n"), /تعارض دارد/);
+  assert.doesNotMatch(warnings.join("\n"), /2 درخواست ارسال شدند/);
+});
+
 test("a three-criterion rubric totalling 0.75 matches a 0.75 question score", () => {
   const imported = questionImportResultSchema.parse({
     questions: [{
@@ -200,7 +246,7 @@ test("an empty or unusable transport batch is surfaced as a warning only when ot
   assert.equal(salvageQuestionImport({ questions: [{ type: "unknown" }], warnings: [] }).result, null, "rows without any trustworthy number or structure remain strict");
 });
 
-test("contradictory extraction leaves a blank row at its printed number while sound questions survive", () => {
+test("a readable question survives a conflicting rubric total and keeps its printed slot", () => {
   const mixed = questionImportResultSchema.parse({
     questions: [
       { number: 1, type: "short_answer", prompt: "تعریف سلول", maxScore: 2, answer: "واحد ساختاری", options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [] },
@@ -210,15 +256,12 @@ test("contradictory extraction leaves a blank row at its printed number while so
     warnings: [],
   });
   const result = normalizeImportedQuestions(mixed);
-  // A rubric total that contradicts the score remains unusable. The blank slot keeps
-  // question 3 from moving into printed row 2; a partially unreadable option is kept
-  // with a note because the rest of that question is usable.
-  assert.deepEqual(result.questions.map((question) => question.prompt), ["تعریف سلول", "", "گزینهٔ ناخوانا"]);
+  assert.deepEqual(result.questions.map((question) => question.prompt), ["تعریف سلول", "بارم اشتباه", "گزینهٔ ناخوانا"]);
   assert.deepEqual(result.questions.map((question) => question.number), [1, 2, 3]);
-  assert.deepEqual(result.dropped.map((item) => item.number), [2]);
-  assert.deepEqual(result.droppedSourceQuestionNumbers, [2], "keep the original printed number for a safe targeted repair");
-  assert.match(result.dropped[0].reasons[0], /جمع بارم/);
-  assert.ok(result.warnings.some((warning) => warning.includes("سؤال‌های 2")));
+  assert.deepEqual(result.dropped, [], "a readable prompt/key is not blanked just because its score and rubric disagree");
+  assert.deepEqual(result.droppedSourceQuestionNumbers, []);
+  assert.equal(result.questions[1].rubric[0].points, 1, "the observed rubric is preserved, not silently balanced");
+  assert.ok(importNotesOf(result.questions[1]).some((note) => /جمع بارم.*برابر نیست/.test(note)), "the conflict remains visible for teacher review");
   assert.ok(importNotesOf(result.questions[2]).some((note) => note.includes("ناخوانا")), "the unreadable option is named as a note");
 });
 

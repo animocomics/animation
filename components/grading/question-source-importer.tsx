@@ -6,6 +6,7 @@ import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_LABEL, ACCEPTED_FILE_TYPES, MAX
 import { deleteStoredFile, getStoredFile, storeFile } from "../../lib/file-store";
 import { useApp } from "../../lib/app-context";
 import type { Exam, QuestionSourceFile, QuestionSourceKind } from "../../lib/types";
+import { toReadablePlainText } from "../../lib/plain-text-math";
 import { faNumber, formatBytes, uid } from "../../lib/utils";
 
 type ImportPatch = Partial<Pick<Exam, "questions" | "questionSources" | "questionsNeedReview" | "questionsImported" | "questionImportWarnings" | "answerKeyDraft">>;
@@ -420,11 +421,11 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         {answerKeyDraft.warnings.length ? <ul className="answer-key-draft-warnings">{answerKeyDraft.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul> : null}
         <div className="answer-key-draft-list">{answerKeyDraft.answers.map((entry, index) => <article className="answer-key-draft-row" key={`${entry.questionNumber}-${index}`}>
           <strong>سؤال {faNumber(entry.questionNumber)}</strong>
-          <span>پاسخ: {entry.answer.trim() || (entry.selectedOptions.length ? `گزینهٔ ${entry.selectedOptions.map((item) => faNumber(item)).join("، ")}` : "پاسخ خوانا ثبت نشد")}</span>
+          <span>پاسخ: {toReadablePlainText(entry.answer.trim()) || (entry.selectedOptions.length ? `گزینهٔ ${entry.selectedOptions.map((item) => faNumber(item)).join("، ")}` : "پاسخ خوانا ثبت نشد")}</span>
           <small>{entry.maxScore === null ? "نمره در کلید درج نشده" : `نمره: ${faNumber(entry.maxScore)}`}</small>
           <small className={entry.complete && !entry.issues.length ? "answer-key-draft-complete" : "answer-key-draft-review"}>{entry.complete && !entry.issues.length ? "خوانا" : "نیازمند بررسی"}</small>
-          {entry.rubric?.length ? <div className="answer-key-draft-rubric"><strong>بارم تفصیلی:</strong><ul>{entry.rubric.map((criterion, criterionIndex) => <li key={`${criterionIndex}-${criterion.label}`}>{criterion.label}{criterion.description ? ` — ${criterion.description}` : ""} · {faNumber(criterion.points)} نمره</li>)}</ul></div> : null}
-          {entry.issues.length ? <small className="answer-key-draft-issues">{entry.issues.join(" · ")}</small> : null}
+          {entry.rubric?.length ? <div className="answer-key-draft-rubric"><strong>بارم تفصیلی:</strong><ul>{entry.rubric.map((criterion, criterionIndex) => <li key={`${criterionIndex}-${criterion.label}`}>{toReadablePlainText(criterion.label)}{criterion.description ? ` — ${toReadablePlainText(criterion.description)}` : ""} · {faNumber(criterion.points)} نمره</li>)}</ul></div> : null}
+          {entry.issues.length ? <small className="answer-key-draft-issues">{toReadablePlainText(entry.issues.join(" · "))}</small> : null}
         </article>)}</div>
       </section> : null}
       {busy && jobProgress ? <div className="notice notice-info question-source-progress"><LoaderCircle className="spin-icon" size={16} /><div><strong>{jobProgress.step}…</strong><p>هر تماس مدل تا ۱۰ دقیقه فرصت دارد؛ PDF بزرگ در چند دستهٔ پشت‌سرهم خوانده می‌شود و ممکن است بیشتر طول بکشد. تا وقتی این وضعیت فعال است دوباره نفرستید. بستن صفحه کار سرور را متوقف نمی‌کند و با بازگشت به همین آزمون می‌توانید وضعیت را بازیابی کنید.</p><small>{faNumber(jobProgress.seconds)} ثانیه گذشته</small></div></div> : null}
@@ -438,7 +439,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           </div>
         </div>
       ) : null}
-      {warnings?.length ? <div className="notice notice-warning question-source-warnings"><AlertTriangle size={18} /><div><strong>هشدارهای پیش‌نویس</strong><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></div></div> : null}
+      {warnings?.length ? <div className="notice notice-warning question-source-warnings"><AlertTriangle size={18} /><div><strong>هشدارهای پیش‌نویس</strong><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{toReadablePlainText(warning)}</li>)}</ul></div></div> : null}
       {needsReview && sources.length ? <div className="question-source-review-state"><AlertTriangle size={16} /><span>پیش‌نویس هنوز تأیید نشده است؛ تصحیح تا تأیید صریح معلم انجام نمی‌شود.</span></div> : null}
 
       <div className="question-source-footer">

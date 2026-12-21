@@ -23,6 +23,7 @@ import {
 import { useApp } from "../lib/app-context";
 import { exportExamCsv } from "../lib/export";
 import { QUESTION_TYPE_LABELS } from "../lib/types";
+import { toReadablePlainText } from "../lib/plain-text-math";
 import { faDate, faNumber, getInitials, rubricScore, totalExamScore } from "../lib/utils";
 import { ConfidenceBar, ExamStatusBadge, SubmissionStatusBadge } from "./ui/primitives";
 
@@ -95,13 +96,13 @@ export function ExamDetail({ examId }: { examId: string }) {
             return <article className={`card question-detail-item ${open ? "open" : ""}`} key={question.id}>
               <button className="question-detail-summary" onClick={() => setOpenQuestion(open ? null : question.id)} aria-expanded={open}>
                 <span className="question-detail-number">{faNumber(question.number)}</span>
-                <span><strong>{question.prompt}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.rubric.length)} معیار</small></span>
+                <span><strong>{toReadablePlainText(question.prompt)}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.rubric.length)} معیار</small></span>
                 <span className="question-max-score">{question.maxScore > 0 ? faNumber(question.maxScore) : "—"} <small>{question.maxScore > 0 ? "نمره" : "نمره تعیین نشده"}</small></span>
                 <ChevronDown size={18} className={open ? "rotate-180" : ""} />
               </button>
               {open && <div className="question-detail-body">
-                <div className="answer-key-box"><span>پاسخ مرجع</span><p>{question.answer || "پاسخ مرجع ثبت نشده است."}</p>{question.acceptedAnswers.length > 0 && <small>پاسخ‌های مجاز دیگر: {question.acceptedAnswers.join(" · ")}</small>}</div>
-                {question.rubric.length > 0 ? <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={question.maxScore > 0 && rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>{question.maxScore > 0 ? `جمع معیارها: ${faNumber(rubricScore(question))} از ${faNumber(question.maxScore)}` : `جمع معیارها: ${faNumber(rubricScore(question))} · نمرهٔ کل سؤال تعیین نشده`}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{criterion.label}</strong><small>{criterion.description}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div> : <p className="form-hint">برای این سؤال معیار تفصیلی ثبت نشده است؛ بارم تفصیلی الزامی نیست.</p>}
+                <div className="answer-key-box"><span>پاسخ مرجع</span><p>{toReadablePlainText(question.answer) || "پاسخ مرجع ثبت نشده است."}</p>{question.acceptedAnswers.length > 0 && <small>پاسخ‌های مجاز دیگر: {toReadablePlainText(question.acceptedAnswers.join(" · "))}</small>}</div>
+                {question.rubric.length > 0 ? <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={question.maxScore > 0 && rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>{question.maxScore > 0 ? `جمع معیارها: ${faNumber(rubricScore(question))} از ${faNumber(question.maxScore)}` : `جمع معیارها: ${faNumber(rubricScore(question))} · نمرهٔ کل سؤال تعیین نشده`}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{toReadablePlainText(criterion.label)}</strong><small>{toReadablePlainText(criterion.description)}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div> : <p className="form-hint">برای این سؤال معیار تفصیلی ثبت نشده است؛ بارم تفصیلی الزامی نیست.</p>}
                 <div className="question-rule-tags">{question.partialCredit && <span className="badge badge-info">نمرهٔ جزئی فعال</span>}{question.errorCarriedForward && <span className="badge badge-violet">لحاظ خطای انتقالی</span>}</div>
               </div>}
             </article>;

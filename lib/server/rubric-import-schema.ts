@@ -2,6 +2,7 @@ import { z } from "zod";
 import { round } from "../utils";
 import type { AnswerKeyImportResult } from "./answer-key-import-schema";
 import type { QuestionImportResult } from "./question-import-schema";
+import { toReadablePlainText } from "../plain-text-math";
 
 function normalizePrintedNumber(value: unknown): unknown {
   if (typeof value !== "string") return value;
@@ -43,9 +44,13 @@ const optionalPrintedNumber = z.preprocess(
   normalizePrintedNumber,
   z.number().finite().min(0).max(1000).nullable().default(null),
 );
+const rubricText = (max: number) => z.preprocess((value) => {
+  const normalized = value === null || value === undefined ? "" : value;
+  return typeof normalized === "string" ? toReadablePlainText(normalized) : normalized;
+}, z.string().max(max));
 const rubricCriterionSchema = z.object({
-  label: z.preprocess((value) => value === null || value === undefined ? "" : value, z.string().trim().max(500)),
-  description: z.preprocess((value) => value === null || value === undefined ? "" : value, z.string().max(5000)),
+  label: rubricText(500).pipe(z.string().trim().max(500)),
+  description: rubricText(5000),
   points: printedNumber,
 });
 const rubricEntrySchema = z.object({

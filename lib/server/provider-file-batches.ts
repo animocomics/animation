@@ -11,6 +11,8 @@ export type ProviderFileManifestEntry = {
   sourceFile: number;
   name: string;
   role: string;
+  /** Original PDF page number, when one image maps to one PDF page. */
+  page?: number;
 };
 
 export type ProviderFileBatch<T extends { data: string; name: string } = ProviderVisionFile> = {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeAnswerKeyProviderResponses, mergeQuestionProviderResponses, planQuestionImportRepairBatches, recoverMissingQuestionImportResponses } from "../lib/server/provider-import-batches";
+import { mergeAnswerKeyProviderResponses, mergeFocusedQuestionRecovery, mergeQuestionProviderResponses, planQuestionImportRepairBatches, recoverMissingQuestionImportResponses } from "../lib/server/provider-import-batches";
 import type { AnswerKeyImportResult } from "../lib/server/answer-key-import-schema";
 import type { QuestionImportResult } from "../lib/server/question-import-schema";
 
@@ -177,6 +177,56 @@ test("targeted recovery keeps unfinished targets visible when its call budget is
   assert.equal(recovered.attemptedCalls, 1);
   assert.deepEqual(recovered.recoveredQuestionNumbers, [2]);
   assert.deepEqual(recovered.unresolvedQuestionNumbers, [3, 4, 5]);
+});
+
+test("focused answer-key recovery requests only explicit targets, even when those question rows were present", async () => {
+  const question = (number: number, answer = ""): QuestionImportResult["questions"][number] => ({
+    number, type: "short_answer", prompt: `سؤال ${number}`, maxScore: 1, answer,
+    options: [], acceptedAnswers: [], rubric: [], complete: true, issues: [],
+  });
+  const seed: QuestionImportResult = { questions: [], warnings: [], expectedQuestionCount: 5 };
+  assert.deepEqual(planQuestionImportRepairBatches(seed, 2, [2, 4]), [[2, 4]]);
+  const calls: number[][] = [];
+  const recovered = await recoverMissingQuestionImportResponses(
+    { result: seed, usage: { inputTokens: 0, outputTokens: 0 } },
+    {
+      maxAdditionalCalls: 1,
+      questionNumbers: [2, 4],
+      call: async (numbers) => {
+        calls.push(numbers);
+        return { result: { questions: numbers.map((number) => question(number, `کلید ${number}`)), warnings: [] }, usage: { inputTokens: 10, outputTokens: 5 } };
+      },
+    },
+  );
+  assert.deepEqual(calls, [[2, 4]]);
+  assert.deepEqual(recovered.missingQuestionNumbers, [2, 4]);
+  assert.deepEqual(recovered.recoveredQuestionNumbers, [2, 4]);
+  assert.deepEqual(recovered.unresolvedQuestionNumbers, []);
+});
+
+test("focused recovery fills missing fields but never overwrites conflicting observed answers or scores", () => {
+  const question = (number: number, overrides: Partial<QuestionImportResult["questions"][number]> = {}): QuestionImportResult["questions"][number] => ({
+    number, type: "short_answer", prompt: `سؤال ${number}`, maxScore: number === 1 ? 0 : 1, answer: number === 1 ? "" : "پاسخ اولیه",
+    options: [], acceptedAnswers: [], rubric: [], complete: false, issues: [], ...overrides,
+  });
+  const original: QuestionImportResult = {
+    questions: [question(1), question(2, { complete: true })], warnings: [], expectedQuestionCount: 2,
+  };
+  const merged = mergeFocusedQuestionRecovery(original, [{
+    questions: [
+      question(1, { answer: "کلید روشن", maxScore: 1, complete: true }),
+      question(2, { answer: "کلید متفاوت", maxScore: 2, complete: true }),
+    ],
+    warnings: [],
+  }], [1, 2]);
+  assert.deepEqual(merged.improvedQuestionNumbers, [1]);
+  assert.equal(merged.result.questions[0].answer, "کلید روشن");
+  assert.equal(merged.result.questions[0].maxScore, 1);
+  assert.equal(merged.result.questions[0].complete, true);
+  assert.equal(merged.result.questions[1].answer, "پاسخ اولیه");
+  assert.equal(merged.result.questions[1].maxScore, 1);
+  assert.match(merged.warnings.join(" "), /دو خوانش پاسخ مرجع متفاوت/);
+  assert.match(merged.warnings.join(" "), /دو خوانش نمرهٔ کل/);
 });
 
 test("targeted recovery retains the authoritative count without claiming repeated full-document reads were transport batches", () => {

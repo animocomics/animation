@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { exportExamCsv, printStudentReport } from "../lib/export";
+import { toReadablePlainText } from "../lib/plain-text-math";
 import { average, faNumber, getInitials, totalExamScore } from "../lib/utils";
 import { ScoreRing, SubmissionStatusBadge } from "./ui/primitives";
 
@@ -138,7 +139,7 @@ export function ReportsDashboard() {
 
       <section className="card question-performance-report">
         <div className="card-header"><div><h3 className="card-title">تحلیل سؤال‌به‌سؤال</h3><p className="card-subtitle">میانگین کسب نمره و تعداد پاسخ‌های پرچم‌دار در هر سؤال</p></div><BarChart3 size={19} className="text-brand" /></div>
-        <div className="question-report-grid">{data.questionPerformance.map((question) => <div className="question-report-item" key={question.id}><div className="question-report-top"><span className="question-detail-number">{faNumber(question.number)}</span><div><strong>سؤال {faNumber(question.number)}</strong><small>{question.prompt}</small></div><b>{faNumber(question.average, 0)}٪</b></div><div className="question-bar-track"><div className={`question-bar-fill ${question.average < 60 ? "low" : question.average < 80 ? "medium" : ""}`} style={{ width: `${question.average}%` }} /></div><div className="question-report-meta"><span>{question.flagged ? `${faNumber(question.flagged)} پاسخ پرچم‌دار` : "بدون پاسخ پرچم‌دار"}</span>{question.edited > 0 && <span>{faNumber(question.edited)} اصلاح معلم</span>}</div></div>)}</div>
+        <div className="question-report-grid">{data.questionPerformance.map((question) => <div className="question-report-item" key={question.id}><div className="question-report-top"><span className="question-detail-number">{faNumber(question.number)}</span><div><strong>سؤال {faNumber(question.number)}</strong><small>{toReadablePlainText(question.prompt)}</small></div><b>{faNumber(question.average, 0)}٪</b></div><div className="question-bar-track"><div className={`question-bar-fill ${question.average < 60 ? "low" : question.average < 80 ? "medium" : ""}`} style={{ width: `${question.average}%` }} /></div><div className="question-report-meta"><span>{question.flagged ? `${faNumber(question.flagged)} پاسخ پرچم‌دار` : "بدون پاسخ پرچم‌دار"}</span>{question.edited > 0 && <span>{faNumber(question.edited)} اصلاح معلم</span>}</div></div>)}</div>
       </section>
 
       <section className="card report-students-card">

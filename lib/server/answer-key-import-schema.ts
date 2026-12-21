@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Question } from "../types";
 import { round } from "../utils";
+import { toReadablePlainText } from "../plain-text-math";
 import { QuestionImportValidationError } from "./question-import-schema";
 
 function normalizePrintedScore(value: unknown): unknown {
@@ -20,15 +21,20 @@ const printedScore = z.preprocess(
   z.number().finite().min(0).max(1000).nullable().default(null),
 );
 
+const readableText = (max: number) => z.preprocess((value) => {
+  const normalized = value === null || value === undefined ? "" : value;
+  return typeof normalized === "string" ? toReadablePlainText(normalized) : normalized;
+}, z.string().max(max));
+
 const answerKeyRubricCriterionSchema = z.object({
-  label: z.string().trim().min(1).max(500),
-  description: z.preprocess((value) => value === null || value === undefined ? "" : value, z.string().max(5000)),
+  label: readableText(500).pipe(z.string().trim().min(1).max(500)),
+  description: readableText(5000),
   points: z.preprocess(normalizePrintedScore, z.number().finite().min(0).max(1000)),
 });
 
 export const answerKeyEntrySchema = z.object({
   questionNumber: z.number().int().nonnegative().max(200),
-  answer: z.string().max(20000),
+  answer: readableText(20000),
   selectedOptions: z.array(z.number().int().nonnegative().max(30)).max(30),
   /** Null means the source did not visibly print a mark; the teacher must assign one. */
   maxScore: printedScore,
