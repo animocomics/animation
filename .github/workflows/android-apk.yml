@@ -63,11 +63,15 @@ jobs:
         with:
           node-version: ${{ env.NOMREH_NODE_VERSION }}
 
-      - name: Use JDK 21
+      - name: Use JDK 21 and cache Gradle dependencies
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
 
       # The Android command-line tools are downloaded from dl.google.com directly rather than through
       # a marketplace action. Two reasons: an action is a third-party dependency in the one step that
@@ -307,11 +311,10 @@ jobs:
         run: |
           set -o pipefail
           cd android
-          # Gradle resolves its own plugins and the Android Gradle Plugin from Maven Central on every
-          # cold runner, and one of those downloads occasionally fails (observed: kotlin-stdlib:2.2.0
-          # "Could not resolve", with the build otherwise ready). That is a network failure, not a
-          # build failure, so it is retried — up to three attempts and only when the log shows a
-          # resolution problem. A compile error is never retried and never masked.
+          # Maven resolution has intermittently failed on kotlin-stdlib:2.2.0 after the app and
+          # native runtime were already built. setup-java caches Gradle modules across workflow runs;
+          # keep a bounded retry for transient repository failures, but never retry a compile error.
+          max_attempts=5
           attempt=1
           while : ; do
             if ./gradlew --no-daemon --stacktrace assembleRelease \
@@ -323,8 +326,8 @@ jobs:
               break
             fi
             reason=$(grep -m1 -E "Could not resolve|Could not download|Read timed out|Connection reset|Connect to .* failed|Temporary failure in name resolution" ../gradle.log || true)
-            if [ -n "$reason" ] && [ "$attempt" -lt 3 ]; then
-              echo "::warning title=gradle dependency download failed::attempt $attempt of 3 — ${reason:0:200} — retrying"
+            if [ -n "$reason" ] && [ "$attempt" -lt "$max_attempts" ]; then
+              echo "::warning title=gradle dependency download failed::attempt $attempt of $max_attempts — ${reason:0:200} — retrying"
               attempt=$((attempt + 1))
               sleep $((attempt * 20))
               continue
