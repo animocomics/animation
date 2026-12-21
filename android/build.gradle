@@ -4,6 +4,9 @@ buildscript {
     
     repositories {
         google()
+        // The primary Maven Central endpoint has intermittently failed to resolve Kotlin stdlib on
+        // GitHub's Android runners. repo1 is the same Central repository, kept as a second endpoint.
+        maven { url 'https://repo1.maven.org/maven2' }
         mavenCentral()
     }
     dependencies {
@@ -20,6 +23,7 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
+        maven { url 'https://repo1.maven.org/maven2' }
         mavenCentral()
     }
 }
