@@ -63,8 +63,11 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
     assert.equal(body.temperature, 0.1, "structured transcription uses low sampling temperature on the real Responses request");
     assert.equal(body.max_output_tokens, 32_768, "the request uses the same model-specific ceiling as the planner");
     assert.equal(body.text.format.strict, true);
+    assert.equal(body.text.format.schema.type, "object", "the full grading schema remains enforced by the Responses API");
     assert.match(body.instructions, /سیاه\/پرشده/);
     assert.match(body.instructions, /برای هر criterionId دقیقاً یک عضو/);
+    assert.match(body.instructions, /فقط JSON معتبر/);
+    assert.doesNotMatch(body.instructions, /additionalProperties/, "the full schema is not duplicated in billable system text");
     const content = body.input[0].content;
     assert.ok(content.some((part: { type: string }) => part.type === "input_image"));
     assert.ok(content.some((part: { type: string }) => part.type === "input_file"));
@@ -128,6 +131,7 @@ test("question import uses a separate strict schema and no-guessing instructions
     assert.equal(body.text.format.name, "nomreh_question_import");
     assert.equal(body.text.format.strict, true);
     assert.match(body.instructions, /expectedQuestionCount.*پیش از questions/);
+    assert.match(body.instructions, /JSON Schema/, "import tasks keep the textual schema path unchanged");
     assert.equal(body.text.format.schema.required[0], "expectedQuestionCount");
     assert.equal(Object.keys(body.text.format.schema.properties)[0], "expectedQuestionCount");
     assert.deepEqual(body.text.format.schema.properties.expectedQuestionCount.type, ["integer", "null"]);
@@ -444,6 +448,8 @@ test("Gemini adapter sends inline PDF/image data and parses fenced JSON", async 
     assert.equal(body.generationConfig.responseSchema, undefined);
     assert.equal(body.generationConfig.responseJsonSchema.additionalProperties, false);
     assert.equal(body.generationConfig.responseJsonSchema.properties.questions.items.properties.evidence.properties.page.type[1], "null");
+    assert.match(body.systemInstruction.parts[0].text, /فقط JSON معتبر/);
+    assert.doesNotMatch(body.systemInstruction.parts[0].text, /additionalProperties/, "Gemini enforces the schema natively instead of also receiving its full text");
     assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingLevel: "low" });
     assert.equal(body.contents[0].parts.filter((part: { inline_data?: unknown }) => part.inline_data).length, 2);
     return Response.json({ candidates: [{ content: { parts: [{ text: `\`\`\`json\n${JSON.stringify(modelResult)}\n\`\`\`` }] } }], usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 20 } });
