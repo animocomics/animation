@@ -224,6 +224,35 @@ test("fractional criterion allocations remain explicit and inconsistent totals r
   assert.ok(mismatch.flags.some((flag) => flag.type === "rubric_mismatch" && /با جمع معیارها برابر نبود/.test(flag.message)));
 });
 
+test("a rubric whose defined points do not add up to the question maximum is held for review", () => {
+  const inconsistentQuestion: Question = {
+    ...essay,
+    maxScore: 2,
+    rubric: [
+      { id: "method", label: "روش", description: "روش حل", points: 0.5 },
+      { id: "result", label: "پاسخ", description: "نتیجه", points: 0.5 },
+    ],
+  };
+  const raw = rawModelResult();
+  raw.questions = [{
+    ...raw.questions[1],
+    score: 1,
+    maxScore: 2,
+    confidence: 0.95,
+    criteria: [
+      { criterionId: "method", score: 0.5, maxScore: 0.5, note: "روش درست است" },
+      { criterionId: "result", score: 0.5, maxScore: 0.5, note: "پاسخ درست است" },
+    ],
+  }];
+  const inconsistentRequest = { ...request, exam: { ...request.exam, passScore: 0, questions: [inconsistentQuestion] } };
+  const result = normalizeGradingResult(raw, inconsistentRequest, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+
+  assert.equal(result.questions[0].score, 0, "a broken rubric definition must not produce an authoritative partial mark");
+  assert.deepEqual(result.questions[0].criteria.map((criterion) => criterion.score), [0, 0]);
+  assert.equal(result.questions[0].needsReview, true);
+  assert.ok(result.flags.some((flag) => flag.type === "rubric_mismatch" && /تعریف ریزبارم/.test(flag.message)));
+});
+
 test("a total-only model answer cannot silently replace a missing criterion breakdown", () => {
   const raw = rawModelResult();
   raw.questions[1].score = 2.5;

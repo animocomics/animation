@@ -176,11 +176,24 @@ export function normalizeGradingResult(
     let rationale = raw.rationale;
     const deterministic = deterministicObjectiveScore(question, raw.extractedAnswer || raw.transcript);
     const hasIllegibleContent = /ناخوانا|unreadable|illegible/i.test(`${raw.transcript} ${raw.extractedAnswer}`);
+    const rubricDefinitionTotal = round(question.rubric.reduce((sum, criterion) => sum + criterion.points, 0), 2);
+    const rubricDefinitionMismatch = question.rubric.length > 0 && Math.abs(rubricDefinitionTotal - question.maxScore) > 0.001;
     const explicitUncertainty = raw.needsReview || deterministic.ambiguous || hasIllegibleContent || !raw.transcript.trim();
-    const suppressModelScore = explicitUncertainty;
-    // An uncertain model score is not evidence. Keep it at zero until the teacher reviews the sheet.
+    const suppressModelScore = explicitUncertainty || rubricDefinitionMismatch;
+    // An uncertain model score or an internally inconsistent rubric is not evidence. Keep it at zero until the teacher reviews it.
     let score = suppressModelScore ? 0 : deterministic.score ?? raw.score;
-    if (suppressModelScore) rationale = `${rationale} به‌دلیل ابهام یا نقص در خواندن، نمرهٔ خودکار صفر و نیازمند بررسی معلم است.`.trim();
+    if (explicitUncertainty) rationale = `${rationale} به‌دلیل ابهام یا نقص در خواندن، نمرهٔ خودکار صفر و نیازمند بررسی معلم است.`.trim();
+    if (rubricDefinitionMismatch) {
+      localFlags.add("rubric_mismatch");
+      rationale = `${rationale} جمع تعریف ریزبارم (${rubricDefinitionTotal}) با نمرهٔ کل سؤال (${question.maxScore}) برابر نیست؛ نمرهٔ خودکار صادر نشد.`.trim();
+      addFlag({
+        type: "rubric_mismatch",
+        severity: "warning",
+        message: `تعریف ریزبارم سؤال ${question.number} جمع ${rubricDefinitionTotal} دارد، اما نمرهٔ کل ${question.maxScore} است؛ نمرهٔ خودکار صادر نشد و بارم باید با برگه بررسی شود.`,
+        questionId: question.id,
+        page: raw.evidence.page ?? undefined,
+      });
+    }
     if (deterministic.note) rationale = `${rationale} ${deterministic.note}`.trim();
     if (deterministic.ambiguous) {
       localFlags.add("multiple_answers");
