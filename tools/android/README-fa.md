@@ -47,6 +47,7 @@ CI اثبات می‌کند که سرور بسته‌شده بالا می‌آی
 
 - Release: `nomreh-android`
 - نام فایل: `nomreh-<version>.apk` و `nomreh-<version>.apk.sha256`
+- دانلود مستقیم نسخهٔ فعلی بدون ورود به حساب GitHub: [nomreh-2.0.1.apk](https://github.com/animocomics/animation/releases/download/nomreh-android/nomreh-2.0.1.apk) · [SHA-256](https://github.com/animocomics/animation/releases/download/nomreh-android/nomreh-2.0.1.apk.sha256)
 - شناسهٔ برنامه: `ir.nomreh.app`
 - معماری: `arm64-v8a` (گوشی ۶۴بیتی ARM)
 - حداقل: Android 8.0 / API 26
