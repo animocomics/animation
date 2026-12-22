@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { answerKey } from "@/lib/answer-key";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, CircleAlert, Copy, GripVertical, ListPlus, Plus, Scale, Trash2, WandSparkles, AlertTriangle, Info } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, CircleAlert, Copy, GripVertical, ListPlus, Plus, Trash2, WandSparkles, AlertTriangle, Info } from "lucide-react";
 import { QUESTION_TYPE_LABELS, type Question, type QuestionType } from "../../lib/types";
 import { toReadablePlainText } from "../../lib/plain-text-math";
 import { faNumber, rubricScore, uid } from "../../lib/utils";
@@ -128,6 +128,16 @@ export function QuestionEditor({ questions, onChange, preserveNumbers = false }:
   const currentRubricScore = rubricScore(active);
   const rubricMismatch = !scoreMissing && active.rubric.length > 0 && Math.abs(currentRubricScore - active.maxScore) > 0.001;
   const hasOptions = ["multiple_choice", "multiple_response"].includes(active.type);
+  const objectiveTypes = ["multiple_choice", "multiple_response", "true_false", "fill_blank"];
+  const needsManualRubricReview = (active.promptUnavailable || active.answerKeyRequiresRubric)
+    && !objectiveTypes.includes(active.type)
+    && !active.rubric.length;
+  const reviewConfirmationLabel = hasOptions
+    ? "نوع تستی، تعداد گزینه‌ها و علامت کلید را با اصل برگه تطبیق دادم"
+    : objectiveTypes.includes(active.type)
+      ? "نوع سؤال و پاسخ کلید را با اصل برگه تطبیق دادم"
+      : "پاسخ و بارم را با اصل کلید تطبیق دادم";
+  const promptMissing = !active.prompt.trim() && !active.promptUnavailable;
 
   return (
     <div className="question-builder">
@@ -138,7 +148,7 @@ export function QuestionEditor({ questions, onChange, preserveNumbers = false }:
             <button key={question.id} className={`question-list-item ${active.id === question.id ? "active" : ""}`} onClick={() => setActiveId(question.id)}>
               <GripVertical size={14} className="question-grip" />
               <span className="question-list-number">{faNumber(question.number)}</span>
-              <span><strong>{toReadablePlainText(question.prompt) || (question.maxScore === 0 ? "جای خالی — صورت سؤال وارد نشده" : "سؤال بدون عنوان")}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {question.maxScore > 0 ? `${faNumber(question.maxScore)} نمره` : "نمره تعیین نشده"}</small></span>
+              <span><strong>{question.promptUnavailable ? "صورت سؤال در فایل موجود نیست" : toReadablePlainText(question.prompt) || (question.maxScore === 0 ? "جای خالی — صورت سؤال وارد نشده" : "سؤال بدون عنوان")}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {question.maxScore > 0 ? `${faNumber(question.maxScore)} نمره` : "نمره تعیین نشده"}</small></span>
               <ChevronLeft size={14} />
             </button>
           ))}
@@ -157,18 +167,26 @@ export function QuestionEditor({ questions, onChange, preserveNumbers = false }:
           </div>
         </div>
         <div className="question-editor-fields">
-          {!active.prompt.trim() && <div className="notice notice-warning question-score-missing"><AlertTriangle size={17} /><div><strong>جای خالی سؤال {faNumber(active.number)} حفظ شده است</strong><p>متن این شماره از روی برگه خوانده نشد و سؤال‌های بعدی جابه‌جا نشده‌اند. صورت سؤال، پاسخ و نمره را از روی برگه وارد کنید تا آزمون قابل تأیید شود.</p></div></div>}
+          {(active.answerKeyNeedsReview || active.promptUnavailable || needsManualRubricReview) && <div className={`question-context-note ${active.answerKeyNeedsReview ? "needs-review" : "informational"}`}>
+            {active.answerKeyNeedsReview ? <AlertTriangle size={16} /> : <Info size={16} />}
+            <div>
+              <strong>{active.answerKeyNeedsReview ? "یک نکته برای بررسی این سؤال" : needsManualRubricReview ? "پاسخ تشریحی به تصمیم معلم نیاز دارد" : "پیش‌نویس از کلید تنها ساخته شده"}</strong>
+              <p>{active.answerKeyNeedsReview
+                ? active.answerKeyReviewNote || "خوانش کلید کامل یا بی‌ابهام نبود؛ یک بار با تصویر اصلی مقابله‌اش کنید."
+                : needsManualRubricReview
+                  ? `صورت سؤال ${active.promptUnavailable ? "در فایل نبود و متنش حدس زده نشده است. " : "از روی متن واردشده است. "}برای پاسخ تشریحی معیار صریحی در کلید نیست؛ تا افزودن rubric، نمره‌گذاری خودکار انجام نمی‌شود.`
+                  : "صورت سؤال در فایل موجود نبود و بازسازی نشده است؛ اگر آن را دارید در همین‌جا وارد کنید."}</p>
+              {active.answerKeyNeedsReview ? <label className="switch-field"><span><strong>{reviewConfirmationLabel}</strong><small>فقط پس از بررسی این مورد را تأیید کنید.</small></span><span className="switch"><input type="checkbox" checked={false} onChange={() => update({ answerKeyNeedsReview: false, answerKeyReviewNote: undefined })} /><span className="switch-slider" /></span></label> : null}
+            </div>
+          </div>}
           <div className="form-grid question-basic-grid">
             <div className="form-field"><label htmlFor={`question-type-${active.id}`}>نوع سؤال</label><select id={`question-type-${active.id}`} className="select" value={active.type} onChange={(event) => changeType(event.target.value as QuestionType)}>{Object.entries(QUESTION_TYPE_LABELS).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></div>
-            <div className="form-field"><label htmlFor={`question-score-${active.id}`}>نمرهٔ سؤال <span>*</span></label><NumberInput id={`question-score-${active.id}`} className="input" min={0} step={0.25} value={active.maxScore} onValueChange={(maxScore) => update({ maxScore })} /><span className="form-hint">نمرهٔ کامل این سؤال را از روی برگه یا با تصمیم خودتان وارد کنید.</span></div>
+            <div className="form-field"><label htmlFor={`question-score-${active.id}`}>نمرهٔ سؤال <span>*</span></label><NumberInput id={`question-score-${active.id}`} className="input" min={0} step={0.25} value={active.maxScore} onValueChange={(maxScore) => update({ maxScore })} /><span className="form-hint">نمرهٔ کامل این سؤال را از روی برگه یا با تصمیم خودتان وارد کنید.</span>{scoreMissing && <span className="question-inline-issue">برای تأیید آزمون، نمرهٔ مثبت این سؤال را وارد کنید.</span>}</div>
           </div>
-          {scoreMissing && <div className="notice notice-warning question-score-missing"><AlertTriangle size={17} /><div><strong>نمرهٔ این سؤال تعیین نشده</strong><p>اگر نمره روی برگه درج نشده یا خوانده نشده است، سؤال حذف نمی‌شود؛ نمره‌اش را اینجا مشخص کنید. تا آن زمان نمی‌توان آزمون را برای تصحیح تأیید کرد.</p></div></div>}
-          <div className="form-field"><label htmlFor={`question-prompt-${active.id}`}>صورت سؤال <span>*</span></label><textarea id={`question-prompt-${active.id}`} className="textarea question-prompt-input" value={toReadablePlainText(active.prompt)} onChange={(event) => update({ prompt: event.target.value })} placeholder="صورت کامل سؤال را همان‌طور که در برگه آمده بنویسید…" /></div>
+          <div className="form-field"><label htmlFor={`question-prompt-${active.id}`}>صورت سؤال {active.promptUnavailable ? <span className="optional-label">در فایل نیست</span> : <span>*</span>}</label><textarea id={`question-prompt-${active.id}`} className="textarea question-prompt-input" value={active.promptUnavailable ? "" : toReadablePlainText(active.prompt)} onChange={(event) => update({ prompt: event.target.value, promptUnavailable: false })} placeholder={active.promptUnavailable ? "صورت سؤال در فایل ارسالی موجود نیست؛ اگر متن را دارید اینجا وارد کنید…" : "صورت کامل سؤال را همان‌طور که در برگه آمده بنویسید…"} />{promptMissing && <span className="question-inline-issue">صورت این سؤال هنوز وارد نشده؛ جای خالی حفظ می‌شود و شماره‌های بعدی جابه‌جا نمی‌شوند.</span>}</div>
 
           {hasOptions && <div className="options-editor">
-            {!active.answer.trim() && <div className="notice notice-warning question-key-missing"><AlertTriangle size={16} /><div><strong>کلید این سؤال مشخص نیست</strong><p>برای این سؤال تستی هیچ گزینه‌ای به‌عنوان پاسخ صحیح علامت نخورده است. اگر برگه کلید خوانا نداشت، همین‌جا دکمهٔ کنار گزینهٔ درست را بزنید؛ لازم نیست برگه را دوباره بفرستید.</p></div></div>}
-            {active.options.some((option) => /[\/⁄]|\d+\s+\d+\s*\/\s*\d+/.test(option)) && <div className="notice notice-info question-fraction-hint"><Info size={16} /><div><strong>این سؤال کسر دارد — یک بار با دقت نگاهش کنید</strong><p>کسرها ریزترین چیزی هستند که در برگه چاپ می‌شوند و راحت‌ترین جا برای اشتباه خواندن. مطمئن شوید صورت بالای خط و مخرج پایین آن است و ارقام به هم نچسبیده‌اند؛ مثلاً «۳/۴» و نه «۳۴».</p><small>تا وقتی خودتان تأیید نکنید، این سؤال به‌عنوان کسر خوانده‌شده در نظر گرفته می‌شود.</small></div></div>}
-            <div className="options-editor-head"><div><span className="field-label">گزینه‌ها و کلید</span><small>{active.type === "multiple_choice" ? "گزینهٔ صحیح را انتخاب کنید." : "همهٔ گزینه‌های صحیح را انتخاب کنید."}</small></div><button className="btn btn-ghost btn-sm" onClick={() => update({ options: [...active.options, ""] })}><ListPlus size={15} />افزودن گزینه</button></div>
+            <div className="options-editor-head"><div><span className="field-label">گزینه‌ها و کلید</span><small>{active.type === "multiple_choice" ? "گزینهٔ صحیح را انتخاب کنید." : "همهٔ گزینه‌های صحیح را انتخاب کنید."}</small>{active.promptUnavailable && <small className="question-inline-note">متن گزینه‌ها در فایل نیست؛ برچسب‌های نمونه فقط برای نگاشت پاسخ‌اند.</small>}{!active.answer.trim() && !active.answerKeyNeedsReview && <small className="question-inline-issue">کلید این سؤال مشخص نیست؛ گزینهٔ درست را از روی اصل برگه انتخاب کنید.</small>}{active.options.some((option) => /[\/⁄]|\d+\s+\d+\s*\/\s*\d+/.test(option)) && <small className="question-inline-note">کسر دیده می‌شود؛ صورت و مخرج را یک بار با تصویر اصلی مقابله کنید.</small>}</div><button className="btn btn-ghost btn-sm" onClick={() => update({ options: [...active.options, ""] })}><ListPlus size={15} />افزودن گزینه</button></div>
             <div className="option-rows">{active.options.map((option, index) => {
               const selected = active.type === "multiple_choice"
                 ? normalizeSelection(active.answer) === normalizeSelection(option) && option.trim()
@@ -196,14 +214,13 @@ export function QuestionEditor({ questions, onChange, preserveNumbers = false }:
               <div className="rubric-points"><NumberInput aria-label={`نمرهٔ معیار ${index + 1}`} className="input" min={0} step={0.25} value={criterion.points} onValueChange={(points) => update({ rubric: active.rubric.map((item) => item.id === criterion.id ? { ...item, points } : item) })} /><span>نمرهٔ این بخش</span></div>
               <button className="icon-button btn-icon-small danger-hover" disabled={active.rubric.length === 1} onClick={() => update({ rubric: active.rubric.filter((item) => item.id !== criterion.id) })} aria-label="حذف معیار"><Trash2 size={14} /></button>
             </div>)}</div>
-            {active.rubric.length > 0 && <div className={`rubric-total ${rubricMismatch ? "mismatch" : ""}`}><span>{rubricMismatch ? <CircleAlert size={15} /> : scoreMissing ? <Info size={15} /> : <Check size={15} />}جمع معیارها: <strong>{faNumber(currentRubricScore)}</strong>{scoreMissing ? " · نمرهٔ کل سؤال هنوز تعیین نشده" : ` از ${faNumber(active.maxScore)} نمره`}</span>{rubricMismatch && <button onClick={autoBalanceRubric}><WandSparkles size={14} />هم‌ترازکردن خودکار</button>}</div>}
+            {active.rubric.length > 0 && <div className={`rubric-total ${rubricMismatch ? "mismatch" : ""}`}><span>{rubricMismatch ? <CircleAlert size={15} /> : scoreMissing ? <Info size={15} /> : <Check size={15} />}جمع معیارها: <strong>{faNumber(currentRubricScore)}</strong>{scoreMissing ? " · نمرهٔ کل سؤال هنوز تعیین نشده" : ` از ${faNumber(active.maxScore)} نمره`}{rubricMismatch ? <small>جمع را اصلاح کنید.</small> : null}</span>{rubricMismatch && <button onClick={autoBalanceRubric}><WandSparkles size={14} />هم‌ترازکردن خودکار</button>}</div>}
           </div>
 
           <div className="question-rules">
             <label className="switch-field"><span><strong>نمرهٔ جزئی</strong><small>امتیاز بخش‌های صحیح، حتی اگر پاسخ کامل نباشد</small></span><span className="switch"><input type="checkbox" checked={active.partialCredit} onChange={(event) => update({ partialCredit: event.target.checked })} /><span className="switch-slider" /></span></label>
             <label className={`switch-field ${active.type !== "math" ? "muted-rule" : ""}`}><span><strong>لحاظ خطای انتقالی</strong><small>عدم جریمهٔ دوباره در گام‌های بعدی محاسبه</small></span><span className="switch"><input type="checkbox" checked={active.errorCarriedForward} onChange={(event) => update({ errorCarriedForward: event.target.checked })} /><span className="switch-slider" /></span></label>
           </div>
-          {rubricMismatch && <div className="notice notice-warning"><Scale size={18} /><div><strong>جمع بارم با نمرهٔ سؤال یکسان نیست</strong><p>پیش از ادامه، نمرهٔ سؤال یا معیارها را اصلاح کنید؛ دکمهٔ «هم‌ترازکردن خودکار» نمرات را متناسب می‌کند.</p></div></div>}
         </div>
       </div>
     </div>

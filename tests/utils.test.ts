@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Question } from "../lib/types";
-import { faNumber, rubricScore, totalExamScore } from "../lib/utils";
+import { examClassLabel, faNumber, rubricScore, totalExamScore } from "../lib/utils";
 
 const quarterPointQuestion: Question = {
   id: "question_decimal",
@@ -21,6 +21,12 @@ const quarterPointQuestion: Question = {
     points,
   })),
 };
+
+test("an unclassed exam is labeled explicitly in the UI without storing a fake class", () => {
+  assert.equal(examClassLabel(""), "بدون کلاس");
+  assert.equal(examClassLabel("   "), "بدون کلاس");
+  assert.equal(examClassLabel(" یازدهم الف "), "یازدهم الف");
+});
 
 test("rubric and exam totals preserve hundredths instead of rounding 0.75 to 0.8", () => {
   assert.equal(rubricScore(quarterPointQuestion), 0.75);

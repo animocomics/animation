@@ -53,19 +53,27 @@ export function SubmissionUploader({ submissions, onChange, students = [], class
   const selectedTarget = selectedStudent ? findRosterSubmission(submissions, selectedStudent) : null;
 
   const addStudent = () => {
-    if (!studentName.trim()) {
-      notify({ title: "نام دانش‌آموز را وارد کنید", variant: "error" });
-      return;
-    }
+    const name = studentName.trim();
+    const code = studentCode.trim();
+    const hasIdentity = Boolean(name || code);
     const submission: Submission = {
       id: uid("submission"),
-      studentName: studentName.trim(),
-      studentCode: studentCode.trim(),
+      studentName: name,
+      studentCode: code,
       files: [],
       status: "uploaded",
-      identitySource: "manual",
-      identityStatus: "manual",
-      audit: [{ id: uid("audit"), at: new Date().toISOString(), actor: "teacher", action: "افزودن دانش‌آموز", details: "دانش‌آموز به فهرست تصحیح اضافه شد." }],
+      identitySource: hasIdentity ? "manual" : "pending",
+      identityStatus: hasIdentity ? "manual" : "missing",
+      identityMessage: hasIdentity
+        ? "اطلاعات واردشده توسط معلم ثبت شد؛ هویت روی برگه پس از تصحیح بررسی می‌شود."
+        : "نام و کد وارد نشده؛ این ردیف بی‌نام می‌ماند و هویت فقط از نوشته‌های خوانا روی برگه خوانده می‌شود.",
+      audit: [{
+        id: uid("audit"),
+        at: new Date().toISOString(),
+        actor: "teacher",
+        action: hasIdentity ? "افزودن دانش‌آموز" : "افزودن ردیف بی‌نام",
+        details: hasIdentity ? "ردیف دانش‌آموز به فهرست تصحیح اضافه شد." : "ردیف بدون نام یا کد اضافه شد؛ برای ساخت هویت از نام فایل استفاده نمی‌شود.",
+      }],
     };
     onChange([...submissions, submission]);
     setStudentName("");
@@ -198,7 +206,23 @@ export function SubmissionUploader({ submissions, onChange, students = [], class
 
   const updateStudent = (id: string, patch: Partial<Submission>) => {
     const identityEdited = "studentName" in patch || "studentCode" in patch;
-    onChange(submissions.map((submission) => submission.id === id ? { ...submission, ...patch, ...(identityEdited ? { studentId: undefined, identitySource: "manual" as const, identityStatus: "manual" as const, identityMessage: "انتساب دستی؛ پس از تصحیح با نام و کد روی برگه کنترل می‌شود." } : {}) } : submission));
+    onChange(submissions.map((submission) => {
+      if (submission.id !== id) return submission;
+      if (!identityEdited) return { ...submission, ...patch };
+      const name = ("studentName" in patch ? patch.studentName ?? "" : submission.studentName).trim();
+      const code = ("studentCode" in patch ? patch.studentCode ?? "" : submission.studentCode).trim();
+      const hasIdentity = Boolean(name || code);
+      return {
+        ...submission,
+        ...patch,
+        studentId: undefined,
+        identitySource: hasIdentity ? "manual" : "pending",
+        identityStatus: hasIdentity ? "manual" : "missing",
+        identityMessage: hasIdentity
+          ? "اطلاعات واردشده توسط معلم ثبت شد؛ هویت روی برگه پس از تصحیح بررسی می‌شود."
+          : "نام و کد خالی‌اند؛ هویت ساختگی ثبت نمی‌شود و هنگام تصحیح فقط از نوشته‌های خوانا روی برگه خوانده خواهد شد.",
+      };
+    }));
   };
 
   const removeSubmission = async (submission: Submission) => {
@@ -272,15 +296,15 @@ export function SubmissionUploader({ submissions, onChange, students = [], class
           <h3>برگه‌ها را اینجا رها کنید</h3>
           <p>پسوندهای مجاز: {ACCEPTED_FILE_LABEL} · حداکثر {MAX_FILE_SIZE_LABEL} برای هر فایل</p>
           <button className="btn btn-primary" disabled={busy} onClick={() => bulkInput.current?.click()}>{busy ? <LoaderCircle className="spin-icon" size={17} /> : <FilePlus2 size={17} />}{busy ? "در حال ذخیره…" : "انتخاب فایل‌ها"}</button>
-          <span className="bulk-upload-note">بارگذاری گروهی هر فایل را به‌شکل یک ردیف بی‌نام می‌سازد. وقتی کلاس انتخاب شده، برای اتصال درست، از فهرست بالا یک دانش‌آموز را انتخاب کنید و فایل‌های او را جداگانه بفرستید.</span>
+          <span className="bulk-upload-note">بارگذاری گروهی هر فایل را به‌شکل یک ردیف بی‌نام می‌سازد. برای چند صفحهٔ متعلق به یک نفر، یک ردیف دستی بسازید و فایل‌ها را به همان ردیف اضافه کنید؛ با کلاس انتخاب‌شده هم می‌توانید از فهرست، دانش‌آموز مشخص را انتخاب کنید.</span>
         </div>
         <aside className="add-student-panel">
           <span className="add-student-icon"><UserPlus size={22} /></span>
           <h3>یا دانش‌آموز را جدا اضافه کنید</h3>
-          <p>برای چند عکس یا چند فایل متعلق به یک نفر، ابتدا دانش‌آموز را بسازید.</p>
-          <div className="form-field"><label htmlFor="new-student-name">نام و نام خانوادگی</label><input id="new-student-name" className="input" value={studentName} onChange={(event) => setStudentName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addStudent(); }} placeholder="مثلاً سارا محمدی" /></div>
+          <p>برای چند عکس یا چند فایل متعلق به یک نفر، یک ردیف بسازید؛ نام و کد را می‌توانید خالی بگذارید.</p>
+          <div className="form-field"><label htmlFor="new-student-name">نام و نام خانوادگی <span className="optional-label">اختیاری</span></label><input id="new-student-name" className="input" value={studentName} onChange={(event) => setStudentName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addStudent(); }} placeholder="اگر روی برگه خوانا نیست، خالی بگذارید" /></div>
           <div className="form-field"><label htmlFor="new-student-code">کد دانش‌آموزی <span className="optional-label">اختیاری</span></label><input id="new-student-code" className="input" value={studentCode} onChange={(event) => setStudentCode(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addStudent(); }} placeholder="مثلاً ۹۸۱۲۴" /></div>
-          <button className="btn btn-secondary" onClick={addStudent}><Plus size={16} />افزودن به فهرست</button>
+          <button className="btn btn-secondary" onClick={addStudent}><Plus size={16} />{studentName.trim() || studentCode.trim() ? "افزودن به فهرست" : "افزودن ردیف بی‌نام"}</button>
         </aside>
       </div>
 
@@ -290,7 +314,7 @@ export function SubmissionUploader({ submissions, onChange, students = [], class
           <article className={`submission-upload-card ${!submission.files.length ? "missing-files" : ""}`} key={submission.id}>
             <div className="submission-order">{faNumber(index + 1)}</div>
             <div className="submission-identity-fields">
-              <div className="submission-identity-field"><label htmlFor={`submission-name-${submission.id}`}>نام دانش‌آموز</label><input id={`submission-name-${submission.id}`} className="input" value={submission.studentName} onChange={(event) => updateStudent(submission.id, { studentName: event.target.value })} aria-label={`نام دانش‌آموز ${index + 1}`} /></div>
+              <div className="submission-identity-field"><label htmlFor={`submission-name-${submission.id}`}>نام دانش‌آموز</label><input id={`submission-name-${submission.id}`} className="input" value={submission.studentName} onChange={(event) => updateStudent(submission.id, { studentName: event.target.value })} placeholder="نام ثبت نشده" aria-label={`نام دانش‌آموز ${index + 1}`} /></div>
               <div className="submission-identity-field"><label htmlFor={`submission-code-${submission.id}`}>کد دانش‌آموزی</label><input id={`submission-code-${submission.id}`} className="input" value={submission.studentCode} onChange={(event) => updateStudent(submission.id, { studentCode: event.target.value })} aria-label={`کد دانش‌آموز ${index + 1}`} /></div>
             </div>
             <div className="submission-file-area">
@@ -303,7 +327,7 @@ export function SubmissionUploader({ submissions, onChange, students = [], class
               </div>)}
               <label className="add-page-button"><Paperclip size={15} /><span>{submission.files.length ? "افزودن صفحه / فایل" : `انتخاب برگه (${ACCEPTED_FILE_LABEL})`}</span><input type="file" hidden multiple accept={ACCEPTED_FILE_EXTENSIONS} onChange={(event) => { processFiles(Array.from(event.target.files ?? []), submission.id); event.target.value = ""; }} /></label>
             </div>
-            <div className="submission-card-status">{submission.result ? <span className="badge badge-success">تصحیح‌شده</span> : submission.files.length ? <span className="badge badge-info">آمادهٔ تصحیح</span> : <span className="badge badge-warning">{submission.identitySource === "roster" ? "برگه مفقود" : "فایل لازم است"}</span>}<button className="icon-button btn-icon-small danger-hover" onClick={() => removeSubmission(submission)} aria-label={`حذف ${submission.studentName}`}><Trash2 size={15} /></button></div>
+            <div className="submission-card-status">{submission.result ? <span className="badge badge-success">تصحیح‌شده</span> : submission.files.length ? <span className="badge badge-info">آمادهٔ تصحیح</span> : <span className="badge badge-warning">{submission.identitySource === "roster" ? "برگه مفقود" : "فایل لازم است"}</span>}<button className="icon-button btn-icon-small danger-hover" onClick={() => removeSubmission(submission)} aria-label={`حذف ${submission.studentName || `ردیف بی‌نام ${index + 1}`}`}><Trash2 size={15} /></button></div>
           </article>
         ))}</div> : <div className="submission-list-empty"><UsersRound size={25} /><span>هنوز برگه‌ای اضافه نشده است.</span></div>}
       </div>

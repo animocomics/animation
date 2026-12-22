@@ -193,6 +193,9 @@ test("an absent or incomplete wizard question list is not a prerequisite for rea
   assert.deepEqual(getAnswerKeyQuestionMap([placeholder]), [], "the wizard's initial empty question row is not a map");
   const missingOptions = question(1, "multiple_choice", ["الف", " "]);
   assert.deepEqual(getAnswerKeyQuestionMap([missingOptions]), [], "an incomplete question set is stored as a detached key instead of rejected");
+  const keyCreated = question(1, "multiple_choice", ["گزینهٔ الف", "گزینهٔ ب", "گزینهٔ ج", "گزینهٔ د"]);
+  keyCreated.promptUnavailable = true;
+  assert.deepEqual(getAnswerKeyQuestionMap([keyCreated]), [], "a row built from a key-only import is not mistaken for a real question map on retry");
   const complete = questions();
   assert.deepEqual(getAnswerKeyQuestionMap(complete), complete);
 });
@@ -223,6 +226,28 @@ test("a standalone key can be transcribed with no question sheet or pre-imported
     complete: true,
     issues: [],
   }, "numbered answers, total score and explicit criterion points survive without question objects");
+});
+
+test("answer-key import preserves decimal and fractional rubric points", () => {
+  const parsed = answerKeyImportResultSchema.parse({
+    answers: [{
+      questionNumber: 9,
+      answer: "پاسخ مرجع",
+      selectedOptions: [],
+      maxScore: "۱,۷۵",
+      rubric: [
+        { label: "نیم", description: "نیم‌نمرهٔ صریح", points: "½" },
+        { label: "کسر ساده", description: "یک دوم", points: "١/٢" },
+        { label: "کسر مخلوط", description: "یک و نیم", points: "۱ ۱/۲" },
+        { label: "کسر چسبیده", description: "یک و نیم", points: "1½" },
+      ],
+      complete: true,
+      issues: [],
+    }],
+    warnings: [],
+  });
+  assert.equal(parsed.answers[0].maxScore, 1.75);
+  assert.deepEqual(parsed.answers[0].rubric.map((criterion) => criterion.points), [0.5, 0.5, 1.5, 1.5]);
 });
 
 test("answer-key prompts can use original numbers and text-layer evidence without exposing old answers", () => {

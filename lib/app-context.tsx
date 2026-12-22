@@ -3,6 +3,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createDemoExams, createDemoWorkspace, DEFAULT_WORKSPACE_SETTINGS } from "./demo";
 import { readJsonResponse } from "./http-response";
+import { migrateLegacyExams } from "./workspace-migration";
 import type { AuthUser, Exam, ProviderPublicStatus, SchoolClass, Submission, ToastMessage, WorkspaceData, WorkspaceSettings } from "./types";
 import { safeJsonParse, uid } from "./utils";
 
@@ -48,21 +49,7 @@ function migrateLegacyWorkspace(): WorkspaceData | null {
   const exams = safeJsonParse<Exam[] | null>(localStorage.getItem(LEGACY_DATA_KEY), null);
   if (!exams) return null;
   const storedSettings = safeJsonParse<WorkspaceSettings | null>(localStorage.getItem(LEGACY_SETTINGS_KEY), null);
-  const classes: SchoolClass[] = [];
-  const now = new Date().toISOString();
-  const migratedExams = exams.map((exam) => {
-    let schoolClass = classes.find((item) => item.name === exam.className);
-    if (!schoolClass) {
-      schoolClass = { id: uid("class"), name: exam.className || "کلاس بدون عنوان", grade: "", subject: exam.subject, academicYear: "۱۴۰۵–۱۴۰۶", students: [], createdAt: now, updatedAt: now };
-      classes.push(schoolClass);
-    }
-    for (const submission of exam.submissions) {
-      if (submission.studentName && !schoolClass.students.some((student) => student.code === submission.studentCode && student.name === submission.studentName)) {
-        schoolClass.students.push({ id: submission.studentId || uid("student"), name: submission.studentName, code: submission.studentCode, active: true });
-      }
-    }
-    return { ...exam, classId: schoolClass.id };
-  });
+  const { exams: migratedExams, classes } = migrateLegacyExams(exams);
   return { exams: migratedExams, classes, settings: { ...DEFAULT_WORKSPACE_SETTINGS, ...storedSettings } };
 }
 

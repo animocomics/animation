@@ -18,7 +18,7 @@ import {
 import { useApp } from "../lib/app-context";
 import { deleteStoredFile } from "../lib/file-store";
 import type { Exam } from "../lib/types";
-import { examAverage, faDate, faNumber, totalExamScore, uid } from "../lib/utils";
+import { examAverage, examClassLabel, faDate, faNumber, totalExamScore, uid } from "../lib/utils";
 import { ExamStatusBadge, Modal } from "./ui/primitives";
 
 export function ExamsList() {
@@ -100,7 +100,7 @@ export function ExamsList() {
                   <div className="exam-card-badges"><ExamStatusBadge status={exam.status} />{exam.isDemo && <span className="badge demo-badge">دادهٔ نمایشی</span>}</div>
                   <div className="exam-card-menu"><MoreHorizontal size={19} /></div>
                 </div>
-                <Link href={`/exams/${exam.id}`} className="exam-card-title"><h3>{exam.title}</h3><p>{exam.subject} · {exam.className}{exam.code && <span dir="ltr"> · {exam.code}</span>}</p></Link>
+                <Link href={`/exams/${exam.id}`} className="exam-card-title"><h3>{exam.title}</h3><p>{exam.subject} · {examClassLabel(exam.className)}{exam.code && <span dir="ltr"> · {exam.code}</span>}</p></Link>
                 <div className="exam-card-meta">
                   <span><CalendarDays size={15} />{faDate(exam.date, { day: "numeric", month: "long" })}</span>
                   <span><FileQuestion size={15} />{faNumber(exam.questions.length)} سؤال · {faNumber(totalExamScore(exam))} نمره</span>

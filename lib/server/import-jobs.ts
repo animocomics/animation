@@ -22,7 +22,7 @@ export type ImportJobStatus = "working" | "done" | "failed";
 
 export type ImportJobResult = {
   questions?: unknown[];
-  /** A key transcription that could not yet be attached because no complete question map exists. */
+  /** Faithful key transcription retained when the numbered rows are built without an original question map. */
   answerKeyDraft?: unknown;
   /** Whole-document count reported by a single complete question-import response. */
   expectedQuestionCount?: number;

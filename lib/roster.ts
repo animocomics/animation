@@ -24,7 +24,11 @@ export function matchStudentIdentity(
 ): IdentityMatch {
   const name = result.detectedStudentName.trim();
   const code = normalizeAnswer(result.detectedStudentCode ?? "");
-  if (!schoolClass) return { status: "unmatched", candidates: [], message: "برای این آزمون کلاس و فهرست دانش‌آموزان تعیین نشده است." };
+  if (!schoolClass) {
+    return name || code
+      ? { status: "unmatched", candidates: [], message: "نام یا کدِ خوانده‌شده حفظ شد، اما برای این آزمون کلاس و فهرستی جهت تطبیق هویت انتخاب نشده است." }
+      : { status: "missing", candidates: [], message: "نام و کد روی برگه خوانده نشد؛ این آزمون کلاس یا فهرست دانش‌آموزان هم ندارد." };
+  }
   if (result.detectedClassName && !classMatches(result.detectedClassName, schoolClass.name)) {
     return { status: "ambiguous", candidates: [], message: `کلاس روی برگه («${result.detectedClassName}») با کلاس آزمون («${schoolClass.name}») همخوانی ندارد.` };
   }
@@ -73,6 +77,16 @@ export function applyIdentityMatch(submission: Submission, result: GradingResult
   if (assigned && match.student && match.student.id !== assigned.id) {
     match = { status: "ambiguous", candidates: match.candidates, message: `هویت روی برگه با انتساب قبلی («${assigned.name}») متفاوت است؛ تغییر خودکار انجام نشد.` };
   }
+  const manualIdentityWithoutClass = !schoolClass && submission.identitySource === "manual"
+    && Boolean(submission.studentName.trim() || submission.studentCode.trim());
+  const manualNameConflicts = Boolean(submission.studentName.trim() && result.detectedStudentName.trim()
+    && normalizeAnswer(submission.studentName) !== normalizeAnswer(result.detectedStudentName));
+  const manualCodeConflicts = Boolean(submission.studentCode.trim() && result.detectedStudentCode.trim()
+    && normalizeAnswer(submission.studentCode) !== normalizeAnswer(result.detectedStudentCode));
+  const manualIdentityConflict = manualIdentityWithoutClass && (manualNameConflicts || manualCodeConflicts);
+  if (manualIdentityConflict) {
+    match = { status: "ambiguous", candidates: [], message: "نام یا کدِ واردشدهٔ دستی با متن خوانده‌شده روی برگه فرق دارد؛ مقدار دستی حفظ شد و اختلاف به معلم ارجاع می‌شود." };
+  }
   const preserveAssignment = Boolean(assigned && match.status !== "matched" && submission.identityStatus !== "missing" && submission.identitySource !== "pending");
   const identityNeedsReview = match.status !== "matched";
   const identityFlagId = `identity-${submission.id}`;
@@ -85,16 +99,56 @@ export function applyIdentityMatch(submission: Submission, result: GradingResult
   return {
     ...submission,
     studentId: preserveAssignment ? assigned?.id : match.student?.id,
-    studentName: preserveAssignment ? assigned!.name : match.student?.name || result.detectedStudentName || manualFallback.studentName,
-    studentCode: preserveAssignment ? assigned!.code : match.student?.code || result.detectedStudentCode || manualFallback.studentCode,
+    studentName: preserveAssignment ? assigned!.name : manualIdentityWithoutClass && submission.studentName.trim() ? submission.studentName : match.student?.name || result.detectedStudentName || manualFallback.studentName,
+    studentCode: preserveAssignment ? assigned!.code : manualIdentityWithoutClass && submission.studentCode.trim() ? submission.studentCode : match.student?.code || result.detectedStudentCode || manualFallback.studentCode,
     detectedClassName: result.detectedClassName || undefined,
     identitySource: "ai",
     identityStatus: match.status,
-    identityMessage: preserveAssignment ? `${match.message} انتساب قبلی حفظ شد اما باید تأیید شود.` : match.message,
+    identityMessage: preserveAssignment
+      ? `${match.message} انتساب قبلی حفظ شد اما باید تأیید شود.`
+      : manualIdentityConflict
+        ? `${match.message} اطلاعات واردشدهٔ دستی تغییر نکرد.`
+        : match.message,
     result: nextResult,
     status: identityNeedsReview || hasCriticalFlags ? "needs_review" : "graded",
     error: undefined,
   };
+}
+
+/** Remove class-only roster placeholders and detach real sheets from a class without losing their files, names, or results. */
+export function detachClassSubmissions(submissions: Submission[]): Submission[] {
+  return submissions.flatMap((submission) => {
+    if (submission.identitySource === "roster" && !submission.files.length && !submission.result) return [];
+    if (!submission.studentId && submission.identitySource !== "roster") return [submission];
+
+    const hasIdentity = Boolean(submission.studentName.trim() || submission.studentCode.trim());
+    if (submission.result) {
+      const hasObservedIdentity = Boolean(
+        submission.studentName.trim()
+        || submission.studentCode.trim()
+        || submission.result.detectedStudentName.trim()
+        || submission.result.detectedStudentCode.trim(),
+      );
+      return [{
+        ...submission,
+        studentId: undefined,
+        identityStatus: hasObservedIdentity ? "unmatched" as const : "missing" as const,
+        identityMessage: hasObservedIdentity
+          ? "نام و کدِ ثبت‌شده و نتیجه حفظ شدند؛ این آزمون کلاس ندارد و هویت به فهرست دانش‌آموزان تطبیق داده نشده است."
+          : "نتیجه و برگه حفظ شدند؛ این آزمون کلاس ندارد و نام و کد روی برگه خوانده نشده است.",
+      }];
+    }
+
+    return [{
+      ...submission,
+      studentId: undefined,
+      identitySource: hasIdentity ? "manual" as const : "pending" as const,
+      identityStatus: hasIdentity ? "manual" as const : "missing" as const,
+      identityMessage: hasIdentity
+        ? "ردیف از فهرست کلاس جدا شد؛ نام و کد ثبت‌شده حفظ شد و با متن روی برگه بررسی می‌شود."
+        : "ردیف از فهرست کلاس جدا شد؛ هویتی ساخته نشده و نام و کد هنگام تصحیح فقط از روی برگه خوانده می‌شود.",
+    }];
+  });
 }
 
 export function populateRosterSubmissions(exam: Exam, schoolClass: SchoolClass): Submission[] {

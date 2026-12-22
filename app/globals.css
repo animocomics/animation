@@ -621,7 +621,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .answer-key-draft-row > span, .answer-key-draft-row > small { overflow-wrap: anywhere; }
 .answer-key-draft-row > small { color: var(--muted); font-size: 8px; }
 .answer-key-draft-complete { color: var(--brand-dark) !important; }
-.answer-key-draft-review, .answer-key-draft-issues, .answer-key-draft-warnings { color: var(--amber) !important; }
+.answer-key-draft-review { color: var(--muted) !important; }
+.answer-key-draft-issues, .answer-key-draft-warnings { color: var(--amber) !important; }
 .answer-key-draft-issues { grid-column: 1 / -1; }
 .answer-key-draft-rubric { grid-column: 1 / -1; padding: 7px 8px; border-radius: 7px; background: #f6f9f6; color: var(--ink); font-size: 8px; line-height: 1.8; }
 .answer-key-draft-rubric ul { margin: 3px 15px 0 0; padding: 0; color: var(--muted); }
@@ -631,12 +632,27 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .question-source-footer p svg { flex-shrink: 0; margin-top: 2px; color: var(--brand); }
 .question-source-footer .btn { flex-shrink: 0; }
 .question-source-read-actions { display: flex; flex-shrink: 0; gap: 7px; }
-.question-source-errors, .question-source-warnings { margin-top: 12px; }
-.question-source-errors ul, .question-source-warnings ul { margin: 5px 17px 0 0; padding: 0; }
-.question-source-errors li, .question-source-warnings li { margin-top: 2px; }
+.question-source-errors { margin-top: 12px; }
+.question-source-errors ul { margin: 5px 17px 0 0; padding: 0; }
+.question-source-errors li { margin-top: 2px; }
+.question-source-limitations { margin-top: 12px; }
+.question-source-limitations > div { min-width: 0; }
+.question-source-limitations ul { margin: 4px 17px 0 0; padding: 0; }
+.question-source-limitations li + li { margin-top: 3px; }
+.question-source-warning-details { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; background: white; color: var(--muted); font-size: 8px; }
+.question-source-warning-details > summary { display: flex; align-items: center; gap: 6px; padding: 9px 10px; cursor: pointer; list-style: none; }
+.question-source-warning-details > summary::-webkit-details-marker { display: none; }
+.question-source-warning-details > summary svg { color: var(--amber); }
+.question-source-warning-details[open] > summary { border-bottom: 1px solid var(--line); }
+.question-source-warning-details ul { margin: 7px 24px 9px 10px; padding: 0; line-height: 1.8; }
+.question-source-warning-details li + li { margin-top: 3px; }
 .question-source-review-state { display: flex; align-items: center; gap: 7px; margin-top: 12px; color: var(--amber); font-size: 9px; }
-.imported-questions-review { margin: 0 20px 20px; }
-.imported-questions-review .btn { margin-top: 9px; }
+.imported-questions-review { display: flex; align-items: flex-start; gap: 10px; margin: 0 20px 16px; padding: 11px 13px; border: 1px solid #dbeaf6; border-radius: 12px; background: var(--blue-bg); color: #3e698e; font-size: 9px; line-height: 1.8; }
+.imported-questions-review > svg { flex-shrink: 0; margin-top: 3px; color: var(--blue); }
+.imported-questions-review-content { flex: 1; min-width: 0; }
+.imported-questions-review-content > strong { display: block; font-size: 10px; }
+.imported-questions-review-content > p { margin-top: 2px; color: #58768e; }
+.imported-questions-review .btn { margin-top: 7px; }
 .question-builder { display: grid; grid-template-columns: 238px minmax(0, 1fr); min-height: 600px; direction: rtl; }
 .question-list-panel { display: flex; flex-direction: column; border-left: 1px solid var(--line); background: #fafbfa; min-width: 0; }
 .question-list-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 11px; border-bottom: 1px solid var(--line); }
@@ -662,6 +678,20 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .question-editor-topbar small { color: var(--muted-2); font-size: 7px; }
 .question-editor-actions { display: flex; gap: 4px; }
 .question-editor-fields { padding: 19px; display: flex; flex-direction: column; gap: 16px; }
+.question-context-note { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid #dce8e0; border-radius: 10px; background: #f7faf8; color: var(--muted); font-size: 9px; line-height: 1.8; }
+.question-context-note > svg { flex-shrink: 0; margin-top: 2px; color: var(--blue); }
+.question-context-note > div { flex: 1; min-width: 0; }
+.question-context-note strong { display: block; color: var(--ink); font-size: 9px; }
+.question-context-note p { margin-top: 2px; }
+.question-context-note.needs-review { border-color: #f0dfbf; background: #fffaf1; color: #846b47; }
+.question-context-note.needs-review > svg { color: var(--amber); }
+.question-review-inline { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid #dce8e0; border-radius: 9px; background: #f7faf8; color: var(--muted); font-size: 8px; line-height: 1.7; }
+.question-review-inline svg { flex-shrink: 0; color: var(--blue); }
+.question-context-note .switch-field { margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(160,126,70,0.18); }
+.question-inline-note, .question-inline-issue { display: block; margin-top: 4px; font-size: 8px !important; line-height: 1.7; }
+.question-inline-note { color: var(--muted); }
+.question-inline-issue, .options-editor-head .question-inline-issue { color: var(--amber); }
+.question-inline-note, .options-editor-head .question-inline-note { color: var(--muted); }
 .question-basic-grid { grid-template-columns: 1.6fr 0.7fr; }
 .question-prompt-input { min-height: 78px; }
 .answer-input { min-height: 78px; }
@@ -689,6 +719,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .rubric-points span { color: var(--muted); font-size: 8px; white-space: nowrap; }
 .rubric-total { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; background: #f3f9f5; color: var(--brand); font-size: 9px; }
 .rubric-total > span { display: flex; align-items: center; gap: 5px; }
+.rubric-total > span small { font-size: 7px; }
 .rubric-total.mismatch { background: var(--amber-bg); color: var(--amber); }
 .rubric-total button { display: flex; align-items: center; gap: 5px; border: 0; background: transparent; color: inherit; font-size: 8px; font-weight: 650; cursor: pointer; }
 .question-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

@@ -7,13 +7,41 @@ import { QuestionImportValidationError } from "./question-import-schema";
 
 function normalizePrintedScore(value: unknown): unknown {
   if (typeof value !== "string") return value;
-  const normalized = value
+  const fractions: Record<string, string> = {
+    "¼": "1/4", "½": "1/2", "¾": "3/4", "⅓": "1/3", "⅔": "2/3",
+    "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8",
+  };
+  let normalized = value
     .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
     .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
-    .replace(/٫/g, ".")
-    .replace(/[٬,]/g, "")
-    .trim();
-  return normalized === "" ? null : Number(normalized);
+    .replace(/[()\[\]{}]/g, " ")
+    .replace(/(?:نمره|امتیاز|درجه)/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/([0-9])([¼½¾⅓⅔⅛⅜⅝⅞])/g, "$1 $2")
+    .replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g, (fraction) => fractions[fraction]);
+  if (!normalized) return null;
+
+  const mixedFraction = normalized.match(/^([+-]?\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+  if (mixedFraction) {
+    const denominator = Number(mixedFraction[3]);
+    if (!denominator) return value;
+    return Number(mixedFraction[1]) + Number(mixedFraction[2]) / denominator;
+  }
+  const fraction = normalized.match(/^([+-]?\d+)\s*\/\s*(\d+)$/);
+  if (fraction) {
+    const denominator = Number(fraction[2]);
+    if (!denominator) return value;
+    return Number(fraction[1]) / denominator;
+  }
+
+  // A comma followed by one or two digits is often the decimal mark in Persian sources;
+  // a three-digit group remains a thousands separator.
+  if (/^[+-]?\d+,\d{1,2}$/.test(normalized)) normalized = normalized.replace(",", ".");
+  else normalized = normalized.replace(/[٬,]/g, "");
+  normalized = normalized.replace(/٫/g, ".");
+  const number = Number(normalized);
+  return Number.isFinite(number) ? number : value;
 }
 
 const printedScore = z.preprocess(
@@ -97,6 +125,7 @@ export function getAnswerKeyQuestionMap(questions: Question[]): Question[] {
   if (!questions.length) return [];
   const complete = questions.every((question) =>
     question.prompt.trim()
+    && !question.promptUnavailable
     && (!["multiple_choice", "multiple_response"].includes(question.type)
       || question.options.filter((option) => option.trim()).length >= 2),
   );
@@ -112,6 +141,7 @@ export const ANSWER_KEY_IMPORT_SYSTEM_INSTRUCTIONS = `تو فقط «خوانند
 - برای سؤال غیرتستی answer را فقط از نوشتهٔ معلم یا متن دقیق صفحهٔ PDF رونویسی کن. وقتی نقشهٔ گزینه‌ها موجود است، سؤال تستی را با selectedOptions مشخص کن و answer می‌تواند خالی باشد؛ وقتی نقشه خالی است، answer را دقیقاً به‌شکل چاپ‌شده (حرف/شماره/متن گزینه) رونویسی کن و selectedOptions=[] بگذار.
 - maxScore فقط نمرهٔ کل سؤال است که صریحاً روی کلید دیده می‌شود؛ اگر وجود ندارد یا ناخواناست null بگذار. نمرهٔ مساوی برای همه یا بارم کل آزمون را حدس نزن.
 - rubric را هم بررسی کن: اگر پاسخ‌نامه برای هر بخش، گام، فرمول، روش یا نکته نمرهٔ جداگانه نوشته، برای هر مورد صریح دقیقاً یک شیء در rubric بساز؛ label عنوان بخش، description شرطی است که روی کلید آمده، و points نمرهٔ همان بخش است. متن و عدد را همان‌طور که واقعاً دیده می‌شود رونویسی کن؛ به‌ویژه عددهای کنار خط، پیکان، پرانتز یا عبارت «نمره» را به criterion درست وصل کن. اگر یک نمره به چند بند مشترک است، آن را خودسرانه تقسیم نکن. اگر هیچ بارم تفصیلی در کلید نیست، rubric=[] بگذار؛ بارم تفصیلی را هرگز از پاسخ علمی یا از نمرهٔ کل نساز.
+- رقم‌های فارسی/عربی، اعشار و کسر را دقیق به عدد JSON تبدیل کن و گرد نکن؛ مثلاً ۰٫۵، ۰,۵ و ۱/۲ همگی 0.5 هستند و ۱ ۱/۲ برابر 1.5 است. اگر صورت/مخرج یا علامت اعشار روشن نیست، مقدار را حدس نزن و complete=false با علت دقیق بگذار.
 - نمرهٔ کل و نمره‌های معیار دو فیلد جدا هستند. اگر نمرهٔ کل صریح نیست، maxScore=null بگذار، حتی اگر چند نمرهٔ بخشی دیده می‌شود؛ مجموع را حدس نزن. اگر حتی یک عنوان یا عدد معیار ناخواناست، complete=false بگذار و دقیقاً همان مورد را در issues توضیح بده؛ موارد خوانای همان ردیف را همچنان رونویسی کن.
 - در فراخوانی کامل با نقشه، برای هر شمارهٔ نقشه دقیقاً یک خروجی بده. بدون نقشه، فقط ردیف‌های واضح و شماره‌دار خود کلید را ثبت کن. اگر پیام می‌گوید این فقط بخشی از تصاویر است، ردیف‌های بی‌مدرک را حذف کن تا دسته‌های دیگر اضافه کنند.
 - complete=true فقط وقتی مجاز است که همهٔ پاسخ‌ها، نمره‌های صریح و بخش‌های بارمِ دیده‌شده برای همان ردیف خوانا باشند. هیچ سؤال، پاسخ، نمره، گزینه یا معیار جدید نساز.

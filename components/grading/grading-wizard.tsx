@@ -31,9 +31,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { useApp } from "../../lib/app-context";
-import { applyIdentityMatch, populateRosterSubmissions } from "../../lib/roster";
+import { applyIdentityMatch, detachClassSubmissions, populateRosterSubmissions } from "../../lib/roster";
 import type { Exam, ExamSettings, GradingResult, Submission, WorkspaceData } from "../../lib/types";
-import { faNumber, rubricScore, totalExamScore, uid } from "../../lib/utils";
+import { examClassLabel, faNumber, rubricScore, totalExamScore, uid } from "../../lib/utils";
 import { NumberInput } from "../ui/number-input";
 import { PersianDateField } from "../ui/persian-date-field";
 import { makeQuestion, QuestionEditor } from "./question-editor";
@@ -54,7 +54,7 @@ function createEmptyExam(settings: ExamSettings): Exam {
     title: "",
     code: `EX-${Date.now().toString(36).toUpperCase()}`,
     subject: "",
-    classId: "",
+    classId: undefined,
     className: "",
     date: `${now.toISOString().slice(0, 10)}T08:00:00.000Z`,
     passScore: 10,
@@ -202,6 +202,26 @@ export function GradingWizard() {
     updateDraft({ questions, ...(draft.questionSources?.length || draft.questionsImported ? { questionsNeedReview: true } : {}) });
   };
 
+  const updateExamClass = (classId: string) => {
+    if (!classId) {
+      if (!draft.classId && !draft.className) return;
+      const submissions = detachClassSubmissions(draft.submissions);
+      updateDraft({ classId: undefined, className: "", submissions });
+      setSelectedIds((current) => current.filter((id) => submissions.some((submission) => submission.id === id && submission.files.length > 0 && submission.status !== "approved")));
+      setHasRun(false);
+      return;
+    }
+    const schoolClass = classes.find((item) => item.id === classId);
+    if (schoolClass) {
+      const sameClass = draft.classId === schoolClass.id || (!draft.classId && draft.className.trim() === schoolClass.name.trim());
+      const submissions = sameClass ? draft.submissions : detachClassSubmissions(draft.submissions);
+      const nextSubmissions = populateRosterSubmissions({ ...draft, submissions }, schoolClass);
+      updateDraft({ classId: schoolClass.id, className: schoolClass.name, submissions: nextSubmissions });
+      setSelectedIds((current) => current.filter((id) => nextSubmissions.some((submission) => submission.id === id && submission.files.length > 0 && submission.status !== "approved")));
+      setHasRun(false);
+    }
+  };
+
   const goToStep = (nextStep: number) => {
     if (running || nextStep > maxStep) return;
     if (nextStep > 2 && draft.questionsNeedReview) {
@@ -223,8 +243,8 @@ export function GradingWizard() {
       return false;
     }
     if (currentStep === 1) {
-      if (!draft.title.trim() || !draft.subject.trim() || !draft.classId || !draft.code?.trim()) {
-        notify({ title: "مشخصات آزمون کامل نیست", description: "عنوان، درس، کد یکتا و کلاس الزامی هستند.", variant: "error" });
+      if (!draft.title.trim() || !draft.subject.trim() || !draft.code?.trim()) {
+        notify({ title: "مشخصات آزمون کامل نیست", description: "عنوان، درس و کد یکتا الزامی هستند؛ انتخاب کلاس اختیاری است.", variant: "error" });
         return false;
       }
       if (exams.some((exam) => exam.id !== draft.id && exam.code?.trim().toLowerCase() === draft.code?.trim().toLowerCase())) {
@@ -267,10 +287,13 @@ export function GradingWizard() {
     if (currentStep === 3) {
       const runnable = draft.submissions.filter((submission) => submission.files.length);
       if (!runnable.length) {
-        notify({ title: "حداقل یک برگه لازم است", description: "عکس یا PDF برگه را اضافه کنید؛ نام و کلاس روی برگه توسط مدل خوانده و با فهرست تطبیق داده می‌شود.", variant: "error" });
+        notify({ title: "حداقل یک برگه لازم است", description: "عکس یا PDF برگه را اضافه کنید؛ هویت فقط از نوشته‌های خوانا روی برگه خوانده می‌شود و در صورت انتخاب کلاس با فهرست تطبیق داده خواهد شد.", variant: "error" });
         return false;
       }
-      const incomplete = draft.submissions.find((submission) => !submission.result && !submission.files.length && submission.identitySource !== "roster");
+      const incomplete = draft.submissions.find((submission) =>
+        !submission.result && !submission.files.length && submission.identitySource !== "roster"
+        && Boolean(submission.studentName.trim() || submission.studentCode.trim()),
+      );
       if (incomplete) {
         notify({ title: "یک ردیف دستی بدون برگه است", description: "برای ردیف دستی فایل وارد کنید یا آن را حذف کنید. ردیف‌های فهرست کلاس می‌توانند به‌عنوان برگهٔ مفقود باقی بمانند.", variant: "error" });
         return false;
@@ -326,6 +349,10 @@ export function GradingWizard() {
 
   const eligibleSubmissions = useMemo(() => draft.submissions.filter((submission) => submission.files.length > 0 && submission.status !== "approved"), [draft.submissions]);
   const selectedSubmissions = eligibleSubmissions.filter((submission) => selectedIds.includes(submission.id));
+  const questionsMissingScore = draft.questions.filter((question) =>
+    (question.prompt.trim() || question.promptUnavailable || question.answer.trim() || question.rubric.length > 0)
+    && !(question.maxScore > 0),
+  ).length;
   const startGrading = async () => {
     if (running) return;
     if (!providerStatus.configured) {
@@ -525,7 +552,7 @@ export function GradingWizard() {
                 <div className="form-field"><label htmlFor="exam-subject">درس <span>*</span></label><input id="exam-subject" className="input" value={draft.subject} onChange={(event) => updateDraft({ subject: event.target.value })} placeholder="مثلاً زیست‌شناسی" /></div>
                 <div className="form-field"><label htmlFor="exam-code">کد آزمون <span>*</span></label><input id="exam-code" className="input" dir="ltr" value={draft.code || ""} onChange={(event) => updateDraft({ code: event.target.value })} placeholder="BIO-1405-01" /><span className="form-hint">کد یکتا در کارنامه و خروجی‌ها ثبت می‌شود.</span></div>
               </div>
-              <div className="form-field"><label htmlFor="exam-class">کلاس / گروه <span>*</span></label><div className="class-select-row"><select id="exam-class" className="select" value={draft.classId || ""} onChange={(event) => { const schoolClass = classes.find((item) => item.id === event.target.value); if (schoolClass) updateDraft({ classId: schoolClass.id, className: schoolClass.name, submissions: populateRosterSubmissions(draft, schoolClass) }); }}><option value="">انتخاب کلاس…</option>{classes.map((schoolClass) => <option key={schoolClass.id} value={schoolClass.id}>{schoolClass.name} · {faNumber(schoolClass.students.filter((student) => student.active).length)} دانش‌آموز</option>)}</select><Link href="/classes" className="btn btn-secondary">مدیریت کلاس‌ها</Link></div><span className="form-hint">با انتخاب کلاس، در گام برگه‌ها می‌توانید هر دانش‌آموز را جدا انتخاب و برگهٔ همان نفر را بارگذاری کنید؛ برگه‌های مفقود هم در فهرست مشخص می‌مانند.</span></div>
+              <div className="form-field"><label htmlFor="exam-class">کلاس / گروه <span className="optional-label">اختیاری</span></label><div className="class-select-row"><select id="exam-class" className="select" value={draft.classId || ""} onChange={(event) => updateExamClass(event.target.value)}><option value="">بدون کلاس / فهرست</option>{classes.map((schoolClass) => <option key={schoolClass.id} value={schoolClass.id}>{schoolClass.name} · {faNumber(schoolClass.students.filter((student) => student.active).length)} دانش‌آموز</option>)}</select><Link href="/classes" className="btn btn-secondary">مدیریت کلاس‌ها</Link></div><span className="form-hint">انتخاب کلاس الزامی نیست. بدون کلاس هم می‌توانید برگه‌ها را بارگذاری کنید؛ نام و کد را خالی بگذارید تا از روی خود برگه خوانده شوند. با انتخاب کلاس، بارگذاری جداگانه برای هر دانش‌آموز هم فعال می‌شود.</span></div>
               <div className="form-grid-3">
                 <div className="form-field"><label htmlFor="exam-date">تاریخ آزمون</label><PersianDateField id="exam-date" value={draft.date} onChange={(date) => updateDraft({ date: `${date}T08:00:00.000Z` })} /><span className="form-hint">تاریخ در تقویم هجری شمسی انتخاب و در گزارش‌ها ثبت می‌شود.</span></div>
                 <div className="form-field"><label htmlFor="exam-duration">مدت (دقیقه)</label><NumberInput id="exam-duration" className="input" min={1} max={600} value={draft.duration} onValueChange={(duration) => updateDraft({ duration })} /><span className="form-hint">مدت آزمون را به دقیقه وارد کنید.</span></div>
@@ -558,8 +585,8 @@ export function GradingWizard() {
 
         {step === 2 && <section className="card questions-wizard-card">
           <div className="wizard-section-heading questions-heading"><span className="section-heading-icon"><ListChecks size={21} /></span><div><h3>سؤال‌ها، کلید و بارم تفصیلی</h3><p>سؤال و کلید را دستی وارد کنید یا از برگه بخوانید؛ خروجی پیش‌نویس قابل ویرایش است. بارم تفصیلی اختیاری است و اگر در برگه نیامده، خالی بماند.</p></div><div className="questions-total-chip"><span>جمع نمره‌های تعیین‌شده</span><strong>{faNumber(totalExamScore(draft))}</strong></div></div>
-          <QuestionSourceImporter examId={draft.id} sources={draft.questionSources ?? []} needsReview={draft.questionsNeedReview} imported={draft.questionsImported} warnings={draft.questionImportWarnings} answerKeyDraft={draft.answerKeyDraft} questionCount={draft.questions.length} questionMapReady={draft.questions.length > 0 && draft.questions.every((question) => question.prompt.trim() && (!["multiple_choice", "multiple_response"].includes(question.type) || question.options.filter((option) => option.trim()).length >= 2))} onChange={updateDraft} onBusyChange={setImportBusy} beforeRead={prepareQuestionImport} />
-          {draft.questionsNeedReview ? <div className="notice notice-warning imported-questions-review"><CircleAlert size={19} /><div><strong>پیش‌نویس سؤال و کلید نیازمند تأیید معلم است</strong><p>صورت سؤال، نمره و کلید را با تصویر اصلی مقایسه کنید. اگر نمره‌ای روی برگه نیست، برای همان سؤال نمره تعیین کنید؛ بارم تفصیلی اختیاری است و فقط اگر روی برگه آمده واردش کنید. در صورت ویرایش، تأیید دوباره لازم است.</p><button type="button" className="btn btn-primary" disabled={importBusy} onClick={confirmQuestions}><CheckCircle2 size={17} />تأیید سؤال‌ها و کلید</button></div></div> : null}
+          <QuestionSourceImporter examId={draft.id} sources={draft.questionSources ?? []} needsReview={draft.questionsNeedReview} imported={draft.questionsImported} warnings={draft.questionImportWarnings} answerKeyDraft={draft.answerKeyDraft} questions={draft.questions} questionCount={draft.questions.length} questionMapReady={draft.questions.length > 0 && draft.questions.every((question) => question.prompt.trim() && !question.promptUnavailable && (!["multiple_choice", "multiple_response"].includes(question.type) || question.options.filter((option) => option.trim()).length >= 2))} onChange={updateDraft} onBusyChange={setImportBusy} beforeRead={prepareQuestionImport} />
+          {draft.questionsNeedReview ? <div className="imported-questions-review"><Info size={18} /><div className="imported-questions-review-content"><strong>پیش‌نویس را با برگهٔ اصلی مقایسه کنید</strong><p>برای رفتن به برگه‌ها و شروع تصحیح، پس از مرور سؤال، کلید و محدودیت‌های مهمِ بالای این بخش، تأیید صریح لازم است. هیچ پاسخ، متن یا نمرهٔ نامطمئنی خودکار قطعی نمی‌شود. {questionsMissingScore ? `${faNumber(questionsMissingScore)} سؤال نمرهٔ مثبت ندارد و تا تعیین صریح آن نمی‌توان ادامه داد.` : ""}</p><button type="button" className="btn btn-primary" disabled={importBusy} onClick={confirmQuestions}><CheckCircle2 size={17} />تأیید سؤال‌ها و کلید</button></div></div> : null}
           <QuestionEditor questions={draft.questions} onChange={updateQuestions} preserveNumbers={Boolean(draft.questionsImported)} />
         </section>}
 
@@ -573,7 +600,7 @@ export function GradingWizard() {
             <section className="card run-summary-card">
               <div className="wizard-section-heading"><span className="section-heading-icon"><ClipboardCheck size={21} /></span><div><h3>پیش از شروع، همه‌چیز را بررسی کنید</h3><p>پس از اجرا، نتیجهٔ هر دانش‌آموز مستقل ذخیره می‌شود.</p></div>{!running && !hasRun && <span className="badge badge-success"><CheckCircle2 size={13} />آمادهٔ اجرا</span>}</div>
               <div className="run-summary-grid">
-                <button onClick={() => goToStep(1)} disabled={running}><BookOpenCheck size={18} /><span><small>آزمون</small><strong>{draft.title}</strong><em>{draft.subject} · {draft.className} · <span dir="ltr">{draft.code}</span></em></span><ChevronLeft size={15} /></button>
+                <button onClick={() => goToStep(1)} disabled={running}><BookOpenCheck size={18} /><span><small>آزمون</small><strong>{draft.title}</strong><em>{draft.subject} · {examClassLabel(draft.className)} · <span dir="ltr">{draft.code}</span></em></span><ChevronLeft size={15} /></button>
                 <button onClick={() => goToStep(2)} disabled={running}><ListChecks size={18} /><span><small>سؤال‌ها و بارم</small><strong>{faNumber(draft.questions.length)} سؤال · {faNumber(totalExamScore(draft))} نمره</strong><em>{faNumber(draft.questions.reduce((sum, question) => sum + question.rubric.length, 0))} معیار ارزیابی</em></span><ChevronLeft size={15} /></button>
                 <button onClick={() => goToStep(3)} disabled={running}><UsersRound size={18} /><span><small>برگه‌ها</small><strong>{faNumber(eligibleSubmissions.length)} دانش‌آموز</strong><em>{faNumber(eligibleSubmissions.reduce((sum, submission) => sum + submission.files.length, 0))} فایل آماده</em></span><ChevronLeft size={15} /></button>
                 <button onClick={() => goToStep(1)} disabled={running}><ShieldCheck size={18} /><span><small>سیاست تصحیح</small><strong>{{ fast: "سریع", balanced: "متعادل", precise: "دقیق" }[draft.settings.gradingMode]} · آستانهٔ {faNumber(draft.settings.reviewThreshold * 100, 0)}٪</strong><em>{draft.settings.anonymize ? "بدون راهنمای فهرست" : "تطبیق با راهنمای فهرست"}</em></span><ChevronLeft size={15} /></button>
@@ -589,7 +616,7 @@ export function GradingWizard() {
                 return <div className={`run-queue-item ${active ? "active" : ""}`} key={submission.id}>
                   {!running && <label className="queue-checkbox"><input type="checkbox" checked={selected} onChange={() => setSelectedIds((current) => current.includes(submission.id) ? current.filter((id) => id !== submission.id) : [...current, submission.id])} /><span>{selected && <Check size={12} />}</span></label>}
                   <span className={`run-status-icon status-${submission.status}`}>{active || submission.status === "processing" ? <LoaderCircle className="spin-icon" size={18} /> : submission.status === "error" ? <XCircle size={18} /> : submission.result ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
-                  <div className="run-student-info"><strong>{submission.studentName}</strong><small>{faNumber(submission.files.length)} فایل · {submission.studentCode || "بدون کد"}</small>{submission.error && <em>تصحیح کامل نشد؛ برای پیگیری با مدیر سامانه هماهنگ کنید.</em>}</div>
+                  <div className="run-student-info"><strong>{submission.studentName || "نام ثبت نشده"}</strong><small>{faNumber(submission.files.length)} فایل · {submission.studentCode || "بدون کد"}</small>{submission.error && <em>تصحیح کامل نشد؛ برای پیگیری با مدیر سامانه هماهنگ کنید.</em>}</div>
                   <div className="run-item-result">{active ? <span className="badge badge-info">در حال تصحیح</span> : submission.result ? <><strong>{faNumber(submission.result.totalScore)} <small>/ {faNumber(submission.result.maxScore)}</small></strong><span className={`badge ${resultNeedsReview(submission.result) ? "badge-warning" : "badge-success"}`}>{resultNeedsReview(submission.result) ? `${faNumber(submission.result.flags.length)} هشدار` : "بدون هشدار"}</span></> : submission.status === "error" ? <span className="badge badge-danger">ناموفق</span> : <span className="badge badge-neutral">در صف</span>}</div>
                 </div>;
               })}</div>

@@ -36,6 +36,10 @@ export function formatNumericInput(value: number): string {
     : "";
 }
 
+export function examClassLabel(className: string): string {
+  return className.trim() || "بدون کلاس";
+}
+
 export function faDate(value: string | Date, options?: Intl.DateTimeFormatOptions): string {
   const date = typeof value === "string" ? new Date(value) : value;
   if (Number.isNaN(date.getTime())) return "—";

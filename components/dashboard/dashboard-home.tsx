@@ -20,7 +20,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useApp } from "../../lib/app-context";
-import { average, examAverage, faDate, faNumber, getInitials, totalExamScore } from "../../lib/utils";
+import { average, examAverage, examClassLabel, faDate, faNumber, getInitials, totalExamScore } from "../../lib/utils";
 import { ExamStatusBadge, ScoreRing, SubmissionStatusBadge } from "../ui/primitives";
 
 const statIcons = [Files, CheckCheck, CircleAlert, TrendingUp];
@@ -90,7 +90,7 @@ export function DashboardHome() {
               <div className="card-header">
                 <div className="exam-heading">
                   <span className="exam-subject-icon"><GraduationCap size={21} /></span>
-                  <div><div className="exam-title-line"><h3>{activeExam.title}</h3><ExamStatusBadge status={activeExam.status} />{activeExam.isDemo && <span className="badge demo-badge">نمونه</span>}</div><p>{activeExam.className} · {faDate(activeExam.date)}</p></div>
+                  <div><div className="exam-title-line"><h3>{activeExam.title}</h3><ExamStatusBadge status={activeExam.status} />{activeExam.isDemo && <span className="badge demo-badge">نمونه</span>}</div><p>{examClassLabel(activeExam.className)} · {faDate(activeExam.date)}</p></div>
                 </div>
                 <Link className="card-link" href={`/exams/${activeExam.id}`}>جزئیات آزمون <ChevronLeft size={14} /></Link>
               </div>
@@ -106,7 +106,7 @@ export function DashboardHome() {
                   <tbody>
                     {activePaperSubmissions.slice(0, 5).map((submission) => (
                       <tr key={submission.id}>
-                        <td><div className="student-cell"><span className="student-avatar">{getInitials(submission.studentName)}</span><span><strong>{submission.studentName}</strong><small>{submission.studentCode}</small></span></div></td>
+                        <td><div className="student-cell"><span className="student-avatar">{getInitials(submission.studentName)}</span><span><strong>{submission.studentName || "نام ثبت نشده"}</strong><small>{submission.studentCode || "بدون کد"}</small></span></div></td>
                         <td><span className="score-number">{faNumber(submission.result?.totalScore ?? 0)} <span className="score-total">از {faNumber(maxScore)}</span></span></td>
                         <td><div className="model-confidence"><span>{faNumber((submission.result?.overallConfidence ?? 0) * 100, 0)}٪</span><div className="mini-confidence-track"><i style={{ width: `${(submission.result?.overallConfidence ?? 0) * 100}%` }} /></div></div></td>
                         <td><SubmissionStatusBadge status={submission.status} /></td>

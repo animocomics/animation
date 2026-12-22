@@ -274,11 +274,77 @@ test("a missing model question never disappears silently", () => {
   assert.ok(result.flags.some((flag) => flag.type === "rubric_mismatch" && flag.severity === "critical"));
 });
 
-test("grade requests accept owned stored-file references without browser Base64", () => {
-  const parsed = gradeRequestSchema.parse({ ...request, files: [{ storedId: "file_1", name: "sheet.png", type: "image/png" }] });
-  assert.equal(parsed.files[0].storedId, "file_1");
-  assert.equal(parsed.files[0].data, undefined);
+test("a key-only open response without explicit criteria is routed to teacher review, never model-scored", () => {
+  const question: Question = {
+    ...essay,
+    prompt: "صورت سؤال در فایل‌های ارسالی موجود نیست.",
+    promptUnavailable: true,
+    answerKeyNeedsReview: false,
+    answerKeyReviewNote: undefined,
+    rubric: [],
+  };
+  const raw = rawModelResult();
+  raw.questions = [{
+    ...raw.questions[1],
+    score: 2.75,
+    maxScore: 3,
+    confidence: 0.98,
+    transcript: "پاسخ روان و مرتبط",
+    extractedAnswer: "پاسخ روان و مرتبط",
+    criteria: [],
+  }];
+  const keyOnlyRequest = { ...request, exam: { ...request.exam, passScore: 0, questions: [question] } };
+  const result = normalizeGradingResult(raw, keyOnlyRequest, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+  assert.equal(result.questions[0].score, 0);
+  assert.equal(result.questions[0].needsReview, true);
+  assert.ok(result.flags.some((flag) => flag.type === "rubric_mismatch" && flag.questionId === question.id));
+  assert.match(result.questions[0].rationale, /معیار صریح/);
+
+  const promptAddedButNoRubric = { ...question, promptUnavailable: false, answerKeyRequiresRubric: true };
+  const stillHeld = normalizeGradingResult(raw, { ...keyOnlyRequest, exam: { ...keyOnlyRequest.exam, questions: [promptAddedButNoRubric] } }, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+  assert.equal(stillHeld.questions[0].score, 0, "typing a missing question statement does not invent the absent marking criteria");
+  assert.equal(stillHeld.questions[0].needsReview, true);
+});
+
+test("an objective key-only question can use an explicit option label, but an uncertain key cannot", () => {
+  const question: Question = {
+    ...mcq,
+    prompt: "صورت سؤال در فایل‌های ارسالی موجود نیست.",
+    promptUnavailable: true,
+    answer: "گزینهٔ ب",
+    options: ["گزینهٔ الف", "گزینهٔ ب", "گزینهٔ ج", "گزینهٔ د"],
+    rubric: [],
+  };
+  const raw = rawModelResult();
+  raw.questions = [{
+    ...raw.questions[0],
+    transcript: "خانهٔ گزینهٔ ب پر شده است.",
+    extractedAnswer: "ب",
+    score: 0,
+    confidence: 0.98,
+    criteria: [],
+  }];
+  const keyOnlyRequest = { ...request, exam: { ...request.exam, passScore: 0, questions: [question] } };
+  const scored = normalizeGradingResult(raw, keyOnlyRequest, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+  assert.equal(scored.questions[0].score, 2, "an exact, clearly read objective key remains deterministic without a question stem");
+  assert.equal(scored.questions[0].needsReview, false);
+
+  const uncertainQuestion = { ...question, answerKeyNeedsReview: true, answerKeyReviewNote: "علامت کلید مبهم است." };
+  const held = normalizeGradingResult(raw, { ...keyOnlyRequest, exam: { ...keyOnlyRequest.exam, questions: [uncertainQuestion] } }, "openai", "gpt-4.1", { inputTokens: 0, outputTokens: 0 });
+  assert.equal(held.questions[0].score, 0);
+  assert.equal(held.questions[0].needsReview, true);
+  assert.ok(held.flags.some((flag) => flag.type === "ambiguous" && /علامت کلید مبهم/.test(flag.message)));
+});
+
+test("grade requests accept owned stored-file references and blank student identity", () => {
+  const storedFile = gradeRequestSchema.parse({ ...request, files: [{ storedId: "file_1", name: "sheet.png", type: "image/png" }] });
+  assert.equal(storedFile.files[0].storedId, "file_1");
+  assert.equal(storedFile.files[0].data, undefined);
   assert.throws(() => gradeRequestSchema.parse({ ...request, files: [{ name: "missing.png", type: "image/png" }] }));
+
+  const nameless = gradeRequestSchema.parse({ ...request, student: { name: "", code: "" }, files: [{ storedId: "file_nameless", name: "nameless.png", type: "image/png" }] });
+  assert.equal(nameless.student.name, "");
+  assert.equal(nameless.student.code, "");
 });
 
 test("uncertain or illegible model content cannot keep an authoritative score", () => {

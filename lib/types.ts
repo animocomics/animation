@@ -85,6 +85,14 @@ export interface Question {
   number: number;
   type: QuestionType;
   prompt: string;
+  /** True when a key-only workflow created this row without the original question statement. */
+  promptUnavailable?: boolean;
+  /** The imported key is incomplete, ambiguous, or lacks evidence needed for automatic grading. */
+  answerKeyNeedsReview?: boolean;
+  /** A key-only open response needs an explicit rubric before automatic scoring is permitted. */
+  answerKeyRequiresRubric?: boolean;
+  /** Short source-specific explanation shown to the teacher and carried into the grading audit. */
+  answerKeyReviewNote?: string;
   /** Zero is the import-draft sentinel for a score not shown on the source; grading requires a teacher-assigned positive score. */
   maxScore: number;
   answer: string;
@@ -117,7 +125,7 @@ export interface QuestionSourceFile extends FileMeta {
   kind: QuestionSourceKind;
 }
 
-/** A key read before its question sheet exists; kept separate rather than inventing placeholder questions. */
+/** Faithful source transcription retained alongside any question rows built from a numbered key. */
 export interface AnswerKeyDraftEntry {
   questionNumber: number;
   answer: string;
@@ -261,7 +269,7 @@ export interface Exam {
   questionsNeedReview?: boolean;
   questionsImported?: boolean;
   questionImportWarnings?: string[];
-  /** Detached answer-key transcription, retained when imported before any questions exist. */
+  /** Faithful answer-key transcription retained when numbered questions are first created from the key. */
   answerKeyDraft?: AnswerKeyDraft;
   settings: ExamSettings;
   submissions: Submission[];

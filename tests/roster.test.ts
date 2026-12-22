@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyIdentityMatch, findRosterSubmission, matchStudentIdentity, parseRosterCsv, populateRosterSubmissions } from "../lib/roster";
+import { applyIdentityMatch, detachClassSubmissions, findRosterSubmission, matchStudentIdentity, parseRosterCsv, populateRosterSubmissions } from "../lib/roster";
 import type { Exam, GradingResult, SchoolClass, Submission } from "../lib/types";
 
 const schoolClass: SchoolClass = {
@@ -37,6 +37,76 @@ test("exact Persian identity matching fills canonical roster name and code", () 
   assert.equal(updated.studentCode, "۹۸۱۲۴");
   assert.equal(updated.studentId, "student_1");
   assert.equal(updated.status, "graded");
+});
+
+test("without a selected class, a blank identity stays missing and a visible identity is never assigned a synthetic student", () => {
+  const blank = applyIdentityMatch(submission({ files: [{ id: "file_1", storedId: "file_1", name: "scan.png", type: "image/png", size: 100 }] }), result(""), undefined);
+  assert.equal(blank.studentId, undefined);
+  assert.equal(blank.studentName, "");
+  assert.equal(blank.studentCode, "");
+  assert.equal(blank.identityStatus, "missing");
+  assert.equal(blank.status, "needs_review");
+  assert.equal(blank.result?.totalScore, 15, "lack of a class must not remove or change the paper's grading result");
+
+  const named = applyIdentityMatch(submission({ files: [{ id: "file_2", storedId: "file_2", name: "named.png", type: "image/png", size: 100 }] }), result("سارا محمدی"), undefined);
+  assert.equal(named.studentId, undefined);
+  assert.equal(named.studentName, "سارا محمدی", "only the name actually read from the paper is preserved");
+  assert.equal(named.identityStatus, "unmatched", "a readable name is not a roster match when no class exists");
+
+  const manuallyNamed = submission({
+    studentName: "علی دستی",
+    studentCode: "۱۲۳",
+    identitySource: "manual",
+    identityStatus: "manual",
+    files: [{ id: "file_4", storedId: "file_4", name: "manual.png", type: "image/png", size: 100 }],
+  });
+  const conflictingRead = applyIdentityMatch(manuallyNamed, { ...result("سارا خوانده‌شده"), detectedStudentCode: "۴۵۶" }, undefined);
+  assert.equal(conflictingRead.studentName, "علی دستی", "an AI read must not replace the teacher's explicit identity");
+  assert.equal(conflictingRead.studentCode, "۱۲۳");
+  assert.equal(conflictingRead.identityStatus, "ambiguous");
+  assert.match(conflictingRead.identityMessage ?? "", /با متن خوانده‌شده/);
+});
+
+test("clearing a class removes only empty roster placeholders and preserves real sheets and results", () => {
+  const file = { id: "file_3", storedId: "file_3", name: "paper.png", type: "image/png", size: 100 };
+  const paper = submission({
+    id: "paper",
+    studentId: "student_1",
+    studentName: "سارا محمدی",
+    studentCode: "۹۸۱۲۴",
+    identitySource: "manual",
+    identityStatus: "manual",
+    files: [file],
+    status: "uploaded",
+  });
+  const graded = submission({
+    id: "graded",
+    studentId: "student_2",
+    studentName: "علی رضایی",
+    studentCode: "۹۸۱۲۵",
+    identitySource: "ai",
+    identityStatus: "matched",
+    files: [file],
+    status: "graded",
+    result: result("علی رضایی"),
+  });
+  const placeholder = submission({
+    id: "placeholder",
+    studentId: "student_3",
+    studentName: "نگار احمدی",
+    studentCode: "۹۸۱۲۶",
+    identitySource: "roster",
+    identityStatus: "missing",
+  });
+  const detached = detachClassSubmissions([paper, graded, placeholder]);
+  assert.deepEqual(detached.map((item) => item.id), ["paper", "graded"]);
+  assert.equal(detached[0].files[0].storedId, "file_3");
+  assert.equal(detached[0].studentName, "سارا محمدی");
+  assert.equal(detached[0].studentId, undefined);
+  assert.equal(detached[1].result?.totalScore, 15);
+  assert.equal(detached[1].studentName, "علی رضایی");
+  assert.equal(detached[1].studentId, undefined);
+  assert.equal(detached[1].identityStatus, "unmatched");
 });
 
 test("a visibly written student code matches Persian and English digits conservatively", () => {

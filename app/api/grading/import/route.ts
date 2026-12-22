@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ACCEPTED_FILE_TYPES, MAX_FILE_SIZE_BYTES } from "@/lib/file-constraints";
 import type { AuthUser, GradeApiRequest, ProviderId } from "@/lib/types";
+import { buildQuestionsFromAnswerKeyDraft } from "@/lib/answer-key-draft";
 import { applyImportedAnswerKey, buildAnswerKeyImportPrompt, getAnswerKeyQuestionMap } from "@/lib/server/answer-key-import-schema";
 import { AuthError, requireWorkspaceUser } from "@/lib/server/auth";
 import { claimPaidRequest, duplicateKey, releasePaidRequest } from "@/lib/server/duplicate-guard";
@@ -380,8 +381,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "در حالت کلید جدا فقط فایل‌هایی با نقش «فقط کلید» پذیرفته می‌شود." }, { status: 400 });
     }
     // A key is useful even before the question sheet exists. The wizard starts with an empty
-    // placeholder row, so an incomplete/blank question list is deliberately treated as no map;
-    // the model is then asked to transcribe the key into a detached, reviewable draft.
+    // placeholder row, so an incomplete/blank list is deliberately treated as no map; the model
+    // reads only the key, and its numbered rows later become reviewable questions with explicit
+    // “question text unavailable” markers rather than invented stems.
     const answerKeyQuestionMap = getAnswerKeyQuestionMap(exam.questions);
     const hasCompleteQuestionMap = answerKeyQuestionMap.length > 0;
     const config = await getProviderConfig();
@@ -517,12 +519,14 @@ export async function POST(request: Request) {
               sourceNames: files.map((file) => file.name),
               importedAt: new Date().toISOString(),
             };
+            const generated = buildQuestionsFromAnswerKeyDraft(answerKeyDraft);
             finishImportJob(started.job.id, {
               answerKeyDraft,
-              warnings: merged.result.warnings,
+              questions: generated.questions,
+              warnings: generated.warnings,
               usage: merged.usage,
             });
-            logImport(`detached answer key stored: ${merged.result.answers.length} numbered row(s); no complete question map was present`);
+            logImport(`detached answer key stored: ${merged.result.answers.length} numbered row(s), ${generated.questions.length} reviewable question row(s); no complete question map was present`);
             return;
           }
           const draft = applyImportedAnswerKey(merged.result, answerKeyQuestionMap);

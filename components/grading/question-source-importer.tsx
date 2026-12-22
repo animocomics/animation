@@ -1,8 +1,10 @@
 "use client";
 
 import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Eye, FileImage, FileText, Info, KeyRound, LoaderCircle, ScanText, Trash2, UploadCloud, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, FileImage, FileText, Info, KeyRound, ListPlus, LoaderCircle, ScanText, Trash2, UploadCloud, XCircle } from "lucide-react";
 import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_LABEL, ACCEPTED_FILE_TYPES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_LABEL } from "../../lib/file-constraints";
+import { buildQuestionsFromAnswerKeyDraft } from "../../lib/answer-key-draft";
+import { summarizeQuestionDraftLimitations } from "../../lib/question-draft-summary";
 import { deleteStoredFile, getStoredFile, storeFile } from "../../lib/file-store";
 import { useApp } from "../../lib/app-context";
 import type { Exam, QuestionSourceFile, QuestionSourceKind } from "../../lib/types";
@@ -87,12 +89,13 @@ async function pollImportJob(
   }
 }
 
-export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, answerKeyDraft, questionCount = 0, questionMapReady = false, onChange, onBusyChange, beforeRead }: {
+export function QuestionSourceImporter({ examId, sources, needsReview, imported, warnings, answerKeyDraft, questions = [], questionCount = 0, questionMapReady = false, onChange, onBusyChange, beforeRead }: {
   examId: string;
   sources: QuestionSourceFile[];
   needsReview?: boolean;
   imported?: boolean;
   answerKeyDraft?: Exam["answerKeyDraft"];
+  questions?: Exam["questions"];
   questionCount?: number;
   questionMapReady?: boolean;
   warnings?: string[];
@@ -117,6 +120,10 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
   const [jobProgress, setJobProgress] = useState<{ step: string; seconds: number } | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const answerKeyOnly = sources.length > 0 && sources.every((source) => source.kind === "answers");
+  const generatedFromKey = Boolean(answerKeyDraft && imported && questionCount > 0);
+  const canBuildQuestionsFromSavedKey = Boolean(answerKeyDraft && !generatedFromKey && !questionMapReady);
+  const importNotes = [...new Set([...(warnings ?? []), ...(answerKeyDraft?.warnings ?? [])].map((warning) => warning.trim()).filter(Boolean))];
+  const reviewLimitations = summarizeQuestionDraftLimitations(questions, importNotes);
 
   // A reload during a long read used to lose the work that had already been paid
   // for, and the only visible option was to send it again. On mount, ask the server
@@ -139,8 +146,23 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           setTechnicalDiagnostic(finished.diagnostic ?? "");
           notify({ title: "پیش‌نویس ساخته نشد", description: finished.error ?? "خواندن برگه کامل نشد.", variant: "error" });
         } else if (finished.answerKeyDraft) {
-          onChange({ answerKeyDraft: finished.answerKeyDraft });
-          notify({ title: "کلید مستقل بازیابی شد", description: `${faNumber(finished.answerKeyDraft.answers.length)} ردیف از کلید قبلی ذخیره شد؛ لازم نبود دوباره بفرستید.`, variant: "success" });
+          if (finished.questions?.length) {
+            onChange({
+              answerKeyDraft: finished.answerKeyDraft,
+              questions: finished.questions,
+              questionsImported: true,
+              questionImportWarnings: finished.warnings ?? [],
+              questionsNeedReview: true,
+            });
+            notify({
+              title: "پیش‌نویس سؤال‌ها از کلید بازیابی شد",
+              description: `${faNumber(finished.questions.length)} ردیف شماره‌دار از کلید ساخته شد؛ صورت سؤال از فایل موجود نبود و هیچ متن یا نمره‌ای حدس زده نشده است. پیش از تصحیح، موارد هشدار را بررسی کنید.`,
+              variant: "success",
+            });
+          } else {
+            onChange({ answerKeyDraft: finished.answerKeyDraft });
+            notify({ title: "کلید مستقل بازیابی شد", description: `${faNumber(finished.answerKeyDraft.answers.length)} ردیف از کلید قبلی ذخیره شد؛ لازم نبود دوباره بفرستید.`, variant: "success" });
+          }
         } else if (finished.questions?.length) {
           onChange({ questions: finished.questions, answerKeyDraft: undefined, questionsImported: true, questionImportWarnings: finished.warnings ?? [], questionsNeedReview: true });
           const readableCount = finished.questions.filter((question) => question.prompt.trim()).length;
@@ -299,12 +321,27 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           throw new Error(finished.error ?? "خواندن برگه کامل نشد.");
         }
         if (finished.answerKeyDraft) {
-          onChange({ answerKeyDraft: finished.answerKeyDraft });
-          notify({
-            title: "کلید مستقل ذخیره شد",
-            description: `کلید به‌تنهایی پذیرفته شد: ${faNumber(finished.answerKeyDraft.answers.length)} ردیف شماره‌دار و ${faNumber(finished.answerKeyDraft.answers.reduce((sum, entry) => sum + (entry.rubric?.length ?? 0), 0))} معیارِ صریح نگه داشته شد. برای اتصال به سؤال‌ها، بعداً سؤال‌ها را وارد و فایل کلید را دوباره بخوانید.`,
-            variant: "success",
-          });
+          if (finished.questions?.length) {
+            onChange({
+              answerKeyDraft: finished.answerKeyDraft,
+              questions: finished.questions,
+              questionsImported: true,
+              questionImportWarnings: finished.warnings ?? [],
+              questionsNeedReview: true,
+            });
+            notify({
+              title: "سؤال‌های شماره‌دار از روی کلید ساخته شد",
+              description: `${faNumber(finished.questions.length)} سؤال از شماره‌های کلید ساخته شد؛ صورت سؤال، نمرهٔ نامشخص یا معیار تشریحیِ غایب حدس زده نشده است. پیش‌نویس را بررسی کنید؛ موارد ناقص برای معلم می‌مانند.`,
+              variant: "success",
+            });
+          } else {
+            onChange({ answerKeyDraft: finished.answerKeyDraft });
+            notify({
+              title: "کلید مستقل ذخیره شد",
+              description: `کلید به‌تنهایی پذیرفته شد: ${faNumber(finished.answerKeyDraft.answers.length)} ردیف شماره‌دار و ${faNumber(finished.answerKeyDraft.answers.reduce((sum, entry) => sum + (entry.rubric?.length ?? 0), 0))} معیارِ صریح نگه داشته شد. هیچ ردیف یکتای قابل‌ساختی نبود؛ شماره‌ها و موارد مبهم را بررسی کنید.`,
+              variant: "success",
+            });
+          }
           return;
         }
         if (!finished.questions?.length) throw new Error("مدل هیچ سؤال یا ردیف کلیدی کاملی برنگرداند؛ هیچ پیش‌نویسی ذخیره نشد.");
@@ -338,7 +375,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       // was too big. The old sentence ("send fewer pages") sent the teacher to shrink a
       // sheet that was never the problem, so it now names the real cause.
       const rawText = await response.text().catch(() => "");
-      let payload: { error?: string; issues?: string[]; questions?: Exam["questions"]; warnings?: string[] } = {};
+      let payload: { error?: string; issues?: string[]; questions?: Exam["questions"]; answerKeyDraft?: Exam["answerKeyDraft"]; warnings?: string[] } = {};
       try {
         payload = JSON.parse(rawText) as typeof payload;
       } catch {
@@ -355,6 +392,26 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
         throw new Error(payload.error);
       }
       if (!rawText.trim()) throw new Error("سرور پاسخی برنگرداند (پاسخ خالی)؛ درخواست پیش از رسیدن به برنامه قطع شده است. یک بار دیگر بزنید.");
+      if (payload.answerKeyDraft) {
+        if (payload.questions?.length) {
+          onChange({
+            answerKeyDraft: payload.answerKeyDraft,
+            questions: payload.questions,
+            questionsImported: true,
+            questionImportWarnings: payload.warnings ?? [],
+            questionsNeedReview: true,
+          });
+          notify({
+            title: "سؤال‌های شماره‌دار از روی کلید ساخته شد",
+            description: `${faNumber(payload.questions.length)} سؤال از شماره‌های کلید ساخته شد؛ صورت سؤال، نمرهٔ نامشخص یا معیار تشریحیِ غایب حدس زده نشده است. پیش‌نویس را بررسی کنید؛ موارد ناقص برای معلم می‌مانند.`,
+            variant: "success",
+          });
+        } else {
+          onChange({ answerKeyDraft: payload.answerKeyDraft });
+          notify({ title: "کلید مستقل ذخیره شد", description: `${faNumber(payload.answerKeyDraft.answers.length)} ردیف شماره‌دار کلید حفظ شد؛ سؤال شماره‌دار یکتایی برای ساخت پیدا نشد.`, variant: "success" });
+        }
+        return;
+      }
       if (!payload.questions?.length) throw new Error("مدل هیچ سؤال کاملی برنگرداند؛ هیچ پیش‌نویسی ذخیره نشد.");
       onChange({ questions: payload.questions, questionsImported: true, questionImportWarnings: payload.warnings ?? [], questionsNeedReview: true });
       notify({
@@ -374,6 +431,29 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
       setJobProgress(null);
       setWorking(false);
     }
+  };
+
+  const buildFromSavedKey = () => {
+    if (!answerKeyDraft) return;
+    const shouldReplace = typeof window === "undefined" || !questionCount
+      || window.confirm("سؤال‌های پیش‌نویس فعلی با ردیف‌های شماره‌دار و یکتای کلید جایگزین می‌شوند. صورت سؤال، نمرهٔ نامشخص یا معیار بارم از روی حدس ساخته نمی‌شود. ادامه می‌دهید؟");
+    if (!shouldReplace) return;
+    const generated = buildQuestionsFromAnswerKeyDraft(answerKeyDraft);
+    if (!generated.questions.length) {
+      notify({ title: "سؤالی از این کلید ساخته نشد", description: generated.warnings[generated.warnings.length - 1] || "شماره‌های کلید تکراری یا نامعتبرند؛ فایل اصلی را بررسی کنید.", variant: "error" });
+      return;
+    }
+    onChange({
+      questions: generated.questions,
+      questionsImported: true,
+      questionImportWarnings: generated.warnings,
+      questionsNeedReview: true,
+    });
+    notify({
+      title: "سؤال‌های شماره‌دار از کلید ساخته شد",
+      description: `${faNumber(generated.questions.length)} سؤال از رونوشت ذخیره‌شده ساخته شد؛ نمره یا معیار تشریحیِ غایب حدس زده نشده است.`,
+      variant: "success",
+    });
   };
 
   return (
@@ -409,16 +489,19 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           <label className="question-source-role"><span>نقش فایل</span><select className="select" value={source.kind} disabled={busy} onChange={(event) => updateSources(sources.map((item) => item.id === source.id ? { ...item, kind: event.target.value as QuestionSourceKind } : item))}><option value="combined">سؤال و کلید با هم</option><option value="questions">فقط سؤال</option><option value="answers">فقط کلید / پاسخ معلم</option></select></label>
           <div className="question-source-actions"><button type="button" className="icon-button" onClick={() => previewSource(source)} title="مشاهدهٔ برگه" aria-label={`مشاهدهٔ ${source.name}`}><Eye size={16} /></button><button type="button" className="icon-button danger-hover" disabled={busy} onClick={() => removeSource(source)} title="حذف برگه" aria-label={`حذف ${source.name}`}><Trash2 size={16} /></button></div>
         </article>)}
-      </div> : <p className="question-source-empty">می‌توانید فقط فایل کلید را وارد کنید؛ اگر سؤال‌ها هنوز آماده نیستند، ردیف‌های شماره‌دار کلید مستقل ذخیره می‌شوند و بعداً می‌توانید آن را با سؤال‌ها تطبیق دهید.</p>}
+      </div> : <p className="question-source-empty">می‌توانید فقط فایل کلید را وارد کنید؛ اگر برگهٔ سؤال موجود نباشد، سؤال‌های شماره‌دار از روی کلید ساخته می‌شوند و صورت سؤال یا بارم نامشخص حدس زده نمی‌شود.</p>}
 
-      {answerKeyOnly ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا، خودکار</strong><p>{questionCount === 0 ? "نیازی به واردکردن سؤال یا گزینه نیست؛ پاسخ، نمرهٔ کل و معیارهای صریح کلید شماره‌دار به‌تنهایی ذخیره می‌شوند." : questionMapReady ? "سؤال‌ها و گزینه‌ها کامل‌اند؛ پاسخ‌ها، نمرهٔ کل و معیارهای صریح بر اساس شمارهٔ چاپ‌شده به همان سؤال وصل می‌شوند." : "یک یا چند ردیف سؤال یا گزینه ناقص است؛ پاسخ‌ها و معیارهای کلید مستقل ذخیره می‌شوند و هیچ پاسخ حدسی به ردیف نامطمئن وصل نمی‌شود."} در هر دو حالت، فایل کلید به‌تنهایی پذیرفته است. در تستی‌های دارای سؤال، گزینهٔ سیاه/علامت‌خورده خوانده می‌شود و علامت مبهم یا چندگانه حدس زده نمی‌شود.</p></div></div> : null}
+      {answerKeyOnly && !answerKeyDraft ? <div className="notice notice-info question-key-only-state"><KeyRound size={18} /><div><strong>حالت کلید جدا</strong><p>{questionMapReady ? "سؤال‌ها و گزینه‌ها کامل‌اند؛ پاسخ، نمرهٔ صریح و معیارهای بارم با شمارهٔ چاپ‌شده وصل می‌شوند." : "برگهٔ سؤال لازم نیست؛ از شماره‌های کلید پیش‌نویس ساخته می‌شود. متن و گزینه‌های غایب حدس زده نمی‌شوند و نمرهٔ نامشخص یا پاسخ تشریحیِ بی‌معیار برای بررسی معلم می‌ماند."} علامت‌های مبهم یا چندگانه نیز حدس زده نمی‌شوند.</p></div></div> : null}
+      {answerKeyDraft && !questionCount ? <div className="notice notice-warning question-key-only-state"><AlertTriangle size={18} /><div><strong>کلید مستقل ذخیره شده؛ هنوز سؤال قابل‌تصحیح ساخته نشده است</strong><p>برگهٔ سؤال لازم نیست؛ از دکمهٔ «ساخت سؤال‌ها از کلید ذخیره‌شده» استفاده کنید یا سؤال‌ها را دستی وارد کنید. متن سؤال یا گزینهٔ غایب حدس زده نمی‌شود، نمره فقط از روی عدد صریح ثبت می‌شود و پاسخ تشریحیِ بدون معیار روشن نمرهٔ خودکار نمی‌گیرد و برای تصمیم معلم می‌ماند.</p></div></div> : null}
+      {needsReview && reviewLimitations.length ? <div className="notice notice-warning question-source-limitations"><AlertTriangle size={18} /><div><strong>محدودیت‌های مهمِ همین پیش‌نویس</strong><ul>{reviewLimitations.map((limitation, index) => <li key={`${index}-${limitation}`}>{toReadablePlainText(limitation)}</li>)}</ul></div></div> : null}
+      {!questionCount && !needsReview && importNotes.length ? <div className="notice notice-warning question-source-limitations"><AlertTriangle size={18} /><div><strong>نکته‌های مهمِ خواندن کلید</strong><ul>{summarizeQuestionDraftLimitations([], importNotes).map((limitation, index) => <li key={`${index}-${limitation}`}>{toReadablePlainText(limitation)}</li>)}</ul></div></div> : null}
       {answerKeyDraft ? <section className="answer-key-draft" aria-label="کلید مستقل ذخیره‌شده">
         <div className="answer-key-draft-heading">
-          <div><strong><KeyRound size={16} />کلید مستقل ذخیره شد</strong><span>{faNumber(answerKeyDraft.answers.length)} ردیف · {answerKeyDraft.sourceNames.join("، ") || "منبع کلید"}</span></div>
+          <div><strong><KeyRound size={16} />{generatedFromKey ? "پیش‌نویس سؤال‌ها از کلید ساخته شد" : "کلید مستقل ذخیره شد"}</strong><span>{faNumber(answerKeyDraft.answers.length)} ردیف · {answerKeyDraft.sourceNames.join("، ") || "منبع کلید"}</span></div>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChange({ answerKeyDraft: undefined })}><Trash2 size={15} />پاک‌کردن</button>
         </div>
-          <p>این رونوشت بدون ساختن سؤال نگه داشته شده و هنوز به صورت سؤال یا گزینه‌ای وصل نیست. پاسخ‌ها، نمرهٔ کلِ صریح و معیارهای نمره‌دارِ دیده‌شده حفظ شده‌اند. وقتی سؤال‌ها و گزینه‌ها آماده شدند، همین فایل کلید را با «فقط خواندن کلید» دوباره بخوانید تا اتصال بر اساس شماره و نوع سؤال بررسی شود.</p>
-        {answerKeyDraft.warnings.length ? <ul className="answer-key-draft-warnings">{answerKeyDraft.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul> : null}
+          <p>{generatedFromKey ? questionMapReady ? "این ردیف‌ها ابتدا از شماره‌های کلید ساخته شدند. صورت سؤال یا گزینه‌ای که در فایل نبود حدس زده نشد؛ متن‌هایی را که بعداً دستی وارد کرده‌اید هم‌اکنون ذخیره کنید. پاسخ تشریحیِ بدون معیار صریح و بارم نامشخص برای بررسی معلم می‌ماند." : "شماره‌ها، پاسخ‌های خوانده‌شده و نمره‌ها/معیارهای صریح از کلید به سؤال‌های پیش‌نویس تبدیل شدند. چون فایل صورت سؤال فرستاده نشده، متن سؤال یا گزینهٔ دیده‌نشده ساخته نشده است؛ برای پاسخ تشریحیِ بی‌معیار و بارم نامشخص، نمره حدس زده نمی‌شود و مورد به معلم ارجاع می‌شود." : "این رونوشت مستقل نگه داشته شده است. اگر سؤال‌ها را ندارید، از شماره‌های کلید پیش‌نویس سؤال ساخته می‌شود؛ اگر سؤال و گزینهٔ کامل دارید، همین فایل کلید را دوباره بخوانید تا بر اساس شماره به آن‌ها وصل شود. پاسخ، نمرهٔ کلِ صریح و معیارهای دیده‌شده حفظ می‌شوند."}</p>
+        {canBuildQuestionsFromSavedKey ? <button type="button" className="btn btn-secondary answer-key-build-questions" disabled={busy} onClick={buildFromSavedKey}><ListPlus size={15} />ساخت سؤال‌ها از کلید ذخیره‌شده</button> : null}
         <div className="answer-key-draft-list">{answerKeyDraft.answers.map((entry, index) => <article className="answer-key-draft-row" key={`${entry.questionNumber}-${index}`}>
           <strong>سؤال {faNumber(entry.questionNumber)}</strong>
           <span>پاسخ: {toReadablePlainText(entry.answer.trim()) || (entry.selectedOptions.length ? `گزینهٔ ${entry.selectedOptions.map((item) => faNumber(item)).join("، ")}` : "پاسخ خوانا ثبت نشد")}</span>
@@ -439,8 +522,7 @@ export function QuestionSourceImporter({ examId, sources, needsReview, imported,
           </div>
         </div>
       ) : null}
-      {warnings?.length ? <div className="notice notice-warning question-source-warnings"><AlertTriangle size={18} /><div><strong>هشدارهای پیش‌نویس</strong><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{toReadablePlainText(warning)}</li>)}</ul></div></div> : null}
-      {needsReview && sources.length ? <div className="question-source-review-state"><AlertTriangle size={16} /><span>پیش‌نویس هنوز تأیید نشده است؛ تصحیح تا تأیید صریح معلم انجام نمی‌شود.</span></div> : null}
+      {importNotes.length ? <details className="question-source-warning-details"><summary><AlertTriangle size={15} />{faNumber(importNotes.length)} نکتهٔ خواندن ـ نمایش جزئیات</summary><ul>{importNotes.map((note, index) => <li key={`${index}-${note}`}>{toReadablePlainText(note)}</li>)}</ul></details> : null}
 
       <div className="question-source-footer">
         <p><CheckCircle2 size={15} />پیش‌نویس است، نه نمرهٔ نهایی؛ آن را با برگهٔ اصلی مقایسه کنید.</p>

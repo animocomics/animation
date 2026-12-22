@@ -38,7 +38,7 @@ import { exportStudentJson, printStudentReport } from "../../lib/export";
 import { toReadablePlainText } from "../../lib/plain-text-math";
 import { teacherVisibleAuditEntry } from "../../lib/teacher-display";
 import { FLAG_LABELS, QUESTION_TYPE_LABELS, type GradingResult, type QuestionResult, type ReviewFlag, type Submission } from "../../lib/types";
-import { clamp, faDate, faNumber, getInitials, round, uid } from "../../lib/utils";
+import { clamp, examClassLabel, faDate, faNumber, getInitials, round, uid } from "../../lib/utils";
 import { ConfidenceBar, Modal, ScoreRing, SubmissionStatusBadge } from "../ui/primitives";
 import { NumberInput } from "../ui/number-input";
 import { FilePreview } from "./file-preview";
@@ -94,7 +94,8 @@ export function ReviewWorkspace() {
   const currentExam = activeExam;
   const currentSubmission = selectedSubmission;
   const currentResult = result;
-  const schoolClass = classes.find((item) => item.id === currentExam.classId) || classes.find((item) => item.name === currentExam.className);
+  const schoolClass = classes.find((item) => item.id === currentExam.classId)
+    || (currentExam.className.trim() ? classes.find((item) => item.name === currentExam.className) : undefined);
   const identityNeedsReview = ["ambiguous", "unmatched", "missing"].includes(currentSubmission.identityStatus || "");
   const identityFlagId = `identity-${currentSubmission.id}`;
   const visibleReviewFlags = currentResult.flags.filter((flag) => flag.id !== identityFlagId);
@@ -220,7 +221,7 @@ export function ReviewWorkspace() {
   return (
     <div className="review-page">
       <section className="review-topbar">
-        <div className="review-exam-select"><span className="review-exam-icon"><ClipboardCheck size={20} /></span><div><label htmlFor="review-exam">آزمون در حال بازبینی</label><select id="review-exam" value={currentExam.id} onChange={(event) => { setExamId(event.target.value); setSubmissionId(""); setFilter("all"); }}>{eligibleExams.map((exam) => <option key={exam.id} value={exam.id}>{exam.title} · {exam.className}</option>)}</select></div></div>
+        <div className="review-exam-select"><span className="review-exam-icon"><ClipboardCheck size={20} /></span><div><label htmlFor="review-exam">آزمون در حال بازبینی</label><select id="review-exam" value={currentExam.id} onChange={(event) => { setExamId(event.target.value); setSubmissionId(""); setFilter("all"); }}>{eligibleExams.map((exam) => <option key={exam.id} value={exam.id}>{exam.title} · {examClassLabel(exam.className)}</option>)}</select></div></div>
         <div className="review-top-actions"><Link href={`/exams/${currentExam.id}`} className="btn btn-secondary btn-sm"><ExternalLink size={15} />جزئیات آزمون</Link><button className="btn btn-secondary btn-sm" onClick={() => printStudentReport(currentExam, currentSubmission)}><Printer size={15} />چاپ کارنامه</button><button className="btn btn-primary btn-sm" onClick={() => currentSubmission.status === "approved" ? reopen() : unresolvedCount ? setApprovalOpen(true) : approve()}>{currentSubmission.status === "approved" ? <><X size={15} />بازکردن مجدد</> : <><UserCheck size={15} />تأیید نمره</>}</button></div>
       </section>
 
@@ -250,9 +251,9 @@ export function ReviewWorkspace() {
 
           {panelTab === "scores" && <div className="grading-scores-panel">
             <div className={`identity-match-card ${identityNeedsReview ? "needs-attention" : ""}`}>
-              <div className="identity-match-heading"><span>{identityNeedsReview ? <AlertTriangle size={17} /> : <UserCheck size={17} />}</span><div><strong>{identityNeedsReview ? "انتساب هویت نیازمند تأیید است" : "هویت و ردیف کارنامه"}</strong><small>{currentSubmission.identityMessage || "هویت این برگه برای ثبت در کارنامه بررسی شده است."}</small></div><span className={`badge ${identityNeedsReview ? "badge-warning" : "badge-success"}`}>{identityNeedsReview ? "توقف انتساب" : "تطبیق‌شده"}</span></div>
+              <div className="identity-match-heading"><span>{identityNeedsReview ? <AlertTriangle size={17} /> : <UserCheck size={17} />}</span><div><strong>{identityNeedsReview ? schoolClass ? "انتساب هویت نیازمند تأیید است" : "هویت به فهرست کلاس وصل نیست" : "هویت و ردیف کارنامه"}</strong><small>{currentSubmission.identityMessage || "هویت این برگه برای ثبت در کارنامه بررسی شده است."}</small></div><span className={`badge ${identityNeedsReview ? "badge-warning" : "badge-success"}`}>{identityNeedsReview ? schoolClass ? "توقف انتساب" : "بدون فهرست" : "تطبیق‌شده"}</span></div>
               <div className="identity-detection-meta"><span>نام روی برگه: <strong>{currentResult.detectedStudentName || "خوانده نشد"}</strong></span><span>کد دانش‌آموزی: <strong>{currentResult.detectedStudentCode || "خوانده نشد"}</strong></span><span>کلاس: <strong>{currentResult.detectedClassName || currentSubmission.detectedClassName || "خوانده نشد"}</strong></span><span>مدرسه: <strong>{currentResult.detectedSchoolName || "در سربرگ خوانده نشد"}</strong></span><span>دبیر: <strong>{currentResult.detectedTeacherName || "در سربرگ خوانده نشد"}</strong></span><span>عنوان آزمون: <strong>{currentResult.detectedExamTitle || "در سربرگ خوانده نشد"}</strong></span><span>درس: <strong>{currentResult.detectedSubject || "در سربرگ خوانده نشد"}</strong></span><span>تاریخ سربرگ: <strong>{currentResult.detectedExamDate || "در سربرگ خوانده نشد"}</strong></span><span>اطمینان هویت: <strong>{faNumber((currentResult.identityConfidence ?? 0) * 100, 0)}٪</strong></span></div>
-              {schoolClass ? <div className="identity-assign-row"><select className="select" aria-label="انتساب به دانش‌آموز کلاس" value={currentSubmission.studentId || ""} onChange={(event) => assignIdentity(event.target.value)}><option value="">انتخاب دانش‌آموز از {schoolClass.name}…</option>{schoolClass.students.filter((student) => student.active).map((student) => <option key={student.id} value={student.id}>{student.name} · {student.code || "بدون کد"}</option>)}</select>{identityNeedsReview && currentSubmission.studentId && <button className="btn btn-secondary btn-sm" onClick={() => assignIdentity()}><Check size={14} /> تأیید انتساب فعلی</button>}</div> : <Link href="/classes" className="btn btn-secondary btn-sm">ساخت و اتصال فهرست کلاس <ChevronLeft size={14} /></Link>}
+              {schoolClass ? <div className="identity-assign-row"><select className="select" aria-label="انتساب به دانش‌آموز کلاس" value={currentSubmission.studentId || ""} onChange={(event) => assignIdentity(event.target.value)}><option value="">انتخاب دانش‌آموز از {schoolClass.name}…</option>{schoolClass.students.filter((student) => student.active).map((student) => <option key={student.id} value={student.id}>{student.name} · {student.code || "بدون کد"}</option>)}</select>{identityNeedsReview && currentSubmission.studentId && <button className="btn btn-secondary btn-sm" onClick={() => assignIdentity()}><Check size={14} /> تأیید انتساب فعلی</button>}</div> : <div className="notice notice-info"><Info size={15} /><div><p>کلاس اختیاری است؛ نام و کد خوانده‌شده حفظ می‌شوند، اما بدون فهرست به دانش‌آموزی نسبت داده نمی‌شوند. پس از بازبینی می‌توانید نتیجه را بدون ساخت کلاس هم تأیید کنید.</p><Link href="/classes" className="btn btn-secondary btn-sm">اختیاری: ساخت فهرست کلاس <ChevronLeft size={14} /></Link></div></div>}
             </div>
             {visibleReviewFlags.length > 0 && <div className="review-flags-box"><div className="review-flags-title"><TriangleAlert size={16} /><strong>{faNumber(visibleReviewFlags.length)} نکته برای توجه شما</strong></div>{visibleReviewFlags.slice(0, 4).map((flag) => <button key={flag.id} onClick={() => goToEvidence(flag)}><span className={`flag-severity ${flag.severity}`} /><span><strong>{FLAG_LABELS[flag.type]}</strong><small>{flag.message}</small></span><ChevronLeft size={14} /></button>)}</div>}
             <div className="review-score-guide"><UserCheck size={16} /><span>نمرهٔ هر سؤال را وارد کنید و «ثبت نمره» را بزنید؛ جمع کل و تاریخچهٔ تغییرات به‌روز می‌شود.</span></div>
@@ -261,13 +262,22 @@ export function ReviewWorkspace() {
               if (!questionResult) return null;
               const open = activeQuestionId === question.id;
               const scoreChanged = (scoreDrafts[question.id] ?? questionResult.score) !== questionResult.score;
+              const needsManualRubricReview = Boolean((question.promptUnavailable || question.answerKeyRequiresRubric)
+                && !["multiple_choice", "multiple_response", "true_false", "fill_blank"].includes(question.type)
+                && !question.rubric.length);
+              const sourceNote = question.answerKeyNeedsReview
+                ? question.answerKeyReviewNote || "پیش از قطعی‌کردن نمره، کلید را با فایل اصلی مقابله کنید."
+                : needsManualRubricReview
+                  ? "برای پاسخ تشریحی rubric صریح در کلید نیست؛ نمره‌گذاری خودکار انجام نمی‌شود و پاسخ برای تصمیم معلم می‌ماند."
+                  : question.promptUnavailable ? "صورت سؤال در فایل ارسالی نبود و بازسازی نشده است." : "";
               return <article id={`result-${question.id}`} className={`question-result-card ${open ? "open" : ""} ${questionResult.needsReview ? "flagged" : ""}`} key={question.id}>
                 <div className="question-result-summary">
-                  <button onClick={() => setActiveQuestionId(open ? "" : question.id)} aria-expanded={open}><span className="question-result-number">{faNumber(question.number)}</span><span><strong>{toReadablePlainText(question.prompt)}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · اعتماد {faNumber(questionResult.confidence * 100, 0)}٪</small></span><ChevronDown size={15} className={open ? "rotate-180" : ""} /></button>
+                  <button onClick={() => setActiveQuestionId(open ? "" : question.id)} aria-expanded={open}><span className="question-result-number">{faNumber(question.number)}</span><span><strong>{question.promptUnavailable ? "صورت سؤال در فایل ارسالی نیست" : toReadablePlainText(question.prompt)}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · اعتماد {faNumber(questionResult.confidence * 100, 0)}٪</small></span><ChevronDown size={15} className={open ? "rotate-180" : ""} /></button>
                   <div className={`question-score-input ${questionResult.teacherEdited ? "edited" : ""}`}><NumberInput aria-label={`نمرهٔ سؤال ${question.number}`} min={0} max={question.maxScore} step={0.25} value={scoreDrafts[question.id] ?? questionResult.score} onValueChange={(score) => setScoreDrafts((current) => ({ ...current, [question.id]: score }))} onBlur={() => commitScore(questionResult)} /><span>/ {faNumber(question.maxScore)}</span></div>
                 </div>
                 {questionResult.needsReview && <div className="question-flag-line"><Flag size={12} />نیازمند بازبینی{questionResult.teacherEdited && <span>· نمره توسط معلم اصلاح شده</span>}</div>}
                 {open && <div className="question-result-body">
+                  {sourceNote ? <div className={`question-context-note ${question.answerKeyNeedsReview ? "needs-review" : "informational"}`}>{question.answerKeyNeedsReview ? <AlertTriangle size={15} /> : <Info size={15} />}<div><strong>{question.answerKeyNeedsReview ? "نکتهٔ منبع برای بازبینی" : needsManualRubricReview ? "تصحیح دستی لازم است" : "صورت سؤال در فایل نبود"}</strong><p>{toReadablePlainText(sourceNote)}</p></div></div> : null}
                   <div className="transcript-box"><div><span>رونوشت پاسخ دانش‌آموز</span><ConfidenceBar value={questionResult.confidence} /></div><p>{toReadablePlainText(questionResult.transcript || "رونوشتی ثبت نشده است.")}</p></div>
                   {questionResult.evidence.excerpt && <button className="evidence-box" onClick={() => { setPreviewPage(questionResult.evidence.page ?? 1); setPreviewFileIndex(questionResult.evidence.fileIndex ?? undefined); }}><FileSearch size={16} /><span><strong>شاهد در برگه{questionResult.evidence.fileIndex ? ` · فایل ${faNumber(questionResult.evidence.fileIndex)}` : ""}{questionResult.evidence.page ? ` · صفحهٔ ${faNumber(questionResult.evidence.page)}` : ""}</strong><small>{toReadablePlainText(questionResult.evidence.excerpt)}</small></span><ExternalLink size={13} /></button>}
                   {questionResult.criteria.length > 0 && <div className="criterion-result-table"><div className="criterion-result-head"><span>نمرهٔ هر معیار / بخش</span><span>کسب‌شده از سهم معیار</span></div>{questionResult.criteria.map((criterion) => { const definition = question.rubric.find((item) => item.id === criterion.criterionId); return <div className="criterion-result-row" key={criterion.criterionId}><span><strong>{toReadablePlainText(definition?.label ?? "معیار")}</strong><small>{toReadablePlainText(criterion.note)}</small></span><b>{faNumber(criterion.score)} / {faNumber(criterion.maxScore)}</b></div>; })}</div>}
@@ -296,7 +306,7 @@ export function ReviewWorkspace() {
         </aside>
       </div>
 
-      {approvalOpen && <Modal title="تأیید نمره با هشدار باقی‌مانده" description={currentSubmission.studentName} onClose={() => setApprovalOpen(false)} footer={<><button className="btn btn-secondary" onClick={() => setApprovalOpen(false)}>بازگشت به بازبینی</button><button className="btn btn-primary" onClick={approve}><UserCheck size={16} />تأیید نهایی توسط من</button></>}><div className="notice notice-warning"><AlertTriangle size={20} /><div><strong>{faNumber(unresolvedCount)} مورد هنوز به‌صورت «بررسی‌شده» علامت نخورده است</strong><p>می‌توانید به برگه برگردید یا مسئولیت بررسی را بپذیرید و نمره را تأیید کنید. هشدارها در تاریخچه حذف نمی‌شوند.</p></div></div></Modal>}
+      {approvalOpen && <Modal title="تأیید نمره با هشدار باقی‌مانده" description={currentSubmission.studentName || "هویت ثبت‌نشده"} onClose={() => setApprovalOpen(false)} footer={<><button className="btn btn-secondary" onClick={() => setApprovalOpen(false)}>بازگشت به بازبینی</button><button className="btn btn-primary" onClick={approve}><UserCheck size={16} />تأیید نهایی توسط من</button></>}><div className="notice notice-warning"><AlertTriangle size={20} /><div><strong>{faNumber(unresolvedCount)} مورد هنوز به‌صورت «بررسی‌شده» علامت نخورده است</strong><p>می‌توانید به برگه برگردید یا مسئولیت بررسی را بپذیرید و نمره را تأیید کنید. هشدارها در تاریخچه حذف نمی‌شوند.</p></div></div></Modal>}
     </div>
   );
 }

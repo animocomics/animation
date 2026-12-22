@@ -13,6 +13,7 @@ import {
   Download,
   FileQuestion,
   FileUp,
+  Info,
   ListChecks,
   LockKeyhole,
   Settings2,
@@ -24,7 +25,7 @@ import { useApp } from "../lib/app-context";
 import { exportExamCsv } from "../lib/export";
 import { QUESTION_TYPE_LABELS } from "../lib/types";
 import { toReadablePlainText } from "../lib/plain-text-math";
-import { faDate, faNumber, getInitials, rubricScore, totalExamScore } from "../lib/utils";
+import { examClassLabel, faDate, faNumber, getInitials, rubricScore, totalExamScore } from "../lib/utils";
 import { ConfidenceBar, ExamStatusBadge, SubmissionStatusBadge } from "./ui/primitives";
 
 export function ExamDetail({ examId }: { examId: string }) {
@@ -45,7 +46,7 @@ export function ExamDetail({ examId }: { examId: string }) {
       <section className="card exam-detail-hero">
         <div className="exam-detail-main">
           <div className="exam-detail-icon"><FileQuestion size={26} /></div>
-          <div><div className="exam-detail-title"><h2>{exam.title}</h2><ExamStatusBadge status={exam.status} />{exam.isDemo && <span className="badge demo-badge">نمونه</span>}</div><p>{exam.subject} · {exam.className}{exam.code && <span dir="ltr"> · {exam.code}</span>}</p><div className="exam-detail-meta"><span><CalendarDays size={14} />{faDate(exam.date)}</span><span><Clock3 size={14} />{faNumber(exam.duration)} دقیقه</span><span><ListChecks size={14} />{faNumber(exam.questions.length)} سؤال</span></div></div>
+          <div><div className="exam-detail-title"><h2>{exam.title}</h2><ExamStatusBadge status={exam.status} />{exam.isDemo && <span className="badge demo-badge">نمونه</span>}</div><p>{exam.subject} · {examClassLabel(exam.className)}{exam.code && <span dir="ltr"> · {exam.code}</span>}</p><div className="exam-detail-meta"><span><CalendarDays size={14} />{faDate(exam.date)}</span><span><Clock3 size={14} />{faNumber(exam.duration)} دقیقه</span><span><ListChecks size={14} />{faNumber(exam.questions.length)} سؤال</span></div></div>
         </div>
         <div className="exam-detail-actions">
           {exam.submissions.length > 0 && <button className="btn btn-secondary" onClick={() => { exportExamCsv(exam); notify({ title: "فایل CSV ساخته شد", variant: "success" }); }}><Download size={17} /> خروجی CSV</button>}
@@ -72,7 +73,7 @@ export function ExamDetail({ examId }: { examId: string }) {
             <div className="table-wrap"><table className="data-table"><thead><tr><th>دانش‌آموز</th><th>فایل</th><th>نمره</th><th>درصد</th><th>اعتماد مدل</th><th>هشدار</th><th>وضعیت</th><th /></tr></thead><tbody>
               {exam.submissions.map((submission) => (
                 <tr key={submission.id}>
-                  <td><div className="student-cell"><span className="student-avatar">{getInitials(submission.studentName)}</span><span><strong>{submission.studentName}</strong><small>{submission.studentCode || "بدون کد"}</small></span></div></td>
+                  <td><div className="student-cell"><span className="student-avatar">{getInitials(submission.studentName)}</span><span><strong>{submission.studentName || "نام ثبت نشده"}</strong><small>{submission.studentCode || "بدون کد"}</small></span></div></td>
                   <td><span className="text-muted">{submission.files.length ? `${faNumber(submission.files.length)} فایل` : exam.isDemo ? "نمونه" : "مفقود"}</span></td>
                   <td><span className="score-number">{submission.result ? faNumber(submission.result.totalScore) : "—"} <span className="score-total">/ {faNumber(totalExamScore(exam))}</span></span></td>
                   <td>{submission.result ? `${faNumber(submission.result.percentage)}٪` : "—"}</td>
@@ -89,20 +90,29 @@ export function ExamDetail({ examId }: { examId: string }) {
 
       {tab === "questions" && (
         <section className="questions-detail-list">
-          <div className="questions-detail-intro"><div><h3>سؤال‌ها و معیارهای نمره‌دهی</h3><p>اگر برای سؤالی معیار تفصیلی ثبت شده باشد، مدل شاهد و نمرهٔ هر معیار را جداگانه برمی‌گرداند؛ ثبت معیار تفصیلی الزامی نیست.</p></div><Link href={`/grading?exam=${exam.id}&step=2`} className="btn btn-secondary btn-sm">ویرایش در چیدمان آزمون</Link></div>
-          {exam.questionsNeedReview ? <div className="notice notice-warning"><CircleAlert size={18} /><div><strong>پیش‌نویس سؤال و کلید تأیید نشده است</strong><p>پیش از تصحیح، آن را در گام ۲ با برگهٔ اصلی مقایسه و تأیید کنید.</p></div></div> : null}
+          <div className="questions-detail-intro"><div><h3>سؤال‌ها و معیارهای نمره‌دهی</h3><p>در سؤال‌های عادی، ثبت معیار تفصیلی اختیاری است. اما اگر فقط کلید موجود باشد و سؤال تشریحی معیار صریح نداشته باشد، نمره حدس زده نمی‌شود و برای بررسی معلم می‌ماند.</p></div><Link href={`/grading?exam=${exam.id}&step=2`} className="btn btn-secondary btn-sm">ویرایش در چیدمان آزمون</Link></div>
+          {exam.questionsNeedReview ? <div className="question-review-inline"><Info size={15} /><span>پیش‌نویس هنوز تأیید نشده؛ برای ادامه آن را در گام ۲ مرور کنید.</span></div> : null}
           {exam.questions.map((question) => {
             const open = openQuestion === question.id;
+            const needsManualRubricReview = Boolean((question.promptUnavailable || question.answerKeyRequiresRubric)
+              && !["multiple_choice", "multiple_response", "true_false", "fill_blank"].includes(question.type)
+              && !question.rubric.length);
+            const sourceNote = question.answerKeyNeedsReview
+              ? question.answerKeyReviewNote || "پیش از نمره‌گذاری، کلید را با فایل اصلی مقابله کنید."
+              : needsManualRubricReview
+                ? "برای پاسخ تشریحی rubric صریح در کلید نیست؛ نمره‌گذاری خودکار انجام نمی‌شود و پاسخ برای تصمیم معلم می‌ماند."
+                : question.promptUnavailable ? "صورت سؤال در فایل ارسالی نبود و بازسازی نشده است." : "";
             return <article className={`card question-detail-item ${open ? "open" : ""}`} key={question.id}>
               <button className="question-detail-summary" onClick={() => setOpenQuestion(open ? null : question.id)} aria-expanded={open}>
                 <span className="question-detail-number">{faNumber(question.number)}</span>
-                <span><strong>{toReadablePlainText(question.prompt)}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.rubric.length)} معیار</small></span>
+                <span><strong>{question.promptUnavailable ? "صورت سؤال در فایل ارسالی نیست" : toReadablePlainText(question.prompt)}</strong><small>{QUESTION_TYPE_LABELS[question.type]} · {faNumber(question.rubric.length)} معیار</small></span>
                 <span className="question-max-score">{question.maxScore > 0 ? faNumber(question.maxScore) : "—"} <small>{question.maxScore > 0 ? "نمره" : "نمره تعیین نشده"}</small></span>
                 <ChevronDown size={18} className={open ? "rotate-180" : ""} />
               </button>
               {open && <div className="question-detail-body">
+                {sourceNote ? <div className={`question-context-note ${question.answerKeyNeedsReview ? "needs-review" : "informational"}`}>{question.answerKeyNeedsReview ? <CircleAlert size={15} /> : <Info size={15} />}<div><strong>{question.answerKeyNeedsReview ? "یک نکته برای بررسی" : needsManualRubricReview ? "تصحیح دستی لازم است" : "صورت سؤال در فایل نبود"}</strong><p>{toReadablePlainText(sourceNote)}</p></div></div> : null}
                 <div className="answer-key-box"><span>پاسخ مرجع</span><p>{toReadablePlainText(question.answer) || "پاسخ مرجع ثبت نشده است."}</p>{question.acceptedAnswers.length > 0 && <small>پاسخ‌های مجاز دیگر: {toReadablePlainText(question.acceptedAnswers.join(" · "))}</small>}</div>
-                {question.rubric.length > 0 ? <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={question.maxScore > 0 && rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>{question.maxScore > 0 ? `جمع معیارها: ${faNumber(rubricScore(question))} از ${faNumber(question.maxScore)}` : `جمع معیارها: ${faNumber(rubricScore(question))} · نمرهٔ کل سؤال تعیین نشده`}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{toReadablePlainText(criterion.label)}</strong><small>{toReadablePlainText(criterion.description)}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div> : <p className="form-hint">برای این سؤال معیار تفصیلی ثبت نشده است؛ بارم تفصیلی الزامی نیست.</p>}
+                {question.rubric.length > 0 ? <div className="rubric-detail"><div className="rubric-detail-head"><strong>بارم تفصیلی</strong><span className={question.maxScore > 0 && rubricScore(question) !== question.maxScore ? "text-warning" : "text-brand"}>{question.maxScore > 0 ? `جمع معیارها: ${faNumber(rubricScore(question))} از ${faNumber(question.maxScore)}` : `جمع معیارها: ${faNumber(rubricScore(question))} · نمرهٔ کل سؤال تعیین نشده`}</span></div>{question.rubric.map((criterion) => <div className="rubric-detail-row" key={criterion.id}><span><strong>{toReadablePlainText(criterion.label)}</strong><small>{toReadablePlainText(criterion.description)}</small></span><b>{faNumber(criterion.points)} نمره</b></div>)}</div> : needsManualRubricReview ? null : <p className="form-hint">برای این سؤال معیار تفصیلی ثبت نشده است؛ بارم تفصیلی الزامی نیست.</p>}
                 <div className="question-rule-tags">{question.partialCredit && <span className="badge badge-info">نمرهٔ جزئی فعال</span>}{question.errorCarriedForward && <span className="badge badge-violet">لحاظ خطای انتقالی</span>}</div>
               </div>}
             </article>;

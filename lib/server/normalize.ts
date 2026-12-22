@@ -178,11 +178,34 @@ export function normalizeGradingResult(
     const hasIllegibleContent = /ناخوانا|unreadable|illegible/i.test(`${raw.transcript} ${raw.extractedAnswer}`);
     const rubricDefinitionTotal = round(question.rubric.reduce((sum, criterion) => sum + criterion.points, 0), 2);
     const rubricDefinitionMismatch = question.rubric.length > 0 && Math.abs(rubricDefinitionTotal - question.maxScore) > 0.001;
-    const explicitUncertainty = raw.needsReview || deterministic.ambiguous || hasIllegibleContent || !raw.transcript.trim();
+    const objectiveQuestion = ["multiple_choice", "multiple_response", "true_false", "fill_blank"].includes(question.type);
+    const missingKeyOnlyRubric = (Boolean(question.promptUnavailable) || Boolean(question.answerKeyRequiresRubric))
+      && !objectiveQuestion
+      && question.rubric.length === 0;
+    const answerKeyNeedsReview = Boolean(question.answerKeyNeedsReview) || missingKeyOnlyRubric;
+    const explicitUncertainty = raw.needsReview || deterministic.ambiguous || hasIllegibleContent || !raw.transcript.trim() || answerKeyNeedsReview;
     const suppressModelScore = explicitUncertainty || rubricDefinitionMismatch;
-    // An uncertain model score or an internally inconsistent rubric is not evidence. Keep it at zero until the teacher reviews it.
+    // An uncertain model score, incomplete key, or internally inconsistent rubric is not evidence. Keep it at zero until the teacher reviews it.
     let score = suppressModelScore ? 0 : deterministic.score ?? raw.score;
-    if (explicitUncertainty) rationale = `${rationale} به‌دلیل ابهام یا نقص در خواندن، نمرهٔ خودکار صفر و نیازمند بررسی معلم است.`.trim();
+    if (explicitUncertainty) rationale = `${rationale} به‌دلیل ابهام، نقص در خواندن یا ناکافی بودن مدرک کلید، نمرهٔ خودکار صفر و نیازمند بررسی معلم است.`.trim();
+    if (answerKeyNeedsReview) {
+      const reason = question.answerKeyReviewNote?.trim()
+        || (missingKeyOnlyRubric
+          ? question.answerKeyRequiresRubric
+            ? "کلید پاسخ تشریحی معیار نمره‌دهی صریح ندارد؛ افزودن متن صورت سؤال به‌تنهایی برای حدس‌زدن بارم کافی نیست."
+            : "صورت سؤال جداگانه موجود نیست و کلید معیار صریح برای پاسخ تشریحی ندارد."
+          : "خوانش کلید کامل یا بی‌ابهام نیست.");
+      const flagType = missingKeyOnlyRubric ? "rubric_mismatch" : "ambiguous";
+      localFlags.add(flagType);
+      rationale = `${rationale} علت ارجاع: ${reason}`.trim();
+      addFlag({
+        type: flagType,
+        severity: "warning",
+        message: `سؤال ${question.number}: ${reason} نمره‌گذاری خودکار قطعی نشد و بررسی معلم لازم است.`,
+        questionId: question.id,
+        page: raw.evidence.page ?? undefined,
+      });
+    }
     if (rubricDefinitionMismatch) {
       localFlags.add("rubric_mismatch");
       rationale = `${rationale} جمع تعریف ریزبارم (${rubricDefinitionTotal}) با نمرهٔ کل سؤال (${question.maxScore}) برابر نیست؛ نمرهٔ خودکار صادر نشد.`.trim();
