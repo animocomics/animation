@@ -399,9 +399,10 @@ jobs:
       # A link anyone can use, with the numbers this build actually produced — the size, the sha256,
       # the package name and the certificate fingerprint — so the person downloading it can check the
       # file instead of trusting the sentence.
-      # A push marked [artifact-only] still keeps the verified artifact but does not publish it publicly.
+      # A push marked [artifact-only] keeps only the verified artifact. Use the APK-specific marker
+      # when an Android fix should not also republish the Windows executable.
       - name: Publish it as a release download
-        if: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-platform-release]')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        if: ${{ (github.event_name == 'push' && (contains(github.event.head_commit.message, '[publish-platform-release]') || contains(github.event.head_commit.message, '[publish-android-release]'))) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

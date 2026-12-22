@@ -153,6 +153,7 @@ function main() {
   }
   const aapt2 = sdkTool("aapt2");
   const apksigner = sdkTool("apksigner") || path.join(path.dirname(aapt2 || ""), "apksigner");
+  const zipalign = sdkTool("zipalign");
 
   if (argv.includes("--print-badging")) {
     if (!aapt2) {
@@ -184,6 +185,25 @@ function main() {
   const pass = (name, detail) => checks.push({ name, ok: true, detail });
 
   const size = fs.statSync(apk).size;
+
+  /* The installer parses every ZIP entry, not only the manifest and the server payload. */
+  try {
+    run("unzip", ["-tq", apk]);
+    pass("the APK archive is intact", "every entry passed ZIP CRC validation");
+  } catch (error) {
+    fail("the APK archive is intact", String(error.stderr || error.message).trim().slice(0, 300));
+  }
+
+  if (!zipalign) {
+    fail("the APK is aligned for installation", "zipalign is not available in the Android SDK build-tools");
+  } else {
+    try {
+      run(zipalign, ["-c", "4", apk]);
+      pass("the APK is aligned for installation", "all entries meet four-byte alignment");
+    } catch (error) {
+      fail("the APK is aligned for installation", String(error.stderr || error.message).trim().slice(0, 300));
+    }
+  }
 
   /* The boot screen is local; the actual product is a separate full server payload in the APK. */
   const entries = listEntries(apk);
@@ -309,16 +329,19 @@ function main() {
     console.log(`::error title=aapt2 dump badging::${lines.join(" | ").slice(0, 900)}`);
   }
 
-  /* The signature. An unsigned release APK does not install. */
+  /* API 26+ accepts v2 signatures; checking the scheme avoids a release that only parses on CI. */
   if (!fs.existsSync(apksigner)) {
-    fail("the APK is signed", "apksigner is not available in the SDK build-tools, so the signature was not checked");
+    fail("the APK has an Android-compatible signature", "apksigner is not available in the SDK build-tools, so the signature was not checked");
   } else {
     try {
       const verify = run(apksigner, ["verify", "--verbose", apk]);
-      const scheme = /v2 scheme.*true/.test(verify) ? "v2" : /v1 scheme.*true/.test(verify) ? "v1" : "unknown";
-      pass("the APK is signed", `verified, signature scheme ${scheme}`);
+      if (/v2 scheme.*true/.test(verify)) {
+        pass("the APK has an Android-compatible signature", "apksigner verified the v2 signature (minimum supported Android API 26)");
+      } else {
+        fail("the APK has an Android-compatible signature", "apksigner did not report a verified v2 signature required for the supported Android versions");
+      }
     } catch (error) {
-      fail("the APK is signed", String(error.stderr || error.message).trim().slice(0, 300));
+      fail("the APK has an Android-compatible signature", String(error.stderr || error.message).trim().slice(0, 300));
     }
   }
 
