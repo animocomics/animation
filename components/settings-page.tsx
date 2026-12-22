@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Check, ChevronLeft, Database, HardDrive, Info, KeyRound, LockKeyhole, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, TriangleAlert } from "lucide-react";
+import { Check, Database, HardDrive, Info, LockKeyhole, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { clearStoredFiles } from "../lib/file-store";
 import type { WorkspaceSettings } from "../lib/types";
@@ -10,7 +10,7 @@ import { faNumber } from "../lib/utils";
 import { Modal } from "./ui/primitives";
 
 export function SettingsPage() {
-  const { settings, saveSettings, exams, classes, user, providerStatus, resetDemo, clearWorkspace, notify } = useApp();
+  const { settings, saveSettings, exams, classes, user, resetDemo, clearWorkspace, notify } = useApp();
   const [policy, setPolicy] = useState<WorkspaceSettings>(settings);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearConfirmation, setClearConfirmation] = useState("");
@@ -30,7 +30,7 @@ export function SettingsPage() {
   };
 
   return <div className="settings-page">
-    <section className="page-heading-row"><div><h2>فضای کاری و سیاست‌های تصحیح</h2><p>قواعد پیش‌فرض آزمون‌های شما؛ اتصال API فقط در مدیریت سامانه است.</p></div><span className="badge badge-success"><ShieldCheck size={13} />حساب {user.displayName}</span></section>
+    <section className="page-heading-row"><div><h2>فضای کاری و سیاست‌های تصحیح</h2><p>قواعد پیش‌فرض آزمون‌های جدید و مدیریت فضای کاری شما.</p></div><span className="badge badge-success"><ShieldCheck size={13} />حساب {user.displayName}</span></section>
     <div className="settings-layout">
       <div className="settings-main-column">
         <section className="card settings-card">
@@ -41,14 +41,13 @@ export function SettingsPage() {
             <div className="settings-save-row"><span><Info size={14} />تغییر این مقادیر، نتایج قبلی را دوباره تصحیح نمی‌کند.</span><button className="btn btn-primary" onClick={savePolicy}><Save size={16} />ذخیرهٔ سیاست‌ها</button></div>
           </div>
         </section>
-        <section className="card settings-card"><div className="settings-card-heading"><span className="settings-heading-icon"><KeyRound size={21} /></span><div><h3>سرویس هوش مصنوعی</h3><p>دسترسی به پیکربندی و کلید فقط برای مدیر سامانه است.</p></div></div><div className="settings-card-body"><div className={`server-provider-status ${providerStatus.configured ? "connected" : "disconnected"}`}><span>{providerStatus.configured ? <Check size={21} /> : <TriangleAlert size={21} />}</span><div><strong>{providerStatus.configured ? "سرویس تصحیح متصل است" : "سرویس تصحیح غیرفعال است"}</strong><p>{providerStatus.configured ? `${providerStatus.providerLabel} · ${providerStatus.model}` : "تا پیکربندی مدیر، امکان اجرای تصحیح واقعی وجود ندارد."}</p></div></div>{user.role === "admin" && <Link href="/admin" className="btn btn-secondary"><KeyRound size={15} /> ورود به پیکربندی مدیر <ChevronLeft size={14} /></Link>}</div></section>
       </div>
       <aside className="settings-side-column">
-        <section className="card settings-card security-card"><div className="settings-card-body"><span className="security-illustration"><LockKeyhole size={25} /></span><h3>حریم خصوصی چندکاربره</h3><p>دادهٔ هر حساب از دیگر معلم‌ها جدا است و همهٔ مسیرهای API احراز هویت می‌شوند.</p><ul><li><HardDrive size={15} /><span><strong>آزمون، کلاس و نتایج</strong>در پایگاه‌دادهٔ سرور و فضای اختصاصی کاربر</span></li><li><Database size={15} /><span><strong>عکس و PDF برگه‌ها</strong>در فهرست محافظت‌شدهٔ همان حساب</span></li><li><ShieldCheck size={15} /><span><strong>API Key</strong>رمزنگاری‌شده روی سرور؛ غیرقابل دسترس برای معلم</span></li></ul><div className="notice notice-warning"><TriangleAlert size={16} /><span>ارسال به Provider مشمول سیاست نگهداری و پردازش دادهٔ همان سرویس است.</span></div></div></section>
+        <section className="card settings-card security-card"><div className="settings-card-body"><span className="security-illustration"><LockKeyhole size={25} /></span><h3>حریم خصوصی چندکاربره</h3><p>دادهٔ هر حساب از دیگر معلم‌ها جدا است و همهٔ مسیرهای API احراز هویت می‌شوند.</p><ul><li><HardDrive size={15} /><span><strong>آزمون، کلاس و نتایج</strong>در پایگاه‌دادهٔ سرور و فضای اختصاصی کاربر</span></li><li><Database size={15} /><span><strong>عکس و PDF برگه‌ها</strong>در فهرست محافظت‌شدهٔ همان حساب</span></li></ul></div></section>
         <section className="card settings-card data-management-card"><div className="settings-card-heading"><span className="settings-heading-icon violet"><Database size={20} /></span><div><h3>مدیریت داده‌ها</h3><p>{faNumber(exams.length)} آزمون و {faNumber(classes.length)} کلاس در حساب شما</p></div></div><div className="settings-card-body"><button className="btn btn-secondary full-width" onClick={async () => { if (!window.confirm("همهٔ داده‌های فعلی با نمونه‌های آموزشی جایگزین و فایل‌های حساب حذف شوند؟")) return; await clearStoredFiles(); resetDemo(); }}><RotateCcw size={15} />بازیابی داده‌های نمایشی</button><button className="btn btn-danger-soft full-width" onClick={() => setClearOpen(true)}><Trash2 size={15} />پاک‌کردن کامل فضای کاری</button></div></section>
         <section className="card local-version-card"><Sparkles size={19} /><div><strong>نمره · نسخهٔ ۲.۰</strong><span>چندکاربره، کلاس‌بندی و کارنامهٔ تجمیعی</span></div></section>
       </aside>
     </div>
-    {clearOpen && <Modal title="پاک‌کردن کامل فضای کاری" description="آزمون‌ها، کلاس‌ها، نتایج و فایل‌های این حساب حذف می‌شوند." onClose={() => { setClearOpen(false); setClearConfirmation(""); }} footer={<><button className="btn btn-secondary" onClick={() => setClearOpen(false)}>انصراف</button><button className="btn btn-danger-soft" disabled={clearConfirmation !== "حذف" || clearing} onClick={clearAll}>{clearing ? <span className="spinner" /> : <Trash2 size={15} />}{clearing ? "در حال حذف…" : "حذف دائم داده‌ها"}</button></>}><div className="notice notice-danger"><TriangleAlert size={20} /><div><strong>این عمل قابل بازگشت نیست</strong><p>پیش از ادامه، از کارنامه‌ها خروجی CSV بگیرید. کلید سراسری API و حساب شما حذف نمی‌شود.</p></div></div><div className="form-field delete-confirm-field"><label htmlFor="clear-confirm">برای تأیید، کلمهٔ «حذف» را بنویسید</label><input id="clear-confirm" className="input" value={clearConfirmation} onChange={(event) => setClearConfirmation(event.target.value)} placeholder="حذف" autoFocus /></div></Modal>}
+    {clearOpen && <Modal title="پاک‌کردن کامل فضای کاری" description="آزمون‌ها، کلاس‌ها، نتایج و فایل‌های این حساب حذف می‌شوند." onClose={() => { setClearOpen(false); setClearConfirmation(""); }} footer={<><button className="btn btn-secondary" onClick={() => setClearOpen(false)}>انصراف</button><button className="btn btn-danger-soft" disabled={clearConfirmation !== "حذف" || clearing} onClick={clearAll}>{clearing ? <span className="spinner" /> : <Trash2 size={15} />}{clearing ? "در حال حذف…" : "حذف دائم داده‌ها"}</button></>}><div className="notice notice-danger"><TriangleAlert size={20} /><div><strong>این عمل قابل بازگشت نیست</strong><p>پیش از ادامه، از کارنامه‌ها خروجی CSV بگیرید. دسترسی‌های سامانه و حساب شما حذف نمی‌شود.</p></div></div><div className="form-field delete-confirm-field"><label htmlFor="clear-confirm">برای تأیید، کلمهٔ «حذف» را بنویسید</label><input id="clear-confirm" className="input" value={clearConfirmation} onChange={(event) => setClearConfirmation(event.target.value)} placeholder="حذف" autoFocus /></div></Modal>}
   </div>;
 }

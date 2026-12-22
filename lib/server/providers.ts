@@ -74,7 +74,7 @@ function responsesSampling(input: ProviderCallInput): { temperature?: number } {
 
 interface ProviderCallResult<T = ModelResult | QuestionImportResult | AnswerKeyImportResult | RubricImportResult | VisionTestResult | AdminChatResult> {
   result: T;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: { inputTokens: number; outputTokens: number; reasoningTokens?: number };
   /**
    * Set when the model ran out of output budget mid-answer and the JSON was salvaged question by
    * question. The unanswered ones are simply absent, which the caller must treat as "not graded",
@@ -309,6 +309,27 @@ function schemaForTask(task?: ProviderTask) {
   if (task === "answer-key-import") return answerKeyImportJsonSchema;
   if (task === "rubric-import") return rubricImportJsonSchema;
   return gradingJsonSchema;
+}
+
+/**
+ * Grading instructions already explain the meaning of each field. Keep the schema's required
+ * keys, types, bounds, and enums in the billable prompt, but omit repeated prose descriptions.
+ * The descriptions in `gradingJsonSchema` duplicate the grading system prompt nearly word for
+ * word, so sending both made every page/question batch pay for the same directions twice.
+ */
+function stripSchemaDescriptions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripSchemaDescriptions);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== "description")
+      .map(([key, item]) => [key, stripSchemaDescriptions(item)]),
+  );
+}
+
+function promptSchemaForTask(task?: ProviderTask): unknown {
+  const schema = schemaForTask(task);
+  return task === undefined || task === "grading" ? stripSchemaDescriptions(schema) : schema;
 }
 
 function outputNameForTask(task?: ProviderTask): string {
@@ -1170,7 +1191,7 @@ function systemInstructionsWithSchema(input: ProviderCallInput, options: { nativ
   if (options.nativeSchema) {
     return `${instructions}\n- فقط JSON معتبر و منطبق با ساختار پاسخِ اعمال‌شده توسط API برگردان؛ متن اضافه ننویس.`;
   }
-  const schema = schemaForTask(input.task);
+  const schema = promptSchemaForTask(input.task);
   return `${instructions}\n- ساختار خروجی باید از این JSON Schema پیروی کند:\n${JSON.stringify(schema)}`;
 }
 
@@ -1834,7 +1855,12 @@ async function callKayaModel(
       502,
     );
   }
-  const usage = payload.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+  const usage = payload.usage as {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    completion_tokens_details?: { reasoning_tokens?: number };
+  } | undefined;
+  const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
   const result = parseProviderResult(input, outputText, { finishReason: choices?.[0]?.finish_reason });
   // A substitution must never be invisible. Grading can mark the model in its summary;
   // import results have warnings instead, so record the same system note there.
@@ -1850,7 +1876,11 @@ async function callKayaModel(
   }
   return {
     result,
-    usage: { inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0 },
+    usage: {
+      inputTokens: usage?.prompt_tokens ?? 0,
+      outputTokens: usage?.completion_tokens ?? 0,
+      ...(Number.isSafeInteger(reasoningTokens) && (reasoningTokens as number) >= 0 ? { reasoningTokens: reasoningTokens as number } : {}),
+    },
   };
 }
 
@@ -2097,26 +2127,18 @@ export function buildGradingPrompt(
   const wanted = only && only.length ? new Set(only) : null;
   const settled = settledQuestions && settledQuestions.length ? new Set(settledQuestions) : null;
   const examForPrompt = {
-    ...request.exam,
+    title: request.exam.title,
+    subject: request.exam.subject,
+    passScore: request.exam.passScore,
+    settings: { instructions: request.exam.settings.instructions },
     questions: request.exam.questions
       .filter((question) => !wanted || wanted.has(question.id))
-      .filter((question) => !settled || !settled.has(question.id))
-      .map((question) => ({
-        ...question,
-        // Student identity is never part of the scoring rationale.
-      })),
+      .filter((question) => !settled || !settled.has(question.id)),
   };
   const continuing = Boolean(previousResult) && mode === "continue";
-  const rubricChecklist = examForPrompt.questions
-    .filter((question) => question.rubric.length > 0)
-    .map((question) => ({
-      questionId: question.id,
-      questionNumber: question.number,
-      maxScore: question.maxScore,
-      criteria: question.rubric.map(({ id, label, points }) => ({ criterionId: id, label, maxScore: points })),
-    }));
-  const rubricReminder = rubricChecklist.length
-    ? `\n\nریزبارم اجباری، بدون حذف معیار:\n${JSON.stringify(rubricChecklist)}\nبرای هر criterionId بالا دقیقاً یک نتیجهٔ criteria بده؛ معیارهای صفرنمره را هم حذف نکن. score هر سؤال را از جمع score معیارها بگیر.`
+  const hasRubric = examForPrompt.questions.some((question) => question.rubric.length > 0);
+  const rubricReminder = hasRubric
+    ? "\n\nریزبارم: criterionIdهای rubric هر سؤال را دقیقاً یک‌بار در criteria برگردان؛ معیار صفرنمره را حذف نکن و score سؤال را از جمع معیارها بگیر."
     : "";
   return `${previousResult && !continuing ? "بازبینی دوم:\nپیش‌نویس اول فقط یک پیشنهاد است. ابتدا پاسخ را دوباره از تصویر پیوست بخوان و بعد با پیش‌نویس مقایسه کن؛ آن را بی‌دلیل کپی یا تأیید نکن. اختلاف حل‌نشده و هشدار واقعی را حفظ کن.\n" : previousResult ? "ادامهٔ تصحیح:\nاین برگه در چند مرحله خوانده می‌شود چون مدل انتخاب‌شده نمی‌تواند همهٔ سؤال‌ها را در یک پاسخ جا بدهد.\n" : "تصحیح اولیه:\n"}
 سربرگ را جدا از پاسخ‌ها بخوان: اگر صفحهٔ نخست در پیوست‌های همین تماس است، نام دانش‌آموز و همهٔ مشخصه‌های قابل‌مشاهدهٔ آن (کد، کلاس، مدرسه، دبیر، آزمون، درس و تاریخ) را دقیق ثبت کن. اگر این تماس صفحهٔ سربرگ را ندارد یا نوشته ناخواناست، فیلد مربوط را خالی بگذار؛ از اطلاعات قبلی یا نام فایل چیزی حدس نزن.

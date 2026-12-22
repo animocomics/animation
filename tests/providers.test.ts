@@ -20,7 +20,7 @@ async function mockFetch(handler: (url: string, init: RequestInit) => Promise<Re
   try { await run(); } finally { globalThis.fetch = original; }
 }
 
-test("grading prompt explicitly lists every rubric criterion and its score ceiling", () => {
+test("grading prompt sends the rubric once instead of duplicating a second criterion checklist", () => {
   const prompt = buildGradingPrompt({
     examId: "exam_rubric",
     exam: {
@@ -48,10 +48,12 @@ test("grading prompt explicitly lists every rubric criterion and its score ceili
     student: { name: "", code: "" },
     files: [{ name: "sheet.png", type: "image/png", data: "aGVsbG8=" }],
   });
-  assert.match(prompt, /ریزبارم اجباری، بدون حذف معیار/);
-  assert.match(prompt, /"criterionId":"formula","label":"فرمول","maxScore":0.5/);
-  assert.match(prompt, /"criterionId":"calculation","label":"محاسبه","maxScore":1/);
-  assert.match(prompt, /score هر سؤال را از جمع score معیارها بگیر/);
+  assert.match(prompt, /ریزبارم: criterionIdهای rubric هر سؤال را دقیقاً یک‌بار در criteria برگردان/);
+  assert.match(prompt, /"rubric":\[\{"id":"formula","label":"فرمول","description":"رابطهٔ درست","points":0.5\}/);
+  assert.equal((prompt.match(/"id":"formula"/g) || []).length, 1, "the criterion details appear once, in the actual rubric");
+  assert.doesNotMatch(prompt, /"criterionId":"formula"/, "no second JSON checklist repeats the criterion");
+  assert.match(prompt, /score سؤال را از جمع معیارها بگیر/);
+  assert.doesNotMatch(prompt, /gradingMode|reviewThreshold|requireApproval/, "workflow-only settings are not sent with the grading data");
 });
 
 test("OpenAI adapter sends multimodal Responses input, strict schema and parses usage", async () => {
@@ -93,6 +95,10 @@ test("planner, OpenRouter request and parameter fallback share the global-capped
       assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
       const body = JSON.parse(String(init.body));
       assert.equal(body.max_tokens, 4096, "a per-call setting above the global cap cannot raise the planner or outgoing request");
+      assert.match(body.messages[0].content, /JSON Schema/);
+      assert.match(body.messages[0].content, /\"detectedStudentName\"/);
+      assert.match(body.messages[0].content, /\"questionId\"/);
+      assert.doesNotMatch(body.messages[0].content, /\"description\":/, "the grading prose is not repeated inside the schema text");
       if (requests === 1) {
         assert.equal(body.temperature, 0.1);
         assert.ok(body.response_format);
@@ -117,6 +123,31 @@ test("planner, OpenRouter request and parameter fallback share the global-capped
     if (saved.global === undefined) delete process.env.NOMREH_MAX_OUTPUT_TOKENS; else process.env.NOMREH_MAX_OUTPUT_TOKENS = saved.global;
     if (saved.perCall === undefined) delete process.env.NOMREH_CALL_OUTPUT_TOKENS; else process.env.NOMREH_CALL_OUTPUT_TOKENS = saved.perCall;
   }
+});
+
+test("OpenRouter usage keeps the reasoning-token component when the gateway reports it", async () => {
+  await mockFetch((url, init) => {
+    assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.model, "qwen/qwen4-35b-a3b");
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify(modelResult) }, finish_reason: "stop" }],
+      usage: {
+        prompt_tokens: 1200,
+        completion_tokens: 5400,
+        completion_tokens_details: { reasoning_tokens: 4700 },
+      },
+    });
+  }, async () => {
+    const response = await callProvider({
+      provider: "openrouter",
+      model: "qwen/qwen4-35b-a3b",
+      apiKey: "secret-openrouter",
+      prompt: "prompt",
+      files: files.slice(0, 1),
+    });
+    assert.deepEqual(response.usage, { inputTokens: 1200, outputTokens: 5400, reasoningTokens: 4700 });
+  });
 });
 
 test("question import uses a separate strict schema and no-guessing instructions", async () => {

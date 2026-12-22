@@ -244,6 +244,21 @@ test("grading raster pages keep their original upload index and page in an expli
   assert.match(manifest, /پیوست 3، فایل مبدأ 2، صفحه 1/);
 });
 
+test("balanced raster-gateway audit sends only evidenced whole PDF pages", async () => {
+  const prepared = await prepareGradingAttachments(
+    [await makePdf(2), await makePdf(4)],
+    "openrouter",
+    {
+      precise: false,
+      convertAllPdfs: true,
+      selectedSourcePages: new Map([[2, [3]]]),
+    },
+  );
+  assert.deepEqual(prepared.map((file) => gradingAttachmentSource(file.name)), [
+    { sourceFile: 2, page: 3, part: null, partCount: null },
+  ]);
+});
+
 test("precise recheck crops only the evidenced PDF page and keeps its original file index", async () => {
   const prepared = await prepareGradingAttachments(
     [await makePdf(2), await makePdf(4)],

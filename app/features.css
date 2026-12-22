@@ -145,8 +145,6 @@
 .identity-match-heading { display:flex; align-items:flex-start; gap:8px; }.identity-match-heading > span:first-child { color:var(--brand); margin-top:2px; }.needs-attention .identity-match-heading > span:first-child { color:var(--amber); }.identity-match-heading > div { flex:1; }.identity-match-heading strong { display:block; font-size:10px; }.identity-match-heading small { display:block; margin-top:2px; color:var(--muted); font-size:8px; line-height:1.8; }
 .identity-detection-meta { margin-top:10px; padding:8px 9px; display:flex; flex-wrap:wrap; gap:7px 14px; border-radius:8px; background:rgba(255,255,255,.75); color:var(--muted); font-size:8px; }.identity-detection-meta strong { color:var(--ink-2); font-weight:600; }
 .identity-assign-row { margin-top:9px; display:flex; gap:6px; }.identity-assign-row .select { flex:1; min-height:35px; font-size:9px; background:white; }
-.api-run-body > .btn { margin-bottom:12px; }
-
 .live-dot { width:7px; height:7px; display:inline-block; border-radius:50%; background:#89958e; }
 .live-dot.online { background:#55d68a; box-shadow:0 0 0 3px rgba(85,214,138,.12); }
 .official-ai-route { display:flex; align-items:flex-start; gap:10px; padding:13px; border:1px solid var(--line); border-radius:12px; background:#fafbfa; }

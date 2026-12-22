@@ -1,6 +1,7 @@
 "use client";
 
 import { createCsv } from "./csv";
+import { teacherVisibleAuditEntry, teacherVisibleGradingResult } from "./teacher-display";
 import type { Exam, Submission } from "./types";
 import { downloadBlob, faNumber, getSubmissionStatusLabel, round } from "./utils";
 
@@ -32,7 +33,7 @@ export function exportExamCsv(exam: Exam): void {
       result?.flags.length ?? "",
       result?.verification ?? "",
       ...exam.questions.map((question) => result?.questions.find((item) => item.questionId === question.id)?.score ?? ""),
-      result?.summary ?? submission.error ?? "",
+      result?.summary ?? (submission.status === "error" ? "تصحیح کامل نشد؛ برای پیگیری با مدیر سامانه هماهنگ کنید." : ""),
       result?.flags.map((flag) => flag.message).join(" | ") ?? "",
     ];
   });
@@ -53,8 +54,8 @@ export function exportStudentJson(exam: Exam, submission: Submission): void {
     },
     student: { id: submission.studentId, name: submission.studentName, code: submission.studentCode, identityStatus: submission.identityStatus, identityMessage: submission.identityMessage, detectedName: submission.result?.detectedStudentName ?? "", detectedCode: submission.result?.detectedStudentCode ?? "", detectedClassName: submission.result?.detectedClassName ?? submission.detectedClassName ?? "", detectedSchoolName: submission.result?.detectedSchoolName ?? "", detectedTeacherName: submission.result?.detectedTeacherName ?? "", detectedExamTitle: submission.result?.detectedExamTitle ?? "", detectedSubject: submission.result?.detectedSubject ?? "", detectedExamDate: submission.result?.detectedExamDate ?? "" },
     status: getSubmissionStatusLabel(submission.status),
-    result: submission.result,
-    audit: submission.audit,
+    result: submission.result ? teacherVisibleGradingResult(submission.result) : undefined,
+    audit: submission.audit.map(teacherVisibleAuditEntry),
   }, null, 2);
   downloadBlob(new Blob([content], { type: "application/json;charset=utf-8" }), `${submission.studentName.replace(/\s+/g, "-")}-report.json`);
 }

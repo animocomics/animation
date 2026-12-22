@@ -111,13 +111,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="topbar-title"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Menu size={22} /></button><div><h1>{currentPage.title}</h1><p>{currentPage.subtitle}</p></div></div>
           <div className="topbar-actions">
             <span className="topbar-date">{todayLabel}</span>
-            {/* A teacher sees the service state but is not handed a door to the operator's settings
-             * page; the pill is a plain indicator for them and a link only for the admin. */}
-            {isAdmin ? (
-              <Link href="/admin" className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="مدیریت اتصال مدل"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></Link>
-            ) : (
-              <span className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="وضعیت سرویس تصحیح"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></span>
-            )}
+            {isAdmin && <Link href="/admin" className={`connection-pill ${providerStatus.configured ? "connected" : ""}`} title="مدیریت اتصال مدل"><KeyRound size={15} /><span>{providerStatus.configured ? "سرویس متصل است" : "سرویس غیرفعال"}</span><span className="connection-dot" /></Link>}
             {isTeacher && <div className="notification-wrap">
               <button className="icon-button notification-button" aria-label={`اعلان‌ها، ${reviewCount} مورد`} onClick={() => setNotificationsOpen((open) => !open)}><Bell size={20} />{reviewCount > 0 && <span className="notification-dot" />}</button>
               {notificationsOpen && <div className="notification-popover card-popover"><div className="popover-heading"><strong>اعلان‌ها</strong><span>{faNumber(reviewCount)} مورد</span></div>{reviewCount ? <Link href={`/review?exam=${firstReviewExam?.id ?? ""}`} className="notification-item"><span className="notification-icon warning"><TriangleAlert size={18} /></span><span><strong>برگه‌هایی منتظر نظر شما هستند</strong><small>{faNumber(reviewCount)} برگه با هشدار ناخوانایی یا نمرهٔ مرزی</small></span></Link> : <div className="notification-empty"><Check size={20} /><p>همه‌چیز مرتب است؛ موردی برای بازبینی ندارید.</p></div>}</div>}

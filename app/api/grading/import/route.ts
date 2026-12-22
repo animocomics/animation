@@ -1009,12 +1009,12 @@ export async function POST(request: Request) {
     }
     if (error instanceof QuestionImportValidationError) return NextResponse.json({ error: error.message, issues: error.issues }, { status: error.status });
     if (error instanceof z.ZodError) return NextResponse.json({ error: "شناسهٔ آزمون یا فایل‌های سؤال و کلید معتبر نیست." }, { status: 400 });
-    const message = error instanceof Error ? error.message : "خواندن سؤال و کلید کامل نشد.";
     /* A non-provider failure is the one kind whose text the teacher used to see only as a stack trace
-     * in a log they could not read. It is recorded here too, so a report of "the read stopped" has an
-     * answer on the server that does not depend on reproducing it. */
+     * in a log they could not read. Keep the full detail in the server log, but pass only the safe
+     * explanation through the teacher-facing response. */
     logImport(`crashed: ${error instanceof Error ? error.stack || error.message : String(error)}`);
+    const safe = teacherSafeError(error);
     const status = error instanceof Error && error.message.includes("پیکربندی نشده") ? 400 : 500;
-    return NextResponse.json({ error: message }, { status });
+    return NextResponse.json({ error: safe.error, code: safe.code }, { status });
   }
 }

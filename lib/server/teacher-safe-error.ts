@@ -33,6 +33,7 @@ function codeOf(error: unknown): string {
 }
 
 const NETWORK_CODES = /^(UND_ERR_|ECONN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EPIPE|ECONNRESET|EACCES)/;
+const PROVIDER_OR_MODEL_DETAIL = /\b(?:kaya|gapgpt|google|gemini|deepseek|openai|openrouter|tokenrouter|z\.?ai|glm|qwen|mini ?max|minimax|inkling|tinker|mistral|mistralai|anthropic|claude|moonshot(?:ai)?|llama|gpt[-0-9]|gemma|cohere|kimi|x-ai|command-r)\b|\b(?:meta-llama|thinkingmachines|mistralai|anthropic|openai|openrouter|deepseek|z-ai|google|qwen|moonshotai|x-ai|cohere)\/[a-z0-9._:-]+/i;
 
 /** Maps any error thrown by a provider call to something safe for a teacher. */
 export function teacherSafeError(error: unknown): TeacherSafeError {
@@ -134,7 +135,7 @@ export function teacherSafeError(error: unknown): TeacherSafeError {
   if (code.startsWith("HTTP_5") || /HTTP 5\d\d/.test(message)) return { error: OUTAGE, retryable: true, code: code };
 
   // Anything else that smells like a provider or transport failure.
-  if (/Kaya|Gemini|DeepSeek|OpenAI|Z\.AI|MiniMax|Inkling|Mistral|مدل /.test(message)) {
+  if (PROVIDER_OR_MODEL_DETAIL.test(message) || /مدل /.test(message)) {
     return { error: PROVIDER_REJECTED, retryable: false, code: "provider-request-rejected" };
   }
 

@@ -11,7 +11,7 @@ import { gradingAttachmentManifest, gradingAttachmentSource, gradingSourcePagesF
 import { mergeIdentityObservations, mergeVerifiedResult, normalizeGradingResult } from "@/lib/server/normalize";
 import { gradingAuditMissingQuestionIds, gradingAuditQuestionIds, selectGradingVerifier, shouldAuditWholeSheet, shouldRunGradingAudit, verificationDisagreementQuestionIds } from "@/lib/server/grading-verifier";
 import { getProviderConfig } from "@/lib/server/provider-config";
-import { providerByteLimit as providerSizeLimit } from "@/lib/server/provider-traits";
+import { providerByteLimit as providerSizeLimit, providerNeedsPdfRaster } from "@/lib/server/provider-traits";
 import { buildGradingPrompt, callProvider, ProviderError, salvageGradingAnswer } from "@/lib/server/providers";
 import { callBudget, estimateTextTokens, mergeGradingResults, planGradingCalls } from "@/lib/server/context-budget";
 import { loadWorkspace } from "@/lib/server/workspace-store";
@@ -134,7 +134,7 @@ async function callStandin(
   baseUrl: string,
   prompt: string,
   files: { name: string; type: string; data: string }[],
-): Promise<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number }; truncated?: { savedQuestions: number } }> {
+): Promise<{ result: Parameters<typeof normalizeGradingResult>[0]; usage: { inputTokens: number; outputTokens: number; reasoningTokens?: number }; truncated?: { savedQuestions: number } }> {
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer standin" },
@@ -248,7 +248,10 @@ export async function POST(request: Request) {
     gradingInFlight.add(jobKey);
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
-    if (error instanceof ProviderError) return NextResponse.json({ error: error.message }, { status: providerErrorHttpStatus(error.status) });
+    if (error instanceof ProviderError) {
+      const safe = teacherSafeError(error);
+      return NextResponse.json({ error: safe.error, code: safe.code }, { status: providerErrorHttpStatus(error.status) });
+    }
     const message = error instanceof Error && !("issues" in error) ? error.message : "اطلاعات آزمون یا فایل‌ها کامل و معتبر نیست. نوع فایل، حجم و بارم سؤال‌ها را بررسی کنید.";
     return NextResponse.json({ error: message }, { status: 400 });
   }
@@ -390,6 +393,7 @@ export async function POST(request: Request) {
      *  - every call has its own ten-minute timeout; there is no whole-job deadline that can discard
      *    the remaining pages while the server is still working.
      */
+    let providerCallIndex = 0;
     const ask = async (
       group: { files: number[]; questionIds: string[] },
       previous?: Parameters<typeof normalizeGradingResult>[0] | null,
@@ -417,6 +421,14 @@ export async function POST(request: Request) {
       const call = GRADING_STANDIN
         ? await callStandin(GRADING_STANDIN, completePrompt, files)
         : await callProvider({ ...callConfig, task: "grading", prompt: completePrompt, files });
+      providerCallIndex += 1;
+      const phase = options.mode === "audit" ? "audit" : previous ? "continuation" : "initial";
+      const reasoning = call.usage.reasoningTokens === undefined ? "not-reported" : String(call.usage.reasoningTokens);
+      console.log(
+        `[grade usage] job=${startedGrade.job.id} call=${providerCallIndex} phase=${phase} model=${callConfig.model} ` +
+        `images=${files.length} questions=${group.questionIds.length} input=${call.usage.inputTokens} ` +
+        `output=${call.usage.outputTokens} reasoning=${reasoning}`,
+      );
       usage.inputTokens += call.usage.inputTokens;
       usage.outputTokens += call.usage.outputTokens;
       return call;
@@ -625,7 +637,13 @@ export async function POST(request: Request) {
         );
 
         let auditFiles = providerFiles;
-        if (preciseMode) {
+        /*
+         * Precise mode gets close-up crops. On gateways that must rasterise PDFs anyway, even a
+         * balanced second look can use the first pass's source/page evidence to avoid sending the
+         * whole booklet again. Unknown or ambiguous evidence deliberately widens back to all pages;
+         * direct-PDF providers keep their original transport outside precise mode.
+         */
+        if (preciseMode || providerNeedsPdfRaster(config.provider)) {
           const selectedSourcePages = gradingSourcePagesForEvidence(
             input.files,
             normalized.questions
@@ -634,7 +652,7 @@ export async function POST(request: Request) {
           );
           try {
             auditFiles = await prepareGradingAttachments(input.files, config.provider, {
-              precise: true,
+              precise: preciseMode,
               convertAllPdfs: true,
               selectedSourcePages,
             });
@@ -643,7 +661,7 @@ export async function POST(request: Request) {
             // widening to the whole source set rather than silently auditing the wrong page.
             if (!(error instanceof ProviderError) || !/صفحهٔ درخواست‌شده/.test(error.message)) throw error;
             auditFiles = await prepareGradingAttachments(input.files, config.provider, {
-              precise: true,
+              precise: preciseMode,
               convertAllPdfs: true,
               selectedSourcePages: new Map(input.files.map((_, index) => [index + 1, null] as const)),
             });
@@ -967,6 +985,13 @@ export async function POST(request: Request) {
             const call = GRADING_STANDIN
               ? await callStandin(GRADING_STANDIN, reviewPrompt, [])
               : await callProvider({ ...reviewer, task: "reading-review", prompt: reviewPrompt, files: [] });
+            providerCallIndex += 1;
+            const reasoning = call.usage.reasoningTokens === undefined ? "not-reported" : String(call.usage.reasoningTokens);
+            console.log(
+              `[grade usage] job=${startedGrade.job.id} call=${providerCallIndex} phase=reading-review model=${reviewer.model} ` +
+              `images=0 words=${review.unknown.length} input=${call.usage.inputTokens} ` +
+              `output=${call.usage.outputTokens} reasoning=${reasoning}`,
+            );
             usage.inputTokens += call.usage.inputTokens;
             usage.outputTokens += call.usage.outputTokens;
             const fixes = Array.isArray((call.result as unknown as { fixes?: unknown }).fixes) ? ((call.result as unknown as { fixes: ReadingFix[] }).fixes) : [];

@@ -27,12 +27,9 @@ async function updateWorkspace(request: Request) {
       // the response or the browser console said which part was rejected. Schema
       // field paths carry no secrets, so naming them is safe and decisive.
       const path = error.issues[0]?.path?.join(".") || "";
-      // zod v4 reports a bad enum member as invalid_value and lists the accepted ones.
-      const issue = error.issues[0] as { code?: string; options?: unknown[] } | undefined;
-      const expected = issue?.code === "invalid_value" && Array.isArray(issue.options) ? issue.options.map(String).join("/") : "";
       return NextResponse.json(
         {
-          error: `ساختار فضای کاری معتبر نیست${path ? ` (فیلد ${path})` : ""}${expected ? `؛ مقدار مجاز: ${expected}` : ""}.`,
+          error: `ساختار فضای کاری معتبر نیست${path ? ` (فیلد ${path})` : ""}.`,
           field: path || undefined,
         },
         { status: 400 },

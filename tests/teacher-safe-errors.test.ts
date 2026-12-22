@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { teacherSafeError } from "../lib/server/teacher-safe-error";
 import { providerFailureDiagnostic, scrubSecret } from "../lib/server/provider-failure-log";
 
-const FORBIDDEN = /kaya|gemini|deepseek|openai|z\.ai|minimax|inkling|mistral|UND_ERR|ECONN|ETIMEDOUT|sk-|Bearer|HTTP \d{3}|\d+\.\d+\.\d+\.\d+/i;
+const FORBIDDEN = /kaya|gemini|deepseek|openai|qwen|google\/|glm-[0-9]|gpt-[0-9]|z\.ai|minimax|inkling|mistral|UND_ERR|ECONN|ETIMEDOUT|sk-|Bearer|HTTP \d{3}|\d+\.\d+\.\d+\.\d+/i;
 
 test("a teacher never sees the vendor, the model or a socket code", () => {
   const cases: unknown[] = [
@@ -12,6 +12,9 @@ test("a teacher never sees the vendor, the model or a socket code", () => {
     Object.assign(new Error("کلید Kaya AI پذیرفته نشد؛ کلید را بررسی کنید."), { status: 400 }),
     Object.assign(new Error("اعتبار حساب Kaya AI کافی نیست."), { status: 402 }),
     Object.assign(new Error("Gemini rejected the request"), { code: "HTTP_500" }),
+    new Error("upstream refused google/gemini-3.5-flash-lite"),
+    new Error("request to qwen/qwen3-vl-plus failed"),
+    new Error("glm-5.3-flash returned an unreadable response"),
     new Error("fetch failed"),
   ];
   for (const error of cases) {

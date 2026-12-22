@@ -17,7 +17,6 @@ import {
   FileStack,
   FileUp,
   Info,
-  KeyRound,
   ListChecks,
   LoaderCircle,
   LockKeyhole,
@@ -45,7 +44,7 @@ const steps = [
   { number: 1, title: "مشخصات آزمون", subtitle: "درس و سیاست تصحیح", icon: BookOpenCheck },
   { number: 2, title: "سؤال‌ها و بارم", subtitle: "کلید و معیارهای نمره", icon: ListChecks },
   { number: 3, title: "برگهٔ دانش‌آموزان", subtitle: "عکس یا PDF", icon: FileUp },
-  { number: 4, title: "بررسی و اجرا", subtitle: "اتصال و شروع تصحیح", icon: Sparkles },
+  { number: 4, title: "بررسی و اجرا", subtitle: "بررسی نهایی و شروع تصحیح", icon: Sparkles },
 ];
 
 function createEmptyExam(settings: ExamSettings): Exam {
@@ -137,7 +136,7 @@ async function pollGradingJob(jobId: string, onProgress?: (snapshot: GradingJobS
 }
 
 export function GradingWizard() {
-  const { exams, classes, settings: workspaceSettings, providerStatus, user, saveExam, updateSubmission, syncWorkspace, notify, storageReady } = useApp();
+  const { exams, classes, settings: workspaceSettings, providerStatus, saveExam, updateSubmission, syncWorkspace, notify, storageReady } = useApp();
   const searchParams = useSearchParams();
   const router = useRouter();
   const existingExamId = searchParams.get("exam");
@@ -327,12 +326,10 @@ export function GradingWizard() {
 
   const eligibleSubmissions = useMemo(() => draft.submissions.filter((submission) => submission.files.length > 0 && submission.status !== "approved"), [draft.submissions]);
   const selectedSubmissions = eligibleSubmissions.filter((submission) => selectedIds.includes(submission.id));
-  const hasSelectedPdf = selectedSubmissions.some((submission) => submission.files.some((file) => file.type === "application/pdf"));
-
   const startGrading = async () => {
     if (running) return;
     if (!providerStatus.configured) {
-      notify({ title: "سرویس تصحیح فعال نیست", description: user.role === "admin" ? "از بخش مدیریت سامانه، اتصال مدل را پیکربندی کنید." : "برای فعال‌کردن اتصال مدل با مدیر سامانه هماهنگ کنید.", variant: "error" });
+      notify({ title: "تصحیح خودکار فعلاً در دسترس نیست", description: "برای فعال‌شدن این قابلیت با مدیر سامانه هماهنگ کنید.", variant: "error" });
       return;
     }
     // The grade endpoint refuses an exam it cannot find in the saved workspace, so a
@@ -426,7 +423,7 @@ export function GradingWizard() {
               at: new Date().toISOString(),
               actor: "ai",
               action: result.verification === "corrected" ? "تصحیح و اصلاح در ممیزی دوم" : result.verification === "verified" ? "تصحیح و ممیزی دوم" : "تصحیح اولیه",
-              details: `${result.model} · ${faNumber(result.questions.length)} سؤال · ${faNumber(result.flags.length)} هشدار · ${identityPatched.identityMessage || "هویت بررسی شد"}`,
+              details: `${faNumber(result.questions.length)} سؤال · ${faNumber(result.flags.length)} هشدار · ${identityPatched.identityMessage || "هویت بررسی شد"}`,
             }],
           });
           gradeAttemptIds.current.delete(submission.id);
@@ -585,25 +582,22 @@ export function GradingWizard() {
 
             <section className="card run-submissions-card">
               <div className="card-header"><div><h3 className="card-title">صف تصحیح</h3><p className="card-subtitle">دو برگه به‌صورت هم‌زمان پردازش می‌شود؛ خطای یک برگه بقیه را متوقف نمی‌کند.</p></div>{!running && <button className="btn btn-ghost btn-sm" disabled={!eligibleSubmissions.length} onClick={() => setSelectedIds(selectedIds.length === eligibleSubmissions.length ? [] : eligibleSubmissions.map((submission) => submission.id))}>{selectedIds.length === eligibleSubmissions.length ? "لغو انتخاب همه" : "انتخاب همه"}</button>}</div>
-              {(running || hasRun) && <div className="run-progress-panel"><div><span>{running ? (liveStep?.step ? `${liveStep.step}${liveStep.seconds ? ` · ${faNumber(liveStep.seconds)} ثانیه` : ""}` : "در حال خواندن و ارزیابی برگه‌ها…") : failedIds.current.size ? "اجرا تمام شد؛ برخی برگه‌ها نیازمند تلاش مجدد هستند." : "همهٔ برگه‌های انتخاب‌شده پردازش شدند."}</span><strong>{faNumber(Math.min(completedCount, currentProgress))} / {faNumber(currentProgress)}</strong></div><div className="progress-track"><div className="progress-fill" style={{ width: `${currentProgress ? Math.min(100, (completedCount / currentProgress) * 100) : 0}%` }} /></div><small>این صفحه را باز نگه دارید. نتیجهٔ هر برگه بلافاصله پس از پایان ذخیره می‌شود. برگهٔ بزرگ روی مدل کوچک چند مرحله طول می‌کشد و همین‌جا مرحله‌به‌مرحله نشان داده می‌شود.</small></div>}
+              {(running || hasRun) && <div className="run-progress-panel"><div><span>{running ? (liveStep?.step ? `${liveStep.step}${liveStep.seconds ? ` · ${faNumber(liveStep.seconds)} ثانیه` : ""}` : "در حال خواندن و ارزیابی برگه‌ها…") : failedIds.current.size ? "اجرا تمام شد؛ برخی برگه‌ها نیازمند تلاش مجدد هستند." : "همهٔ برگه‌های انتخاب‌شده پردازش شدند."}</span><strong>{faNumber(Math.min(completedCount, currentProgress))} / {faNumber(currentProgress)}</strong></div><div className="progress-track"><div className="progress-fill" style={{ width: `${currentProgress ? Math.min(100, (completedCount / currentProgress) * 100) : 0}%` }} /></div><small>این صفحه را باز نگه دارید. نتیجهٔ هر برگه بلافاصله پس از پایان ذخیره می‌شود. برگه‌های بزرگ ممکن است چند مرحله زمان ببرند؛ پیشرفت هر مرحله همین‌جا نمایش داده می‌شود.</small></div>}
               <div className="run-queue-list">{eligibleSubmissions.map((submission) => {
                 const active = activeIds.includes(submission.id);
                 const selected = selectedIds.includes(submission.id);
                 return <div className={`run-queue-item ${active ? "active" : ""}`} key={submission.id}>
                   {!running && <label className="queue-checkbox"><input type="checkbox" checked={selected} onChange={() => setSelectedIds((current) => current.includes(submission.id) ? current.filter((id) => id !== submission.id) : [...current, submission.id])} /><span>{selected && <Check size={12} />}</span></label>}
                   <span className={`run-status-icon status-${submission.status}`}>{active || submission.status === "processing" ? <LoaderCircle className="spin-icon" size={18} /> : submission.status === "error" ? <XCircle size={18} /> : submission.result ? <CheckCircle2 size={18} /> : <FileCheck2 size={18} />}</span>
-                  <div className="run-student-info"><strong>{submission.studentName}</strong><small>{faNumber(submission.files.length)} فایل · {submission.studentCode || "بدون کد"}</small>{submission.error && <em>{submission.error}</em>}</div>
+                  <div className="run-student-info"><strong>{submission.studentName}</strong><small>{faNumber(submission.files.length)} فایل · {submission.studentCode || "بدون کد"}</small>{submission.error && <em>تصحیح کامل نشد؛ برای پیگیری با مدیر سامانه هماهنگ کنید.</em>}</div>
                   <div className="run-item-result">{active ? <span className="badge badge-info">در حال تصحیح</span> : submission.result ? <><strong>{faNumber(submission.result.totalScore)} <small>/ {faNumber(submission.result.maxScore)}</small></strong><span className={`badge ${resultNeedsReview(submission.result) ? "badge-warning" : "badge-success"}`}>{resultNeedsReview(submission.result) ? `${faNumber(submission.result.flags.length)} هشدار` : "بدون هشدار"}</span></> : submission.status === "error" ? <span className="badge badge-danger">ناموفق</span> : <span className="badge badge-neutral">در صف</span>}</div>
                 </div>;
               })}</div>
               {hasRun && <div className={`run-completion ${failedIds.current.size ? "has-errors" : ""}`}><span>{failedIds.current.size ? <TriangleAlert size={22} /> : <CheckCheck size={22} />}</span><div><strong>{failedIds.current.size ? `${faNumber(failedIds.current.size)} برگه ناموفق ماند` : "تصحیح این دسته کامل شد"}</strong><p>{failedIds.current.size ? "موارد ناموفق انتخاب شده‌اند؛ بدون تکرار موارد موفق دوباره اجرا کنید." : "هیچ نمره‌ای خودکار نهایی نشده؛ لطفاً شواهد و هشدارها را بازبینی کنید."}</p></div>{!failedIds.current.size && <button className="btn btn-primary" onClick={() => router.push(`/review?exam=${draft.id}`)}>رفتن به بازبینی <ArrowLeft size={16} /></button>}</div>}
             </section>
+            <section className="card accuracy-reminder"><WandSparkles size={21} /><h3>چه چیزی برگردانده می‌شود؟</h3><ul><li>رونوشت و پاسخ هر سؤال</li><li>نمرهٔ هر معیار با دلیل و شاهد</li><li>نام و کد دانش‌آموز فقط از متن خوانش‌پذیر برگه</li><li>هشدار دست‌خط ناخوانا و تصویر مبهم</li><li>بازخوانی نزدیک با همان روش فقط برای موارد پرچم‌دار در حالت دقیق</li></ul><p>هیچ پاسخ، نمره یا هویتی حدس زده نمی‌شود؛ موارد مبهم و نمرهٔ نهایی با تأیید شما مشخص می‌شود.</p></section>
           </div>
 
-          <aside className="run-side-column">
-            <section className="card api-run-card"><div className="card-header"><div><h3 className="card-title">سرویس تصحیح</h3><p className="card-subtitle">اتصال متمرکز و محفوظ نزد مدیر</p></div><KeyRound size={18} className="text-brand" /></div><div className="api-run-body"><div className={`server-provider-status ${providerStatus.configured ? "connected" : "disconnected"}`}><span>{providerStatus.configured ? <CheckCircle2 size={21} /> : <CircleAlert size={21} />}</span><div><strong>{providerStatus.configured ? `${providerStatus.providerLabel} آمادهٔ تصحیح است` : "اتصال هوش مصنوعی فعال نیست"}</strong><p>{providerStatus.configured ? `${providerStatus.model} · کلید API فقط روی سرور خوانده می‌شود.` : user.role === "admin" ? "برای فعال‌سازی به مدیریت سامانه بروید." : "مدیر سامانه باید سرویس را پیکربندی کند."}</p></div></div>{["deepseek", "zai", "minimax", "inkling", "mistral"].includes(providerStatus.provider) && hasSelectedPdf && <div className="privacy-mini pdf-conversion-note"><FileUp size={15} /><span>PDF پیش از ارسال به {providerStatus.providerLabel} داخل سرور به تصویر صفحه تبدیل می‌شود؛ فایل اصلی برای پیش‌نمایش حفظ می‌شود.</span></div>}{user.role === "admin" && <Link href="/admin" className="btn btn-secondary full-width">مدیریت اتصال <ChevronLeft size={15} /></Link>}<div className="privacy-mini"><LockKeyhole size={15} /><span>نام و کلاس روی برگه استخراج و با فهرست کلاس تطبیق داده می‌شود؛ عدم تطبیق به بازبینی می‌رود.</span></div></div></section>
-            <section className="card accuracy-reminder"><WandSparkles size={21} /><h3>چه چیزی برگردانده می‌شود؟</h3><ul><li>رونوشت و پاسخ هر سؤال</li><li>نمرهٔ هر معیار با دلیل و شاهد</li><li>نام و کد دانش‌آموز فقط از متن خوانش‌پذیر برگه</li><li>هشدار دست‌خط ناخوانا و تصویر مبهم</li><li>بازخوانی نزدیک با همان مدل فقط برای موارد پرچم‌دار در حالت دقیق</li></ul><p>هیچ پاسخ، نمره یا هویتی حدس زده نمی‌شود؛ موارد مبهم و نمرهٔ نهایی با تأیید شما مشخص می‌شود.</p></section>
-          </aside>
         </div>}
       </div>
 
@@ -612,7 +606,7 @@ export function GradingWizard() {
         <div className="wizard-footer-status">{dirty ? <><LoaderCircle size={14} className="spin-icon" />در حال ذخیرهٔ خودکار…</> : <><Check size={14} />تغییرات ذخیره شده است</>}</div>
         <div>{step < 4 ? <button className="btn btn-primary btn-lg" onClick={nextStep} disabled={running}>ذخیره و ادامه <ArrowLeft size={17} /></button> : running ? <button className="btn btn-danger-soft btn-lg" onClick={cancelGrading}><Square size={15} />توقف اجرا</button> : (!hasRun || selectedIds.length > 0) && <button className="btn btn-primary btn-lg" onClick={startGrading} disabled={!selectedSubmissions.length || !providerStatus.configured}><Play size={17} />{hasRun ? `تلاش مجدد (${faNumber(selectedSubmissions.length)} برگه)` : `شروع تصحیح ${faNumber(selectedSubmissions.length)} برگه`}</button>}</div>
       </footer>
-      {step === 4 && !providerStatus.configured && <div className="wizard-fixed-hint"><KeyRound size={15} />{user.role === "admin" ? "برای فعال‌شدن تصحیح، اتصال را در مدیریت سامانه پیکربندی کنید." : "سرویس تصحیح هنوز توسط مدیر سامانه فعال نشده است."}</div>}
+      {step === 4 && !providerStatus.configured && <div className="wizard-fixed-hint"><Info size={15} />تصحیح خودکار فعلاً در دسترس نیست؛ برای فعال‌شدن آن با مدیر سامانه هماهنگ کنید.</div>}
     </div>
   );
 }
