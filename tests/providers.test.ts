@@ -105,6 +105,8 @@ test("OpenAI adapter sends multimodal Responses input, strict schema and parses 
     assert.match(body.instructions, /برای هر criterionId دقیقاً یک عضو/);
     assert.match(body.instructions, /کلید پاسخ فقط برای نمره است، نه برای انتخاب واژهٔ دست‌خط/);
     assert.match(body.instructions, /«ماه» و «چاه»/);
+    assert.match(body.instructions, /نقطهٔ بالای «ن».*بی‌نقطه‌بودن «م»/);
+    assert.match(body.instructions, /نه از معنا/);
     assert.match(body.instructions, /فقط JSON معتبر/);
     assert.doesNotMatch(body.instructions, /additionalProperties/, "the full schema is not duplicated in billable system text");
     const content = body.input[0].content;

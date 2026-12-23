@@ -311,25 +311,25 @@ test("a word the vocabulary does not know is found, with its location", async ()
 test("the 'مآید' regression: keep 'نیاید' as known, flag 'مآید', and never replace it from context", async () => {
   const { review } = await reviewModule();
   const issues = review.findUnknownWords([
-    { id: "q1", text: "این جمله نیاید." },
-    { id: "q2", text: "این جمله مآید." },
+    { id: "q1", text: "هیچ نیاید برون ز چاه." },
+    { id: "q2", text: "هیچ مآید برون ز چاه." },
   ], { learned: new Set() });
   assert.deepEqual(issues.map((issue: { word: string; where: string }) => [issue.word, issue.where]), [["مآید", "q2"]]);
 
   const judged = review.judgeFixes([{ from: "مآید", to: "نیاید", confidence: "sure" }], issues);
   assert.equal(judged.applied.length, 0, "a plausible known word is not proof of what the ink says");
   assert.match(judged.rejected[0].reason, /تصویر/);
-  assert.equal(review.applyFixes("این جمله مآید.", judged.applied), "این جمله مآید.", "the original reading stays untouched for the teacher");
+  assert.equal(review.applyFixes("هیچ مآید برون ز چاه.", judged.applied), "هیچ مآید برون ز چاه.", "the original reading stays untouched for the teacher");
 
   const marked = review.markUnknownWordsForReview([
-    { questionId: "q1", transcript: "این جمله نیاید.", extractedAnswer: "این جمله نیاید.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 1 } },
-    { questionId: "q2", transcript: "این جمله مآید.", extractedAnswer: "این جمله مآید.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 2 } },
+    { questionId: "q1", transcript: "هیچ نیاید برون ز چاه.", extractedAnswer: "هیچ نیاید برون ز چاه.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 1 } },
+    { questionId: "q2", transcript: "هیچ مآید برون ز چاه.", extractedAnswer: "هیچ مآید برون ز چاه.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 2 } },
   ], issues);
   const q1 = marked.questions.find((question: { questionId: string }) => question.questionId === "q1");
   const q2 = marked.questions.find((question: { questionId: string }) => question.questionId === "q2");
   assert.equal(q1?.needsReview, false, "the known word is not flagged");
   assert.equal(q2?.needsReview, true, "the unfamiliar spelling must be checked against the page");
-  assert.equal(q2?.transcript, "این جمله مآید.", "do not silently rewrite the transcription");
+  assert.equal(q2?.transcript, "هیچ مآید برون ز چاه.", "do not silently rewrite the transcription");
   assert.equal(q2?.score, 1, "lexicon absence does not make the answer wrong or change its score");
   assert.deepEqual(q2?.flags, ["ambiguous"]);
   assert.match(marked.flags[0].message, /نام خاص، اصطلاح/);
