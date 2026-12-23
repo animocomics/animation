@@ -1,4 +1,4 @@
-import { preparePageImages, prepareProviderFiles } from "./pdf-vision";
+import { enhancePhoto, preparePageImages, prepareProviderFiles } from "./pdf-vision";
 import type { GradeApiRequest, ProviderId } from "../types";
 
 /** Extract only generated labels, never a page number that came from the user's filename. */
@@ -151,7 +151,13 @@ export async function prepareGradingAttachments(
         convertAllPdfs: options.convertAllPdfs,
         onlyPages: selectedPages ?? undefined,
       });
-    output.push(...prepared.map((part) => ({
+    const ready = hasExactPages ? prepared : [];
+    if (!hasExactPages) {
+      // The normal first pass keeps one image per page, but can still lift a dim or blue-cast
+      // photo locally. This does not add an attachment or a provider request.
+      for (const part of prepared) ready.push(await enhancePhoto(part));
+    }
+    output.push(...ready.map((part) => ({
       ...part,
       name: descriptorName(sourceIndex, original, part),
     })));

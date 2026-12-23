@@ -9,13 +9,14 @@ import { readFileSync } from "node:fs";
  * handwriting: a 2 px stroke is either white or black, and pushing it to black eats the
  * pale parts until two of the operator's questions were barely legible. The version that
  * ships does a white balance and a soft curve instead. These tests pin the two
- * properties that distinguish it — paper still becomes white, and a faint stroke stays
- * a mid-grey rather than being either erased or crushed.
+ * properties that distinguish the blue-cast path — paper still becomes white, and a faint
+ * stroke stays a mid-grey rather than being either erased or crushed. Dim neutral paper uses
+ * a separate bounded luminance gain.
  */
 
 test("the shipped enhancer is a curve, not a threshold", () => {
   const source = readFileSync(new URL("../lib/server/pdf-vision.ts", import.meta.url), "utf8");
-  assert.match(source, /white balance, then a gentle curve/i);
+  assert.match(source, /Blue-cast pages keep the proven white-balance \+ soft S-curve/i);
   assert.doesNotMatch(source, /INK_FLOOR/, "the threshold variant must not come back");
   assert.match(source, /Math\.exp\(-\(balanced - 150\) \/ 45\)/, "the soft curve is the mechanism");
 });

@@ -392,10 +392,9 @@ export async function renderPdfToVisionFiles(
  * where it was guesswork — the strokes separate from the paper instead of blending into
  * it.
  *
- * The rule is deliberately narrow. A photographed page is recognised by its ink being
- * *less red* than its paper, which is what a blue or black pen on paper looks like.
- * A printed scan, a photocopy, or a coloured form does not match that signature and is
- * passed through untouched: enhancing it would only add artefacts.
+ * The original path stays narrow: a blue-cast page is recognised by ink being *less red*
+ * than its paper. A second detector below handles underexposed neutral/warm pages without
+ * changing clean scans or saturated forms. Both paths preserve the source dimensions.
  */
 export function looksLikeInkOnPaper(samples: { red: number; green: number; blue: number }[]): boolean {
   if (samples.length < 100) return false;
@@ -410,61 +409,112 @@ export function looksLikeInkOnPaper(samples: { red: number; green: number; blue:
   return paperish / samples.length > 0.35 && bluishInk / samples.length > 0.01;
 }
 
-export async function enhancePhoto(file: VisionFile): Promise<VisionFile> {
+/**
+ * A second, deliberately conservative page signature for dim neutral or warm-lit photos.
+ *
+ * The blue-cast detector above does not match a common phone photo: black or blue pen on
+ * yellow-grey paper, where the page is underexposed but the ink is still darker than it. Use
+ * a luminance histogram rather than an absolute "white paper" cutoff, and require both a
+ * majority of neutral paper and a visible dark-ink tail. Bright scans are left alone.
+ */
+export function looksLikeLowLightPaper(samples: { red: number; green: number; blue: number }[]): boolean {
+  if (samples.length < 100) return false;
+  const histogram = new Uint32Array(256);
+  let paper = 0;
+  let neutralPaper = 0;
+  let ink = 0;
+  for (const sample of samples) {
+    const luminance = Math.max(0, Math.min(255, Math.round(0.299 * sample.red + 0.587 * sample.green + 0.114 * sample.blue)));
+    histogram[luminance] += 1;
+    if (luminance >= 140) {
+      paper += 1;
+      if (Math.max(sample.red, sample.green, sample.blue) - Math.min(sample.red, sample.green, sample.blue) <= 38) neutralPaper += 1;
+    }
+    if (luminance <= 110) ink += 1;
+  }
+  const percentile = (fraction: number) => {
+    const target = Math.floor((samples.length - 1) * fraction);
+    let count = 0;
+    for (let level = 0; level < histogram.length; level += 1) {
+      count += histogram[level];
+      if (count > target) return level;
+    }
+    return 255;
+  };
+  const paperLevel = percentile(0.85);
+  const darkLevel = percentile(0.03);
+  return paper / samples.length > 0.6
+    && neutralPaper / samples.length > 0.5
+    && ink / samples.length > 0.005
+    && paperLevel >= 150
+    && paperLevel < 230
+    && paperLevel - darkLevel >= 50;
+}
+
+export async function enhancePhoto(file: VisionFile, options: { allowLowLight?: boolean } = {}): Promise<VisionFile> {
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
   let canvasModule: typeof import("@napi-rs/canvas") | undefined;
   try {
     canvasModule = await import("@napi-rs/canvas");
     const buffer = Buffer.from(file.data, "base64");
     const image = await canvasModule.loadImage(buffer);
-    // Sampling every 17th pixel is enough to tell ink-on-paper from anything else, and
-    // avoids a second full-resolution pass over a nine-megapixel photo.
     const width = image.width;
     const height = image.height;
+    // Classify a bounded thumbnail first. Most scans pass through untouched, so they should
+    // not need a full-resolution RGBA buffer just to discover that they are already clear.
+    const sampleScale = Math.min(1, 320 / Math.max(width, height));
+    const sampleWidth = Math.max(1, Math.round(width * sampleScale));
+    const sampleHeight = Math.max(1, Math.round(height * sampleScale));
+    const sampleCanvas = canvasModule.createCanvas(sampleWidth, sampleHeight);
+    const sampleContext = sampleCanvas.getContext("2d");
+    sampleContext.drawImage(image, 0, 0, sampleWidth, sampleHeight);
+    const { data: sampleData } = sampleContext.getImageData(0, 0, sampleWidth, sampleHeight);
+    const samples: { red: number; green: number; blue: number }[] = [];
+    for (let index = 0; index < sampleData.length; index += 4 * 17) {
+      samples.push({ red: sampleData[index], green: sampleData[index + 1], blue: sampleData[index + 2] });
+    }
+    sampleCanvas.width = 1;
+    sampleCanvas.height = 1;
+    const blueCast = looksLikeInkOnPaper(samples);
+    const lowLightPaper = options.allowLowLight !== false && !blueCast && looksLikeLowLightPaper(samples);
+    if (!blueCast && !lowLightPaper) return file;
+
     const canvas = canvasModule.createCanvas(width, height);
     const context = canvas.getContext("2d");
     context.drawImage(image, 0, 0);
     const { data } = context.getImageData(0, 0, width, height);
-    const samples: { red: number; green: number; blue: number }[] = [];
-    for (let index = 0; index < data.length; index += 4 * 17) {
-      samples.push({ red: data[index], green: data[index + 1], blue: data[index + 2] });
-    }
-    if (!looksLikeInkOnPaper(samples)) {
-      canvas.width = 1;
-      canvas.height = 1;
-      return file;
-    }
     const out = new canvasModule.ImageData(width, height);
     /**
-     * White balance, then a gentle curve. Deliberately NOT a threshold.
+     * Two bounded transformations, selected from the thumbnail above.
      *
-     * Three variants were rendered on the operator's own photo and compared by eye:
-     *  A (threshold + strong ramp) removed the paper texture but thinned the pen
-     *    strokes until parts of two questions were barely there;
-     *  B (white balance only) kept every stroke but left the blue cast and the ruled
-     *    lines competing with the ink;
-     *  C (white balance + a soft S-curve centred above mid-grey) kept the strokes at
-     *    full weight and made the paper clean. C is what ships.
-     *
-     * The lesson is recorded here because "more contrast" is the intuitive fix and it is
-     * the one that loses handwriting: a stroke that is 2 px wide cannot survive being
-     * pushed to black and white.
+     * Blue-cast pages keep the proven white-balance + soft S-curve: thresholding and a hard
+     * ramp were rejected because they thinned the operator's pen strokes. A dim neutral page
+     * instead gets only a 1.2× luminance contrast stretch around mid-grey. It preserves hue
+     * (so colored marks stay colored), keeps every source pixel in place, and avoids a hard
+     * threshold that could erase dots or faint pen strokes.
      */
     for (let index = 0; index < data.length; index += 4) {
       const red = data[index];
       const green = data[index + 1];
       const blue = data[index + 2];
-      // The paper is the brightest thing in a photo of a page; normalising to it removes
-      // the blue cast and the uneven lighting without touching the ink's weight.
-      const paper = Math.max(green, blue, 220);
-      const scale = 255 / paper;
-      const balanced = 0.299 * Math.min(255, red * scale) + 0.587 * Math.min(255, green * scale) + 0.114 * Math.min(255, blue * scale);
-      // A logistic curve: paper (above ~195) goes white, ink keeps its darkness, and the
-      // steepness is chosen so a faint stroke lands near 90 rather than vanishing.
-      const value = Math.round(255 / (1 + Math.exp(-(balanced - 150) / 45)));
-      out.data[index] = value;
-      out.data[index + 1] = value;
-      out.data[index + 2] = value;
+      if (blueCast) {
+        // The paper is the brightest thing in a blue-cast photo; normalising to it removes
+        // the tint and uneven lighting without thresholding the ink.
+        const paper = Math.max(green, blue, 220);
+        const scale = 255 / paper;
+        const balanced = 0.299 * Math.min(255, red * scale) + 0.587 * Math.min(255, green * scale) + 0.114 * Math.min(255, blue * scale);
+        const value = Math.round(255 / (1 + Math.exp(-(balanced - 150) / 45)));
+        out.data[index] = value;
+        out.data[index + 1] = value;
+        out.data[index + 2] = value;
+      } else {
+        const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+        const adjusted = Math.max(0, Math.min(255, (luminance - 128) * 1.2 + 128));
+        const scale = luminance > 0 ? adjusted / luminance : 1;
+        out.data[index] = Math.min(255, Math.round(red * scale));
+        out.data[index + 1] = Math.min(255, Math.round(green * scale));
+        out.data[index + 2] = Math.min(255, Math.round(blue * scale));
+      }
       out.data[index + 3] = 255;
     }
     context.putImageData(out, 0, 0);
@@ -707,7 +757,9 @@ export async function preparePageImages(
       : Math.max(1, Math.ceil(remainingPartBudget / Math.max(1, pagesLeft)));
     const maxParts = pageBudget === undefined ? options.maxParts : Math.min(options.maxParts, pageBudget);
     const lineParts = pageBudget === undefined ? options.lineParts : Math.min(options.lineParts, pageBudget);
-    const prepared = await enhancePhoto(page);
+    // Keep crop geometry based on the unmodified page luminance so a tonal lift cannot change
+    // the number of second-pass attachments. The first full-page pass gets the optional lift.
+    const prepared = await enhancePhoto(page, { allowLowLight: false });
     const parts = await splitLargeImages([prepared], undefined, maxParts, lineParts);
     output.push(...parts);
     if (remainingPartBudget !== undefined) remainingPartBudget = Math.max(0, remainingPartBudget - parts.length);

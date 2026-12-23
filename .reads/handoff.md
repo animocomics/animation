@@ -92,17 +92,17 @@ model result.
 
 - Provider id + label + base URL (`https://api.tokenrouter.com/v1`) + traits + model discovery +
   `RECOMMENDED_MODELS.tokenrouter`; `components/api-connection.tsx` entry added (tsc clean).
-- Model discovery for TokenRouter deliberately **keeps text-only models**, because the free
-  `deepseek/deepseek-v4.1-flash-1017-free` is the cheap half of the job.
+- Model discovery for TokenRouter deliberately **keeps text-only models** for text-only tools;
+  grading itself still requires a vision-capable model.
 - `TEXT_ONLY_BY_DESIGN` + `isTextOnlyByDesign()` in `lib/server/vision-capability.ts`.
-- `NOMREH_REVIEW_MODEL` / `NOMREH_REVIEW_PROVIDER` in `app/api/grade/route.ts`: the reading uses a
-  vision model, the vocabulary review uses the free text model, and **the review call carries no
-  image** (proven by `tools/reading-bench/mock-provider.cjs`, `files: []`).
+- The grading route no longer makes an image-blind vocabulary-review call. A local lexicon miss
+  stays verbatim, gets a question-level review flag, and is checked against the source image by the
+  teacher; no `NOMREH_REVIEW_MODEL` / `NOMREH_REVIEW_PROVIDER` setting is needed.
 
 ## Next steps, in order
 
 1. **A live run needs the user's key.** No key in the sandbox. When it arrives, put it in the panel
-   (TokenRouter), set the reading model to a vision one, and `NOMREH_REVIEW_MODEL` to the free model.
+   (TokenRouter) and select a vision model; unknown-word review is local and does not need a second key/model.
 2. **Second page of the essay** (`357025_274-3` shows the poem continuing) — the poem's second line
    is misread by me as «سخن‌های» in `357025_274-1`; the crop boundary sits inside a word.
 3. **`0fbceb…` is the weakest page**: the teacher's cross-outs cross the questions, and my reading of

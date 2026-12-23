@@ -1,22 +1,10 @@
 /**
- * The base, telling the model where it went wrong.
+ * Cheap, cautious checks for words a handwriting model may have misread.
  *
- * The model reads a sheet and produces words. Some of those words are not Persian words at all
- * — they are misreadings — and the 101,043-term default vocabulary knows that without a second model
- * call. What it cannot do is say what the word *should* have been: a shape index is not a
- * reader.
- *
- * So the work is split where each side is actually strong:
- *
- *   1. the vocabulary finds every word in the reading that is not a word (free, arithmetic);
- *   2. each of those is matched by shape against the real handwriting already in the base, and
- *      up to three candidates are proposed — labelled as candidates, never as answers;
- *   3. the same model is shown its own reading plus those specific words and candidates, and
- *      asked one question it is good at: look at the ink again and decide.
- *
- * The result is never applied silently. Only a word the vocabulary accepts *and* the model
- * confirms replaces a word that was not a word; everything else is added to the review queue
- * with what was suggested and what the model said. Scores are never touched here.
+ * A dictionary miss is not proof of an error: names, dialect, and specialist words are often
+ * absent. This module therefore reports where an unfamiliar word occurred, but never changes a
+ * transcript on vocabulary or language-model evidence alone. A replacement is only confirmable
+ * when the actual ink in the source image was checked; the text-only review path has no such proof.
  */
 import { candidateWords, identifyShape, type HandwritingSample } from "./handwriting-kb";
 import { hasWord, loadLexicon, normaliseWord } from "./lexicon";
@@ -24,8 +12,10 @@ import { learnedWords } from "./vocabulary";
 
 export type ReadingIssue = {
   word: string;
-  /** Where in the reading it came from, so the teacher can find it. */
+  /** First location in the reading, kept for older callers. */
   where: string;
+  /** Every question containing this word, so no occurrence is silently left unflagged. */
+  locations?: string[];
   /** Shapes from the base that are closest, with their distances. Candidates, not readings. */
   candidates: Array<{ word: string; distance: number; confirmed: boolean }>;
   /** What supports a replacement, if anything does. */
@@ -39,7 +29,7 @@ export type ReadingReview = {
   suggested: number;
 };
 
-/** Every word in the reading that is not in the vocabulary, with its location. */
+/** Every word the vocabulary does not know, with all question locations. */
 export function findUnknownWords(reading: Array<{ id: string; text: string }>, options: { learned?: Set<string> } = {}): ReadingIssue[] {
   const lexicon = loadLexicon();
   if (!lexicon.words.size) return [];
@@ -47,19 +37,81 @@ export function findUnknownWords(reading: Array<{ id: string; text: string }>, o
   const learned = options.learned ?? learnedWords();
   const known = (word: string) => hasWord(word) || learned.has(normaliseWord(word));
   const issues: ReadingIssue[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, ReadingIssue>();
   for (const part of reading) {
-    for (const raw of candidateWords(part.text)) {
+    // `candidateWords` defaults to a 40-word shortlist for shape checks; this free lexicon pass
+    // must inspect the whole transcript so a later suspicious token is not silently missed.
+    for (const raw of candidateWords(part.text, part.text.length)) {
       const word = normaliseWord(raw);
-      if (!word || known(word) || seen.has(word)) continue;
+      if (!word || known(word)) continue;
       // A word ending in punctuation is the same word: «بیان.» is «بیان».
       const bare = word.replace(/[.,،؛:!؟?"'«»()\[\]]+$/g, "").replace(/^[.,،؛:!؟?"'«»()\[\]]+/g, "");
       if (bare && known(bare)) continue;
-      seen.add(word);
-      issues.push({ word, where: part.id, candidates: [] });
+      const prior = seen.get(word);
+      if (prior) {
+        if (!prior.locations?.includes(part.id)) prior.locations = [...(prior.locations ?? [prior.where]), part.id];
+        continue;
+      }
+      const issue: ReadingIssue = { word, where: part.id, locations: [part.id], candidates: [] };
+      seen.set(word, issue);
+      issues.push(issue);
     }
   }
   return issues;
+}
+
+/** Group unfamiliar words by question for teacher-visible, resolvable review flags. */
+export function unknownWordsByQuestion(issues: ReadingIssue[]): Map<string, string[]> {
+  const grouped = new Map<string, Set<string>>();
+  for (const issue of issues) {
+    for (const location of new Set(issue.locations?.length ? issue.locations : [issue.where])) {
+      if (!location) continue;
+      const words = grouped.get(location) ?? new Set<string>();
+      words.add(issue.word);
+      grouped.set(location, words);
+    }
+  }
+  return new Map([...grouped].map(([location, words]) => [location, [...words]]));
+}
+
+export type ReviewableReadingQuestion = {
+  questionId: string;
+  transcript: string;
+  extractedAnswer: string;
+  needsReview: boolean;
+  rationale: string;
+  flags: string[];
+  evidence: { page: number | null };
+};
+
+export type UnknownWordReviewFlag = { questionId: string; page?: number; message: string };
+
+/**
+ * Keep an unfamiliar token verbatim, without changing its score, and make the exact question
+ * reviewable. A dictionary miss may be a valid name or specialist word; it is never an automatic
+ * correction or a reason to grade the answer wrong.
+ */
+export function markUnknownWordsForReview<T extends ReviewableReadingQuestion>(
+  questions: T[],
+  issues: ReadingIssue[],
+): { questions: T[]; flags: UnknownWordReviewFlag[] } {
+  const byQuestion = unknownWordsByQuestion(issues);
+  const flags: UnknownWordReviewFlag[] = [];
+  const reviewed = questions.map((question) => {
+    const words = byQuestion.get(question.questionId);
+    if (!words?.length) return question;
+    const visibleWords = words.slice(0, 5).map((word) => `«${word}»`).join("، ");
+    const additional = words.length > 5 ? ` و ${words.length - 5} واژهٔ دیگر` : "";
+    const message = `واژه‌های ${visibleWords}${additional} در واژه‌نامهٔ تنظیم‌شدهٔ فارسی پیدا نشدند. ممکن است نام خاص، اصطلاح یا صورت کم‌کاربرد باشند؛ از روی معنا اصلاح یا غلط اعلام نشدند. رونوشت حفظ شده است؛ شکل حروف را در تصویر اصلی بررسی کنید.`;
+    flags.push({ questionId: question.questionId, page: question.evidence.page ?? undefined, message });
+    return {
+      ...question,
+      needsReview: true,
+      flags: [...new Set([...question.flags, "ambiguous"])],
+      rationale: `${question.rationale} ${message}`.trim(),
+    };
+  });
+  return { questions: reviewed, flags };
 }
 
 /**
@@ -84,9 +136,8 @@ export function suggestFor(issues: ReadingIssue[], base: HandwritingSample[], li
       unique.push({ word: sibling.word, distance: sibling.distance, confirmed: false });
       if (unique.length >= limit) break;
     }
-    // `confirmed` means the pad is close enough that the base itself calls this a match, not
-    // a neighbour. It is reported, and it is also one of the two things that can make a
-    // replacement legitimate.
+    // `confirmed` means a past pad is close to this unknown string, not that the current
+    // image says the candidate. It is only a review hint and never authorizes replacement.
     for (const candidate of unique) {
       const sibling = words.find((entry) => entry.word === candidate.word);
       candidate.confirmed = Boolean(sibling && sibling.distance <= 0.1);
@@ -95,6 +146,7 @@ export function suggestFor(issues: ReadingIssue[], base: HandwritingSample[], li
       shapeMatches: verdict.siblings.filter((sibling) => sibling.distance <= 0.1).length,
       previousReading: false,
       otherJob: false,
+      visualConfirmation: false,
     };
     issue.candidates = unique;
     suggested += unique.length;
@@ -102,31 +154,30 @@ export function suggestFor(issues: ReadingIssue[], base: HandwritingSample[], li
   return { unknown: issues, suggested };
 }
 
-/** The words the model is asked to look at again, with what the base suggests for each. */
+/**
+ * Instructions for any optional language-only analysis. It explicitly says the image is absent;
+ * language context may not be used as proof of what the handwriting says.
+ */
 export function buildReviewPrompt(reading: Array<{ id: string; text: string }>, issues: ReadingIssue[]): string {
   return [
-    "خوانش تو از این برگه چند واژه دارد که در فهرست واژگان فارسی نیست.",
-    "به تصویر برگه دوباره نگاه کن و فقط دربارهٔ همین واژه‌ها تصمیم بگیر.",
-    "برای هر واژه یکی از این دو را بگو:",
-    "- اگر شکل روی برگه واقعاً همین واژه است، همان را با confirmed: true برگردان (واژهٔ تخصصی یا نام خاص هم ممکن است).",
-    "- اگر اشتباه خوانده‌ای، واژهٔ درست را با confirmed: false نگذار؛ به‌جایش واژه‌ای بده که در فهرست واژگان است، یا هیچ.",
-    " هیچ واژه‌ای نساز و حدس را به‌عنوان تصمیم جا نزن. اگر مطمئن نیستی، برای آن واژه جوابی نده.",
-    'پاسخ فقط JSON: {"fixes":[{"from":"...","to":"...","confidence":"sure"|"unsure"}]}',
+    "این مرحله فقط متن خوانده‌شده را می‌بیند و تصویر دست‌خط در اختیارش نیست.",
+    "پس شکل حروف و نقطه‌ها را نمی‌تواند راستی‌آزمایی کند؛ از روی معنای جمله هم واژه را اصلاح نکن.",
+    "واژه‌نامه کامل نیست و نام خاص، اصطلاح، گویش یا واژهٔ کم‌کاربرد ممکن است در آن نباشد.",
+    "هیچ جایگزینی را به‌عنوان رونویسی درست پیشنهاد نده. اگر احتمال خطا هست، واژهٔ فعلی باید با تصویر اصلی توسط معلم بررسی شود.",
+    'پاسخ فقط JSON معتبر و بدون اصلاح: {"fixes":[]}',
     JSON.stringify({
-      unknown: issues.map((issue) => ({ word: issue.word, where: issue.where, candidates: issue.candidates.map((candidate) => candidate.word) })),
+      unknown: issues.map((issue) => ({ word: issue.word, where: issue.where, locations: issue.locations ?? [issue.where] })),
       reading: reading.map((part) => ({ id: part.id, text: part.text })),
     }),
   ].join("\n");
 }
 
 /**
- * What one piece of evidence is worth.
+ * Evidence that can justify a replacement.
  *
- * A word's shape alone is ambiguous — Persian joins letters, so «ضمان» and «بیان» are the same
- * kind of blob (round, short, two humps). Matching the ink against pads in the base measures
- * exactly that ambiguity, and the recall it supports is 21.5% alone. A whole previous reading
- * from the same writer is a far stronger witness: it says which words this teacher puts in
- * these questions at all. Neither is proof on its own, which is why the model is asked last.
+ * Dictionary membership, a matching shape elsewhere in the base, and a teacher's earlier reading
+ * can all help a person review a word, but none proves what this page's ink says. Only direct
+ * confirmation against the source image can authorize an automatic replacement.
  */
 export type Evidence = {
   /** Word-by-word match against the pads in the base: how many siblings were closer than 0.10. */
@@ -135,11 +186,13 @@ export type Evidence = {
   previousReading: boolean;
   /** The same word sits in another paid job from the same teacher on the same exam. */
   otherJob: boolean;
+  /** A reviewer inspected this occurrence in the source image and confirmed the target letters. */
+  visualConfirmation?: boolean;
 };
 
-/** Nothing is confirmed by a shape that several words share, or by nothing at all. */
+/** Past readings and dictionary hints cannot confirm this page; visible ink can. */
 export function isConfirmable(evidence: Evidence): boolean {
-  return evidence.shapeMatches >= 1 || evidence.previousReading || evidence.otherJob;
+  return evidence.visualConfirmation === true;
 }
 
 export type ReadingFix = { from: string; to: string; confidence: "sure" | "unsure" | "it_is_a_word" };
@@ -147,10 +200,9 @@ export type ReadingFix = { from: string; to: string; confidence: "sure" | "unsur
 /**
  * Decide what may be applied.
  *
- * Both sides must agree: the model's replacement has to be a word the vocabulary knows, and it
- * has to be different from what was there. A "sure" fix is applied and recorded; an "unsure"
- * one is reported to the teacher and left in the reading, because a form that silently rewrites
- * what a student wrote is not a grader.
+ * A dictionary-valid replacement and a model's confidence are not enough. The exact occurrence
+ * must also have been checked against its source image. Shape samples and reading history may help
+ * rank a teacher's review, but are deliberately insufficient for automatic rewriting.
  */
 export function judgeFixes(
   fixes: ReadingFix[],
@@ -166,17 +218,25 @@ export function judgeFixes(
     const to = normaliseWord(String(fix.to ?? ""));
     const issue = asked.get(from);
     if (!issue) { rejected.push({ ...fix, reason: "این واژه در فهرست پرسش‌ها نبود" }); continue; }
-    // The model may say the reading was right and the word is simply rare, or a name. That is
-    // a real answer, and it is recorded as one — not as a correction.
-    if (fix.confidence === "it_is_a_word") { kept.push({ from, to: from, confidence: "it_is_a_word" }); continue; }
+    // A text-only model cannot certify that an unfamiliar token is a real word *as written*.
+    // Keep it unchanged, but only count it as visually confirmed when this occurrence was checked.
+    const evidence = options.evidence ? options.evidence(from) : issue.evidence;
+    if (fix.confidence === "it_is_a_word") {
+      if (!evidence || !isConfirmable(evidence)) {
+        rejected.push({ ...fix, reason: "درستیِ شکل نوشتاری با تصویر تأیید نشد؛ خوانش نیازمند بازبینی است" });
+        continue;
+      }
+      kept.push({ from, to: from, confidence: "it_is_a_word" });
+      continue;
+    }
     if (!to) { rejected.push({ ...fix, reason: "واژهٔ جایگزین خالی است" }); continue; }
     if (from === to) { rejected.push({ ...fix, reason: "تغییری نداده" }); continue; }
     if (!hasWord(to)) { rejected.push({ ...fix, reason: `«${to}» در واژگان نیست` }); continue; }
     if (fix.confidence !== "sure") { rejected.push({ ...fix, reason: "مدل خودش مطمئن نبود، پس خوانش دست‌نخورده ماند" }); continue; }
-    // Conviction is not evidence. The base or another reading must also support it.
-    const evidence = options.evidence ? options.evidence(from) : { shapeMatches: issue.evidence?.shapeMatches ?? 0, previousReading: issue.evidence?.previousReading ?? false, otherJob: issue.evidence?.otherJob ?? false };
-    if (!isConfirmable({ ...evidence, shapeMatches: Math.max(evidence.shapeMatches, issue.evidence?.shapeMatches ?? 0) })) {
-      rejected.push({ ...fix, reason: "شکل در پایگاه دانش تأییدکننده نداشت؛ فقط یک پیشنهاد بود" });
+    // Confidence, a word-list hit, shape samples elsewhere, and past readings are not proof
+    // of what the current image says.
+    if (!evidence || !isConfirmable(evidence)) {
+      rejected.push({ ...fix, reason: "تصویر همین واژه تأیید نشده بود؛ پیشنهاد معنایی اعمال نشد" });
       continue;
     }
     applied.push({ from, to, confidence: "sure" });

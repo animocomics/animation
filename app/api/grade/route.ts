@@ -19,14 +19,10 @@ import type { AuthUser, GradeApiRequest, GradingResult, ProviderId } from "@/lib
 import { providerErrorHttpStatus } from "@/lib/error-message";
 import { teacherSafeError } from "@/lib/server/teacher-safe-error";
 import { providerFailureDiagnostic } from "@/lib/server/provider-failure-log";
-import { candidateWords, checkReading, readSamples, storeStats } from "@/lib/server/handwriting-kb";
-import { applyFixes, buildReviewPrompt, findUnknownWords, judgeFixes, suggestFor, type ReadingFix } from "@/lib/server/reading-review";
-import { loadLexicon, normaliseWord } from "@/lib/server/lexicon";
+import { findUnknownWords, markUnknownWordsForReview } from "@/lib/server/reading-review";
 import { judgeImageQuality } from "@/lib/server/image-quality";
 import { measurePageQuality } from "@/lib/server/page-quality";
-import { historyEvidence, saveReading, wordsOf } from "@/lib/server/reading-history";
-import { learnWord } from "@/lib/server/vocabulary";
-import { isConfirmable, type Evidence } from "@/lib/server/reading-review";
+import { saveReading, wordsOf } from "@/lib/server/reading-history";
 
 export const runtime = "nodejs";
 
@@ -63,30 +59,6 @@ if (process.env.NOMREH_GRADE_STANDIN) {
       ? `grade stand-in: ${GRADING_STANDIN}`
       : `grade stand-in ignored: ${process.env.NOMREH_GRADE_STANDIN} is not a plain-HTTP address on this machine`,
   );
-}
-
-/**
- * Which model reviews the reading.
- *
- * Same key, same endpoint; a different model only. Setting `NOMREH_REVIEW_MODEL` lets the
- * operator point this at the free text tier — the reading still needs a model that sees, but the
- * vocabulary pass does not, and that is the cheapest split available on one key. When it is
- * unset, the reading model does both, exactly as before.
- */
-async function reviewConfig(base: { provider: ProviderId; model: string; apiKey: string }): Promise<{ provider: ProviderId; model: string; apiKey: string }> {
-  const reviewModel = String(process.env.NOMREH_REVIEW_MODEL || "").trim();
-  if (!reviewModel || reviewModel === base.model) return base;
-  // A different model may live on a different provider, so its own key may be needed.
-  const wantsOther = String(process.env.NOMREH_REVIEW_PROVIDER || "").trim() as ProviderId;
-  if (wantsOther && wantsOther !== base.provider) {
-    try {
-      const stored = await import("@/lib/server/provider-config").then((module) => module.getProviderConfig());
-      if (stored.provider === wantsOther) return { provider: wantsOther, model: reviewModel, apiKey: stored.apiKey };
-    } catch {
-      // No second configuration stored: fall back to the key that already works.
-    }
-  }
-  return { provider: base.provider, model: reviewModel, apiKey: base.apiKey };
 }
 
 export const maxDuration = 600;
@@ -319,7 +291,15 @@ export async function POST(request: Request) {
      */
     const flagsForQuality: Array<{ quality: ReturnType<typeof judgeImageQuality>; file: string }> = [];
     try {
-      const measured = await measurePageQuality(providerFiles);
+      // Tone correction must not make the captured stroke height look larger than it was.
+      // Measure uploaded photos before enhancement; a PDF has no uploaded bitmap, so use its prepared page render.
+      const sourcePhotoIndex = input.files.findIndex((file) => /^image\/(jpeg|png|webp)$/.test(file.type));
+      const sourcePhoto = sourcePhotoIndex >= 0 ? input.files[sourcePhotoIndex] : undefined;
+      const extension = sourcePhoto?.type === "image/png" ? "png" : sourcePhoto?.type === "image/webp" ? "webp" : "jpg";
+      const qualityInput = sourcePhoto
+        ? [{ ...sourcePhoto, name: `nomreh-source-${sourcePhotoIndex + 1}-page-0-part-0-of-0.${extension}` }]
+        : providerFiles;
+      const measured = await measurePageQuality(qualityInput);
       if (measured) {
         const quality = judgeImageQuality(measured);
         if (!quality.usable) {
@@ -914,171 +894,37 @@ export async function POST(request: Request) {
     }
 
     /*
-     * The knowledge base, used for what it can actually support.
-     *
-     * Step one is free: every word in the reading that the 101,043-term default vocabulary does not
-     * know is a misreading, a specialist term, or a name — and the list says which words to
-     * look at without spending a token.
-     *
-     * Step two costs one call and is the point: those specific words are matched by shape
-     * against the real handwriting in the base, the model is shown its own reading with those
-     * candidates, and it decides. Only a word the model is sure about and the vocabulary
-     * accepts replaces what it wrote; everything else is queued for the teacher with what was
-     * suggested. No score changes here, and a form that quietly rewrote what a student wrote
-     * would not be a grader.
+     * A local dictionary check is free and deliberately advisory. A missing word may be a name,
+     * dialect form, specialist term, or a recognition error; the dictionary cannot distinguish
+     * those. The former text-only review call had no image, so its language guesses could not
+     * prove the ink. Keep the exact transcription and score unchanged, but make each affected
+     * question explicitly reviewable against its source image. No extra provider call is made.
      */
     try {
       const reading = normalized.questions.map((question) => ({ id: question.questionId, text: `${question.transcript} ${question.extractedAnswer}`.trim() }));
-      const issues = findUnknownWords(reading);
+      // Old learned-word entries may have come from the image-blind reviewer; do not let them
+      // silently certify a current reading. A teacher can still keep a rare/name form as-is.
+      const issues = findUnknownWords(reading, { learned: new Set() });
       if (issues.length) {
-        const review = suggestFor(issues, readSamples());
-        /*
-         * The strongest evidence available, and it costs nothing: what this teacher's own
-         * previous readings said. A word this teacher has written before in this exam is a word
-         * this teacher writes; a shape that several words share is not.
-         */
-        let evidenceOf: (word: string) => Evidence = () => ({ shapeMatches: 0, previousReading: false, otherJob: false });
-        const parsedInput = input as GradeApiRequest | undefined;
-        if (user) {
-          try {
-            const history = await historyEvidence(user.id, parsedInput?.submissionId ?? null, parsedInput?.examId ?? null, review.unknown.map((issue) => issue.word));
-            evidenceOf = (word: string): Evidence => {
-              const found = history.get(normaliseWord(word));
-              const issue = review.unknown.find((entry) => entry.word === normaliseWord(word));
-              return {
-                shapeMatches: issue?.evidence?.shapeMatches ?? 0,
-                previousReading: found?.previousReading ?? false,
-                otherJob: found?.otherJob ?? false,
-              };
-            };
-            for (const issue of review.unknown) {
-              const found = history.get(issue.word);
-              if (!found) continue;
-              issue.evidence = {
-                shapeMatches: issue.evidence?.shapeMatches ?? 0,
-                previousReading: found.previousReading,
-                otherJob: found.otherJob,
-              };
-            }
-          } catch {
-            // No history is not a failure; the review proceeds on shape alone.
-          }
-        }
-        let flags = [...normalized.flags];
-        // A base with nothing to say about these shapes is still useful: it names them.
-        const suggestedWords = review.unknown.flatMap((issue) => issue.candidates.map((candidate) => candidate.word));
-        // The call is worth paying for when there is something to judge against: a shape the
-        // base can compare, or a word this teacher's own readings already contain.
-        const supported = review.unknown.filter((issue) => isConfirmable(issue.evidence ?? { shapeMatches: 0, previousReading: false, otherJob: false }));
-        if (supported.length || (storeStats().samples > 0 && suggestedWords.length)) {
-          setImportStep(startedGrade.job.id, "در حال بازبینی واژه‌ها با پایگاه دانش");
-          try {
-            /*
-             * The review is language work, so it can run on a different model than the reading —
-             * and should. A free text model (TokenRouter's DeepSeek free tier, for instance) does
-             * this half for nothing while the seeing model does the expensive half. `files` is
-             * deliberately empty: the reviewer has no image, and a prompt that pretends otherwise
-             * is how a text model starts inventing what the ink says.
-             */
-            const reviewer = await reviewConfig(config);
-            const reviewPrompt = buildReviewPrompt(reading, review.unknown);
-            const call = GRADING_STANDIN
-              ? await callStandin(GRADING_STANDIN, reviewPrompt, [])
-              : await callProvider({ ...reviewer, task: "reading-review", prompt: reviewPrompt, files: [] });
-            providerCallIndex += 1;
-            const reasoning = call.usage.reasoningTokens === undefined ? "not-reported" : String(call.usage.reasoningTokens);
-            console.log(
-              `[grade usage] job=${startedGrade.job.id} call=${providerCallIndex} phase=reading-review model=${reviewer.model} ` +
-              `images=0 words=${review.unknown.length} input=${call.usage.inputTokens} ` +
-              `output=${call.usage.outputTokens} reasoning=${reasoning}`,
-            );
-            usage.inputTokens += call.usage.inputTokens;
-            usage.outputTokens += call.usage.outputTokens;
-            const fixes = Array.isArray((call.result as unknown as { fixes?: unknown }).fixes) ? ((call.result as unknown as { fixes: ReadingFix[] }).fixes) : [];
-            const judged = judgeFixes(fixes, review.unknown, { evidence: evidenceOf });
-            /*
-             * A word the model stands behind goes into the base's own vocabulary — after two
-             * different sheets, never after one. It therefore stops being reported as a
-             * suspicious word, and the review gets quieter as the base learns the class.
-             */
-            const sheetKey = (input as GradeApiRequest | undefined)?.submissionId || startedGrade.job.id;
-            for (const kept of judged.kept) {
-              const evidence = evidenceOf(kept.from);
-              if (!isConfirmable(evidence)) continue;
-              try {
-                learnWord({ word: kept.from, sheetKey, jobId: startedGrade.job.id, why: "مدل با نگاه به برگه گفت خوانش درست است" });
-              } catch {
-                // Learning is an improvement to the next review, not part of this one.
-              }
-            }
-            if (judged.kept.length) {
-              flags = [...flags, {
-                id: `flag_${randomUUID()}`,
-                type: "ambiguous",
-                severity: "info",
-                message: `این ${judged.kept.length} واژه در واژگان نبود ولی مدل با نگاه به برگه گفت خوانش درست است: ${judged.kept.slice(0, 4).map((fix) => `«${fix.from}»`).join("، ")}. خوانش تغییر نکرد.`,
-              }];
-            }
-            if (judged.applied.length) {
-              normalized = {
-                ...normalized,
-                questions: normalized.questions.map((question) => ({
-                  ...question,
-                  transcript: applyFixes(question.transcript, judged.applied),
-                  extractedAnswer: applyFixes(question.extractedAnswer, judged.applied),
-                })),
-                flags: [
-                  ...flags,
-                  {
-                    id: `flag_${randomUUID()}`,
-                    type: "ambiguous",
-                    severity: "info",
-                    message: `پایگاه دانش و مدل با هم ${judged.applied.length} واژه را اصلاح کردند: ${judged.applied.slice(0, 4).map((fix) => `«${fix.from}» ← «${fix.to}»`).join("، ")}. هر اصلاح در گزارش همین برگه ثبت شده است.`,
-                  },
-                ],
-              };
-              flags = normalized.flags;
-            }
-            if (judged.rejected.length) {
-              flags = [...flags, {
-                id: `flag_${randomUUID()}`,
-                type: "ambiguous",
-                severity: "warning",
-                message: `${judged.rejected.length} پیشنهاد اصلاح پذیرفته نشد و خوانش دست‌نخورده ماند: ${judged.rejected.slice(0, 3).map((fix) => `«${fix.from}» (${fix.reason})`).join("، ")}.`,
-              }];
-            }
-          } catch (error) {
-            // The second pass is an improvement, not a requirement. A failed review must not
-            // turn a finished grading into a failed one, and it must say so rather than vanish.
-            flags = [...flags, {
+        const review = markUnknownWordsForReview(normalized.questions, issues);
+        normalized = {
+          ...normalized,
+          questions: review.questions,
+          flags: [
+            ...normalized.flags,
+            ...review.flags.map((flag) => ({
               id: `flag_${randomUUID()}`,
-              type: "provider_error",
-              severity: "warning",
-              message: error instanceof Error ? `بازبینی واژه‌ها با پایگاه دانش کامل نشد: ${error.message}` : "بازبینی واژه‌ها با پایگاه دانش کامل نشد.",
-            }];
-          }
-        }
-        /*
-         * What is still not a word after the review, read back off the corrected text rather
-         * than assumed. A word the base could suggest nothing for and the model did not fix is
-         * exactly the word the teacher needs to see — a name, a dialect word, or a misreading
-         * nobody could resolve. It stays in the reading and is named in the queue.
-         */
-        const afterText = normalized.questions.map((question) => ({ id: question.questionId, text: `${question.transcript} ${question.extractedAnswer}` }));
-        const stillUnknown = findUnknownWords(afterText).map((issue) => issue.word);
-        if (stillUnknown.length) {
-          const emptyBase = storeStats().samples === 0 ? " پایگاه دستخط هنوز نمونه‌ای ندارد، پس پیشنهادی هم نداشت." : "";
-          flags = [...flags, {
-            id: `flag_${randomUUID()}`,
-            type: "ambiguous",
-            severity: "warning",
-            message: `${stillUnknown.slice(0, 6).map((word) => `«${word}»`).join("، ")}${stillUnknown.length > 6 ? ` و ${stillUnknown.length - 6} واژهٔ دیگر` : ""} در فهرست واژگان فارسی نیست. یا واژهٔ تخصصی/محاوره‌ای/نام خاص است یا خوانش برگه نیاز به بازبینی دارد.${emptyBase}`,
-          }];
-        }
-        normalized = { ...normalized, flags };
+              type: "ambiguous" as const,
+              severity: "warning" as const,
+              questionId: flag.questionId,
+              page: flag.page,
+              message: flag.message,
+            })),
+          ],
+        };
       }
     } catch {
-      // A review that fails must not turn a finished grading into a failed one.
+      // A local review hint must never turn a completed grading into a failed job.
     }
 
     /*

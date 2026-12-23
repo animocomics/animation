@@ -301,11 +301,69 @@ test("a word the vocabulary does not know is found, with its location", async ()
   const issues = review.findUnknownWords([
     { id: "q1", text: "پاسخ دانش‌آموز: ضمان" },
     { id: "q2", text: "ژژژژ و کتاب" },
-  ]);
+  ], { learned: new Set() });
   const words = issues.map((issue: { word: string }) => issue.word);
-  assert.ok(words.includes("ژژژژ"), `expected the invented word, got ${JSON.stringify(words)}`);
+  assert.ok(words.includes("ژژژژ"), `expected the unfamiliar word, got ${JSON.stringify(words)}`);
   assert.ok(!words.includes("کتاب"), "a real word is not an issue");
   assert.equal(issues.find((issue: { word: string }) => issue.word === "ژژژژ")?.where, "q2");
+});
+
+test("the 'مآید' regression: keep 'نیاید' as known, flag 'مآید', and never replace it from context", async () => {
+  const { review } = await reviewModule();
+  const issues = review.findUnknownWords([
+    { id: "q1", text: "این جمله نیاید." },
+    { id: "q2", text: "این جمله مآید." },
+  ], { learned: new Set() });
+  assert.deepEqual(issues.map((issue: { word: string; where: string }) => [issue.word, issue.where]), [["مآید", "q2"]]);
+
+  const judged = review.judgeFixes([{ from: "مآید", to: "نیاید", confidence: "sure" }], issues);
+  assert.equal(judged.applied.length, 0, "a plausible known word is not proof of what the ink says");
+  assert.match(judged.rejected[0].reason, /تصویر/);
+  assert.equal(review.applyFixes("این جمله مآید.", judged.applied), "این جمله مآید.", "the original reading stays untouched for the teacher");
+
+  const marked = review.markUnknownWordsForReview([
+    { questionId: "q1", transcript: "این جمله نیاید.", extractedAnswer: "این جمله نیاید.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 1 } },
+    { questionId: "q2", transcript: "این جمله مآید.", extractedAnswer: "این جمله مآید.", score: 1, needsReview: false, rationale: "خوانش انجام شد.", flags: [], evidence: { page: 2 } },
+  ], issues);
+  const q1 = marked.questions.find((question: { questionId: string }) => question.questionId === "q1");
+  const q2 = marked.questions.find((question: { questionId: string }) => question.questionId === "q2");
+  assert.equal(q1?.needsReview, false, "the known word is not flagged");
+  assert.equal(q2?.needsReview, true, "the unfamiliar spelling must be checked against the page");
+  assert.equal(q2?.transcript, "این جمله مآید.", "do not silently rewrite the transcription");
+  assert.equal(q2?.score, 1, "lexicon absence does not make the answer wrong or change its score");
+  assert.deepEqual(q2?.flags, ["ambiguous"]);
+  assert.match(marked.flags[0].message, /نام خاص، اصطلاح/);
+  assert.match(marked.flags[0].message, /رونوشت حفظ شده/);
+});
+
+test("one unfamiliar word keeps every question location for targeted review", async () => {
+  const { review } = await reviewModule();
+  const issues = review.findUnknownWords([
+    { id: "q1", text: "ژژژژ" },
+    { id: "q2", text: "ژژژژ" },
+  ], { learned: new Set() });
+  assert.equal(issues.length, 1, "the word itself is stored once");
+  assert.deepEqual(issues[0].locations, ["q1", "q2"]);
+  assert.deepEqual([...review.unknownWordsByQuestion(issues)], [
+    ["q1", ["ژژژژ"]],
+    ["q2", ["ژژژژ"]],
+  ]);
+});
+
+test("the local lexicon pass checks every transcript word, beyond the 40-word shape shortlist", async () => {
+  const { review } = await reviewModule();
+  const words = Array.from({ length: 50 }, (_, index) => `ژژژ${index}`);
+  const issues = review.findUnknownWords([{ id: "q", text: words.join(" ") }], { learned: new Set() });
+  assert.equal(issues.length, words.length);
+});
+
+test("the language-only review prompt never claims to see handwriting or authorize a guess", async () => {
+  const { review } = await reviewModule();
+  const prompt = review.buildReviewPrompt([{ id: "q", text: "مآید" }], [{ word: "مآید", where: "q", candidates: [] }]);
+  assert.match(prompt, /تصویر دست‌خط در اختیارش نیست/);
+  assert.match(prompt, /از روی معنای جمله هم واژه را اصلاح نکن/);
+  assert.match(prompt, /\"fixes\":\[\]/);
+  assert.doesNotMatch(prompt, /به تصویر برگه دوباره نگاه کن/);
 });
 
 test("DastKhat ground-truth forms survive the real tokenizer and are known to default review", async () => {
@@ -328,24 +386,31 @@ test("DastKhat ground-truth forms survive the real tokenizer and are known to de
   }
 });
 
-test("a fix the vocabulary does not know is refused, and so is a fix the model is unsure of", async () => {
+test("dictionary-valid text guesses still need direct confirmation from the current image", async () => {
   const { review } = await reviewModule();
-  // Supported by the base, so this test measures the vocabulary and confidence rules rather
-  // than the evidence rule above.
-  const issues = [{ word: "ژژژژ", where: "q2", candidates: [], evidence: { shapeMatches: 1, previousReading: false, otherJob: false } }];
+  // The base has shape/history evidence, but it has not inspected this occurrence in the image.
+  const issues = [{ word: "ژژژژ", where: "q2", candidates: [], evidence: { shapeMatches: 1, previousReading: true, otherJob: true } }];
   const judged = review.judgeFixes([
     { from: "ژژژژ", to: "کتاب", confidence: "sure" },
     { from: "ژژژژ", to: "قققق", confidence: "sure" },
     { from: "ژژژژ", to: "با", confidence: "unsure" },
     { from: "نامربوط", to: "با", confidence: "sure" },
   ], issues);
-  assert.equal(judged.applied.length, 1);
-  assert.equal(judged.applied[0].to, "کتاب");
-  assert.equal(judged.rejected.length, 3);
+  assert.equal(judged.applied.length, 0);
+  assert.equal(judged.rejected.length, 4);
   const reasons = judged.rejected.map((entry: { reason: string }) => entry.reason).join(" | ");
   assert.match(reasons, /واژگان/);
   assert.match(reasons, /مطمئن نبود/);
   assert.match(reasons, /در فهرست پرسش‌ها نبود/);
+  assert.match(reasons, /تصویر/);
+});
+
+test("only direct visual confirmation can authorize an automatic replacement", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 1, previousReading: true, otherJob: true, visualConfirmation: true } }];
+  const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
+  assert.equal(judged.applied.length, 1);
+  assert.equal(judged.applied[0].to, "بیان");
 });
 
 test("a fix replaces whole words only, and leaves the punctuation where it was", async () => {
@@ -364,38 +429,49 @@ test("no vocabulary means no claims: an empty lexicon reports nothing rather tha
  * supports it. These tests exist because "the model was sure" is the exact failure that turns a
  * grader into a rewriter: it is the one claim that costs nothing to make and cannot be checked.
  */
-test("a sure fix with no evidence behind it is refused", async () => {
+test("a sure fix with no source-image evidence is refused", async () => {
   const { review } = await reviewModule();
   const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: false, otherJob: false } }];
   const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
   assert.equal(judged.applied.length, 0);
   assert.equal(judged.rejected.length, 1);
-  assert.match(judged.rejected[0].reason, /تأییدکننده/);
+  assert.match(judged.rejected[0].reason, /تصویر/);
 });
 
-test("a shape the base itself matches confirms a fix", async () => {
+test("shape matches from other writing do not prove the current word", async () => {
   const { review } = await reviewModule();
   const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 1, previousReading: false, otherJob: false } }];
   const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
-  assert.equal(judged.applied.length, 1);
-  assert.equal(judged.applied[0].to, "بیان");
+  assert.equal(judged.applied.length, 0);
+  assert.equal(judged.rejected.length, 1);
+  assert.match(judged.rejected[0].reason, /تصویر/);
 });
 
-test("this teacher's own earlier reading of the same sheet confirms a fix", async () => {
+test("this teacher's earlier reading is helpful context, not proof of the current ink", async () => {
   const { review } = await reviewModule();
   const issues = [{ word: "ضمان", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: true, otherJob: false } }];
-  const accepted = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
-  assert.equal(accepted.applied.length, 1);
-  // The same evidence is passed through the caller's resolver too, which is the path the route uses.
-  const viaRoute = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues, {
+  const judged = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues);
+  assert.equal(judged.applied.length, 0);
+  // The evidence resolver used by the route must obey the same visual-confirmation gate.
+  const viaResolver = review.judgeFixes([{ from: "ضمان", to: "بیان", confidence: "sure" }], issues, {
     evidence: () => ({ shapeMatches: 0, previousReading: true, otherJob: false }),
   });
-  assert.equal(viaRoute.applied.length, 1);
+  assert.equal(viaResolver.applied.length, 0);
 });
 
-test("a model that says the word is real keeps the reading and reports it", async () => {
+test("a text-only model cannot certify a rare word or name as written", async () => {
   const { review } = await reviewModule();
   const issues = [{ word: "لنگرودی", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: false, otherJob: false } }];
+  const judged = review.judgeFixes([{ from: "لنگرودی", to: "", confidence: "it_is_a_word" }], issues);
+  assert.equal(judged.applied.length, 0);
+  assert.equal(judged.kept.length, 0);
+  assert.equal(judged.rejected.length, 1);
+  assert.match(judged.rejected[0].reason, /با تصویر تأیید نشد/);
+});
+
+test("a rare word or name stays unchanged when its actual image was confirmed", async () => {
+  const { review } = await reviewModule();
+  const issues = [{ word: "لنگرودی", where: "q1", candidates: [], evidence: { shapeMatches: 0, previousReading: false, otherJob: false, visualConfirmation: true } }];
   const judged = review.judgeFixes([{ from: "لنگرودی", to: "", confidence: "it_is_a_word" }], issues);
   assert.equal(judged.applied.length, 0);
   assert.equal(judged.kept.length, 1);
