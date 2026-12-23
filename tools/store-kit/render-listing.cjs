@@ -35,6 +35,8 @@ const OUT = path.resolve(flag("out", path.join(ROOT, "store-assets", "nomreh")))
 const FONTS = path.join(ROOT, "presentation", "fonts");
 const BRAND_MARK = path.join(ROOT, "public", "nomreh-mark.svg");
 const BRAND_MARK_DATA = `data:image/svg+xml;base64,${fs.readFileSync(BRAND_MARK).toString("base64")}`;
+const ARON_LOGO = path.join(ROOT, "store-assets", "nomreh", "branding", "aron-logo.png");
+const ARON_LOGO_DATA = `data:image/png;base64,${fs.readFileSync(ARON_LOGO).toString("base64")}`;
 const TEMPLATE = path.join(__dirname, "listing-nomreh.html");
 const LISTING_ONLY = argv.includes("--listing-only");
 
@@ -102,13 +104,15 @@ ${fontFaces()}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:${SHEET.width}px;height:${SHEET.height}px;background:#fff;font-family:"Vazirmatn",Tahoma,sans-serif;color:#18332f}
 .sheet{width:${SHEET.width}px;height:${SHEET.height}px;padding:34px 40px 26px;display:flex;flex-direction:column;background:#fff}
-.top{display:flex;align-items:flex-start;justify-content:space-between;border-bottom:2.5px solid #147d6f;padding-bottom:14px}
-.brand{display:flex;align-items:center;gap:12px}
-.mark{width:38px;height:38px;display:grid;place-items:center}
+.top{direction:ltr;display:flex;align-items:flex-start;justify-content:space-between;border-bottom:2.5px solid #147d6f;padding-bottom:14px}
+.partner{display:flex;align-items:center;gap:10px;direction:ltr;flex:0 0 auto}
+.aron-logo{display:block;width:80px;height:66px;object-fit:contain;flex:none}
+.meta{direction:rtl;text-align:right;white-space:nowrap;font-size:10.5px;color:#5d6f6a;line-height:1.7}
+.brand{display:flex;align-items:center;gap:12px;direction:rtl;flex:0 1 auto;min-width:0}
+.mark{width:38px;height:38px;display:grid;place-items:center;flex:none}
 .mark img{display:block;width:100%;height:100%;object-fit:contain}
-h1{font-size:26px;font-weight:900;letter-spacing:-.3px}
+h1{font-size:26px;font-weight:900;letter-spacing:-.3px;white-space:nowrap}
 .sub{font-size:12px;color:#5d6f6a;margin-top:3px}
-.meta{text-align:left;font-size:10.5px;color:#5d6f6a;line-height:1.7}
 .cards{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-top:16px;align-items:start}
 .card{display:flex;flex-direction:column;background:#f6f9f7;border:1px solid #dfe7e3;border-radius:12px;overflow:hidden}
 /* Width-fitted, cropped at the bottom: a phone screen is 9:16 and a card is nearly square, so
@@ -127,11 +131,14 @@ h1{font-size:26px;font-weight:900;letter-spacing:-.3px}
 </style></head><body>
 <div class="sheet">
   <div class="top">
+    <div class="partner">
+      <img class="aron-logo" src="${ARON_LOGO_DATA}" alt="لوگوی آرون">
+      <div class="meta">شش گام کار معلم<br>عکس از برنامهٔ در حال اجرا · دادهٔ نمونه</div>
+    </div>
     <div class="brand">
       <span class="mark"><img src="${BRAND_MARK_DATA}" alt=""></span>
-      <div><h1>نمره — از برگهٔ کاغذی تا نمرهٔ تأییدشده</h1><div class="sub">تصاویر از نسخهٔ در حال اجرا، با دادهٔ نمونه‌اند</div></div>
+      <div><h1>نمره — از برگهٔ کاغذی تا نمرهٔ نهایی</h1><div class="sub">تصاویر از نسخهٔ در حال اجرا، با دادهٔ نمونه‌اند</div></div>
     </div>
-    <div class="meta">شش گام کار معلم<br>عکس از برنامهٔ در حال اجرا · دادهٔ نمونه</div>
   </div>
   <div class="cards">
     ${FLOW.map(
